@@ -1,0 +1,18 @@
+#pragma once
+
+#include <QHostAddress>
+#include <QSslSocket>
+
+namespace lan {
+struct Endpoint {
+    QHostAddress address;
+    int prefix = -1;
+    bool accepts(const QHostAddress &peer) const;
+};
+QList<Endpoint> interfaces();
+QString newCode();
+QByteArray normalizeCode(const QString &text);
+bool initTls();
+bool configure(QSslSocket *socket, const QByteArray &key, bool server);
+bool verified(const QSslSocket &socket);
+}

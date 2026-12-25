@@ -1,0 +1,163 @@
+#pragma once
+
+#include "lan.h"
+#include "protocol.h"
+#include "devices.h"
+#include "filetransfer.h"
+#include "streamcontrol.h"
+#include <QElapsedTimer>
+#include <QTcpServer>
+#include <QTimer>
+#include <functional>
+
+class Listener final : public QTcpServer {
+public:
+    std::function<void(qintptr)> accept;
+private:
+    void incomingConnection(qintptr fd) override { accept(fd); }
+};
+
+// The same state machine runs at both ends. Only the host in Sharing can
+// dispatch input. Only the viewer in Viewing can dispatch a frame.
+class Session final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(State state READ state NOTIFY stateChanged)
+    Q_PROPERTY(QStringList addresses READ addresses NOTIFY addressesChanged)
+    Q_PROPERTY(QString address READ address NOTIFY stateChanged)
+    Q_PROPERTY(QString peer READ peer NOTIFY stateChanged)
+    Q_PROPERTY(QString code READ code NOTIFY stateChanged)
+    Q_PROPERTY(bool controlAllowed READ controlAllowed NOTIFY stateChanged)
+    Q_PROPERTY(int remaining READ remaining NOTIFY statsChanged)
+    Q_PROPERTY(int seconds READ seconds NOTIFY statsChanged)
+    Q_PROPERTY(int fps READ fps NOTIFY statsChanged)
+    Q_PROPERTY(int latency READ latency NOTIFY statsChanged)
+    Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+    Q_PROPERTY(QString machine READ machine CONSTANT)
+    Q_PROPERTY(int port READ port CONSTANT)
+    Q_PROPERTY(bool viaRelay READ viaRelay NOTIFY stateChanged)
+    Q_PROPERTY(bool audioAllowed READ audioAllowed NOTIFY audioChanged)
+    Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY audioChanged)
+    Q_PROPERTY(FileTransfer* transfer READ transfer CONSTANT)
+    Q_PROPERTY(Devices* devices READ devices CONSTANT)
+    Q_PROPERTY(int targetHeight READ targetHeight NOTIFY profileChanged)
+    Q_PROPERTY(int targetFps READ targetFps NOTIFY profileChanged)
+    Q_PROPERTY(int targetMbps READ targetMbps NOTIFY profileChanged)
+    Q_PROPERTY(bool adaptive READ adaptive NOTIFY profileChanged)
+    Q_PROPERTY(int codecMode READ codecMode NOTIFY profileChanged)
+    Q_PROPERTY(QString streamInfo READ streamInfo NOTIFY statsChanged)
+    Q_PROPERTY(QString backend READ backend NOTIFY statsChanged)
+    Q_PROPERTY(int throughput READ throughput NOTIFY statsChanged)
+public:
+    enum State { Idle, Listening, Authorizing, Sharing, Connecting, Waiting, Viewing, Registering };
+    Q_ENUM(State)
+    Session();
+    Session(QList<lan::Endpoint> endpoints, quint16 port);
+    ~Session() override;
+
+    State state() const { return m_state; }
+    QStringList addresses() const;
+    QString address() const { return viaRelay() ? m_relay : m_local.address.toString(); }
+    QString peer() const { return m_peer; }
+    QString code() const { return m_code; }
+    bool controlAllowed() const { return m_control; }
+    int remaining() const;
+    int seconds() const { return int((m_clock.elapsed() - m_since) / 1000); }
+    int fps() const { return m_fps; }
+    int latency() const { return m_latency; }
+    QString notice() const { return m_notice; }
+    QString machine() const;
+    int port() const { return m_port; }
+    quint16 listeningPort() const { return m_server.serverPort(); }
+    bool canSendFrame() const;
+    bool viaRelay() const { return !m_relay.isEmpty(); }
+    bool audioAllowed() const { return m_audio; }
+    bool muted() const { return m_muted; }
+    void setMuted(bool muted);
+    FileTransfer *transfer() { return &m_transfer; }
+    Devices *devices() { return &m_devices; }
+    codec::VideoSettings videoSettings() const { return m_stream.current(); }
+    int targetHeight() const { return m_stream.target().height; }
+    int targetFps() const { return m_stream.target().fps; }
+    int targetMbps() const { return m_stream.target().bitrateKbps / 1000; }
+    bool adaptive() const { return m_stream.adaptive(); }
+    int codecMode() const { return m_stream.target().jpegOnly ? 2 : m_stream.target().hardware ? 0 : 1; }
+    QString streamInfo() const;
+    QString backend() const { return m_backend; }
+    void setBackend(const QString &backend);
+    int throughput() const { return m_throughput; }
+
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void host(const QString &ip);
+    Q_INVOKABLE void join(const QString &ip, const QString &code);
+    Q_INVOKABLE void hostRelay(const QString &address, const QString &adminHex);
+    Q_INVOKABLE void joinRelay(const QString &address, const QString &code);
+    Q_INVOKABLE void approve(bool control, bool audio = false);
+    Q_INVOKABLE void configureVideo(int height, int fps, int mbps, int mode, bool adaptive);
+    Q_INVOKABLE void stopAudio();
+    Q_INVOKABLE void reject();
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void copy(const QString &text);
+    Q_INVOKABLE void clearNotice() { inform({}); }
+
+    void sendFrame(const QByteArray &frame);
+    void sendAudio(const QByteArray &packet);
+    void frameDecoded();
+    void sendInput(const wire::Input &input);
+    Q_INVOKABLE void releaseInput();
+    void inputBlocked();
+    void finish(const QString &reason);
+    void inform(const QString &text);
+
+signals:
+    void stateChanged();
+    void addressesChanged();
+    void statsChanged();
+    void noticeChanged();
+    void frameReceived(const QByteArray &frame);
+    void frameAcknowledged();
+    void audioReceived(const QByteArray &packet);
+    void audioChanged();
+    void profileChanged();
+    void inputReceived(const wire::Input &input);
+    void releaseRequested();
+
+private:
+    friend class Bridge;
+    void deliverEncoded(const QByteArray &frame);
+    void transition(State next);
+    void incoming(qintptr fd);
+    void connectRelay(const QString &address, const QString &code, const QByteArray &key);
+    void relayRead();
+    qint64 queuedBytes() const;
+    void attach(QSslSocket *socket);
+    void encrypted();
+    void lost();
+    void dropSocket(bool graceful = false);
+    bool send(wire::Type type, QByteArrayView payload = {});
+    void receive();
+    bool handle(const wire::Message &msg);
+    void tick();
+
+    QList<lan::Endpoint> m_endpoints;
+    const quint16 m_port;
+    Listener m_server;
+    QSslSocket *m_socket = nullptr;
+    QTimer m_tick;
+    QElapsedTimer m_clock;
+    qint64 m_since = 0, m_handshakeAt = 0, m_lastPeer = 0, m_pingAt = 0;
+    qint64 m_sampleAt = 0, m_lastWarning = -5000, m_videoBytes = 0;
+    qint64 m_nextFileChunk = 0;
+    int m_fps = 0, m_frames = 0, m_latency = -1, m_failures = 0;
+    bool m_control = false, m_pingPending = false, m_audio = false, m_muted = false;
+    int m_throughput = 0;
+    StreamControl m_stream;
+    FileTransfer m_transfer;
+    Devices m_devices;
+    QString m_relay, m_backend;
+    QByteArray m_room, m_adminKey;
+    enum RoutePhase { Direct, Challenge, Reply, Paired } m_route = Direct;
+    State m_state = Idle;
+    lan::Endpoint m_local;
+    QString m_peer, m_code, m_notice;
+    QByteArray m_buffer;
+};

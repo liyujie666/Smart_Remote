@@ -1,0 +1,605 @@
+#include "session.h"
+#include "audio.h"
+#include "relayprotocol.h"
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QNetworkProxy>
+#include <QSysInfo>
+#include <algorithm>
+#include <utility>
+
+using wire::Type;
+namespace {
+constexpr int InviteSeconds = 300;
+constexpr int ConsentSeconds = 30;
+constexpr int HandshakeMs = 8000;
+constexpr int LivenessMs = 10000;
+constexpr int MaxAttempts = 5;
+}
+
+Session::Session() : Session(lan::interfaces(), wire::Port) {}
+
+Session::Session(QList<lan::Endpoint> endpoints, quint16 port)
+    : m_endpoints(std::move(endpoints)), m_port(port)
+{
+    m_clock.start();
+    m_transfer.setTransport([this](const QByteArray &data) {
+        return (m_state == Sharing || m_state == Viewing) && send(Type::File, data);
+    }, [this] {
+        const auto now = m_clock.elapsed();
+        if (!m_socket || queuedBytes() >= 65536 || now < m_nextFileChunk) return false;
+        // Leave room for the interactive stream on a congested connection.
+        const auto level = m_state == Sharing ? m_stream.level() :
+            (m_latency > 180 ? 4 : m_latency > 90 ? 2 : 0);
+        m_nextFileChunk = now + (level ? 8LL << level : 0);
+        return true;
+    });
+    connect(&m_transfer, &FileTransfer::inputBlockedChanged, this, [this] {
+        if (!m_transfer.inputBlocked()) return;
+        if (m_state == Sharing) emit releaseRequested();
+        else releaseInput();
+    });
+    m_server.setProxy(QNetworkProxy::NoProxy);
+    m_server.accept = [this](qintptr fd) { incoming(fd); };
+    m_tick.setInterval(250);
+    connect(&m_tick, &QTimer::timeout, this, &Session::tick);
+}
+
+Session::~Session()
+{
+    m_server.close();
+    dropSocket();
+}
+
+QStringList Session::addresses() const
+{
+    QStringList list;
+    for (const auto &ep : m_endpoints)
+        list << ep.address.toString();
+    list.removeDuplicates();
+    return list;
+}
+
+QString Session::machine() const { return QSysInfo::machineHostName(); }
+
+void Session::refresh()
+{
+    if (m_state != Idle) return;
+    m_endpoints = lan::interfaces();
+    emit addressesChanged();
+    inform(m_endpoints.isEmpty() ? tr("没有找到局域网 IPv4 地址，请检查网络。") : tr("已刷新本机地址"));
+}
+
+int Session::remaining() const
+{
+    return std::max(0, (m_state == Listening ? InviteSeconds : ConsentSeconds) - seconds());
+}
+
+void Session::inform(const QString &text)
+{
+    m_notice = text;
+    emit noticeChanged();
+}
+
+void Session::copy(const QString &text)
+{
+    if (text.isEmpty()) return;
+    QGuiApplication::clipboard()->setText(text);
+    inform(tr("已复制到剪贴板"));
+}
+
+void Session::transition(State next)
+{
+    m_state = next;
+    m_since = m_clock.elapsed();
+    m_lastPeer = m_sampleAt = m_since;
+    m_pingAt = m_since - 2000;
+    m_lastWarning = m_since - 5000;
+    m_frames = m_fps = 0;
+    m_latency = -1;
+    m_pingPending = false;
+    m_videoBytes = m_throughput = 0;
+    m_nextFileChunk = 0;
+    m_stream.reset(m_stream.target(), adaptive());
+    m_backend.clear();
+    m_transfer.setActive(next == Sharing || next == Viewing);
+    if (next == Idle) m_tick.stop();
+    else m_tick.start();
+    emit stateChanged();
+    emit audioChanged();
+    emit statsChanged();
+}
+
+void Session::hostRelay(const QString &address, const QString &adminHex)
+{
+    if (m_state != Idle) return;
+    const auto hex = adminHex.trimmed().toLower().toLatin1();
+    const auto key = QByteArray::fromHex(hex);
+    if (key.size() != 32 || key.toHex() != hex) {
+        inform(tr("请输入中继管理员提供的 64 位十六进制接入密钥。"));
+        return;
+    }
+    connectRelay(address, lan::newCode(), key);
+}
+
+void Session::joinRelay(const QString &address, const QString &code)
+{
+    if (m_state == Idle) connectRelay(address, code, {});
+}
+
+void Session::connectRelay(const QString &address, const QString &code, const QByteArray &key)
+{
+    const auto endpoint = relay::parse(address);
+    const auto secret = lan::normalizeCode(code);
+    if (!endpoint) {
+        inform(tr("请输入中继域名或 IPv4 地址，可附加端口。"));
+        return;
+    }
+    if (secret.isEmpty()) {
+        inform(tr("请检查 24 位一次性连接码。"));
+        return;
+    }
+    auto *socket = new QSslSocket(this);
+    const bool host = !key.isEmpty();
+    if (!lan::initTls() || !lan::configure(socket, secret, host)) {
+        socket->deleteLater();
+        inform(tr("加密组件初始化失败。"));
+        return;
+    }
+    m_relay = endpoint->display();
+    if (host) m_code = code;
+    else m_peer = m_relay;
+    m_route = Challenge;
+    m_adminKey = key;
+    m_room = relay::room(secret);
+    clearNotice();
+    attach(socket);
+    transition(host ? Registering : Connecting);
+    socket->connectToHost(endpoint->host, endpoint->port, QIODevice::ReadWrite, QAbstractSocket::IPv4Protocol);
+}
+
+void Session::relayRead()
+{
+    auto *s = m_socket;
+    if (m_route == Challenge) {
+        if (s->bytesAvailable() < relay::NonceBytes) return;
+        const auto req = relay::request(s->read(relay::NonceBytes), m_room, m_adminKey);
+        m_adminKey.clear();
+        m_room.clear();
+        m_route = Reply;
+        if (s->write(req) != req.size()) return lost();
+    }
+    while (m_socket == s && m_route == Reply && s->bytesAvailable()) {
+        const auto status = s->read(1);
+        if (status == "W" && m_state == Registering) {
+            transition(Listening);
+            continue;
+        }
+        if (status == "W" && m_state == Listening) continue;
+        if (status != "S" || s->bytesAvailable() || (m_state != Listening && m_state != Connecting))
+            return lost();
+        m_route = Paired;
+        m_handshakeAt = m_clock.elapsed();
+        if (m_state == Listening) {
+            if (s->write("R", 1) != 1) return lost();
+            s->flush();
+            if (m_socket == s) s->startServerEncryption();
+        } else {
+            s->startClientEncryption();
+        }
+    }
+}
+
+void Session::host(const QString &ip)
+{
+    if (m_state != Idle) return;
+    auto ep = std::find_if(m_endpoints.cbegin(), m_endpoints.cend(),
+        [&](const auto &e) { return e.address.toString() == ip; });
+    if (ep == m_endpoints.cend()) {
+        inform(tr("请先连接局域网并选择本机地址。"));
+        return;
+    }
+    if (!lan::initTls()) {
+        inform(tr("找不到可用的 OpenSSL 加密组件，请检查程序目录。"));
+        return;
+    }
+    if (!m_server.listen(ep->address, m_port)) {
+        inform(tr("无法在所选地址监听，请刷新地址或检查端口 %1 是否被占用。").arg(m_port));
+        return;
+    }
+    m_local = *ep;
+    m_failures = 0;
+    m_code = lan::newCode();
+    clearNotice();
+    transition(Listening);
+}
+
+void Session::join(const QString &ip, const QString &code)
+{
+    if (m_state != Idle) return;
+    const QHostAddress address(ip.trimmed());
+    auto ep = std::find_if(m_endpoints.cbegin(), m_endpoints.cend(),
+        [&](const auto &e) { return e.accepts(address); });
+    if (address.toString() != ip.trimmed() || ep == m_endpoints.cend()
+        || (!address.isLoopback() && addresses().contains(address.toString()))) {
+        inform(tr("请输入同一局域网内另一台电脑的 IPv4 地址。"));
+        return;
+    }
+    const auto key = lan::normalizeCode(code);
+    if (key.isEmpty()) {
+        inform(tr("连接码应包含 24 位字母或数字，可保留分隔符。"));
+        return;
+    }
+    if (!lan::initTls()) {
+        inform(tr("找不到可用的 OpenSSL 加密组件，请检查程序目录。"));
+        return;
+    }
+    auto *socket = new QSslSocket(this);
+    if (!lan::configure(socket, key, false)) {
+        socket->deleteLater();
+        inform(tr("加密组件初始化失败。"));
+        return;
+    }
+    m_local = *ep;
+    m_peer = address.toString();
+    clearNotice();
+    attach(socket);
+    transition(Connecting);
+    socket->connectToHostEncrypted(m_peer, m_port);
+}
+
+void Session::incoming(qintptr fd)
+{
+    auto *socket = new QSslSocket(this);
+    if (!socket->setSocketDescriptor(fd) || m_state != Listening || m_socket
+        || !m_local.accepts(socket->peerAddress())
+        || !lan::configure(socket, lan::normalizeCode(m_code), true)) {
+        socket->abort();
+        socket->deleteLater();
+        return;
+    }
+    attach(socket);
+    socket->startServerEncryption();
+}
+
+void Session::attach(QSslSocket *socket)
+{
+    m_socket = socket;
+    m_handshakeAt = m_clock.elapsed();
+    connect(socket, &QSslSocket::encrypted, this, &Session::encrypted);
+    connect(socket, &QSslSocket::readyRead, this, &Session::receive);
+    connect(socket, &QSslSocket::disconnected, this, &Session::lost);
+    connect(socket, &QSslSocket::errorOccurred, this, &Session::lost);
+}
+
+void Session::encrypted()
+{
+    if (!m_socket || !lan::verified(*m_socket)) {
+        lost();
+        return;
+    }
+    m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    if (m_state == Listening && remaining() > 0) {
+        m_server.close();
+        m_peer = viaRelay() ? m_relay : m_socket->peerAddress().toString();
+        m_code.clear();
+        clearNotice();
+        transition(Authorizing);
+    } else if (m_state == Connecting) {
+        transition(Waiting);
+    } else {
+        finish(tr("邀请已失效，请重新连接。"));
+    }
+}
+
+void Session::approve(bool control, bool audio)
+{
+    if (m_state != Authorizing) return;
+    if (!remaining()) { reject(); return; }
+    if (!send(Type::Grant, QByteArray(1, char((control ? 1 : 0) | (audio ? 2 : 0))))) return;
+    m_control = control;
+    m_audio = audio;
+    transition(Sharing);
+}
+
+void Session::reject()
+{
+    if (m_state != Authorizing) return;
+    if (send(Type::Deny)) dropSocket(true);
+    finish(tr("已拒绝本次请求"));
+}
+
+void Session::dropSocket(bool graceful)
+{
+    m_buffer.clear();
+    auto *s = std::exchange(m_socket, nullptr);
+    if (!s) return;
+    s->disconnect(this);
+    if (graceful) {
+        connect(s, &QSslSocket::disconnected, s, &QObject::deleteLater);
+        QTimer::singleShot(1000, s, &QObject::deleteLater);
+        s->disconnectFromHost();
+    } else {
+        s->abort();
+        s->deleteLater();
+    }
+}
+
+void Session::lost()
+{
+    if (!m_socket) return;
+    if (viaRelay() && (m_state == Registering || m_state == Listening || m_state == Connecting)) {
+        finish(m_state == Registering ? tr("中继注册失败，请核对地址、端口和接入密钥。") :
+               tr("中继连接失败，请检查服务、邀请有效期和连接码。"));
+        return;
+    }
+    if (m_state == Listening) {
+        dropSocket();
+        if (++m_failures >= MaxAttempts) finish(tr("验证失败次数过多，请重新开启共享。"));
+        else inform(tr("连接验证失败，仍在等待其他请求。"));
+        return;
+    }
+    if (m_state == Connecting)
+        finish(tr("连接失败，请核对地址、连接码及对方的防火墙设置。"));
+    else
+        finish(tr("连接已断开"));
+}
+
+void Session::stop()
+{
+    if (m_state != Idle) finish(tr("本次连接已结束"));
+}
+
+void Session::finish(const QString &reason)
+{
+    m_server.close();
+    dropSocket();
+    m_control = false;
+    m_audio = m_muted = false;
+    m_route = Direct;
+    m_adminKey.clear();
+    m_room.clear();
+    m_relay.clear();
+    m_local = {};
+    m_code.clear();
+    m_peer.clear();
+    transition(Idle);
+    emit releaseRequested();
+    inform(reason);
+}
+
+qint64 Session::queuedBytes() const
+{
+    return m_socket ? m_socket->bytesToWrite() + m_socket->encryptedBytesToWrite() : 0;
+}
+
+bool Session::send(Type type, QByteArrayView payload)
+{
+    if (!m_socket || !m_socket->isEncrypted()) return false;
+    const auto data = wire::pack(type, payload);
+    if (data.isEmpty() || queuedBytes() > wire::MaxJpeg + 1024 * 1024 || m_socket->write(data) != data.size()) {
+        finish(tr("数据发送失败，已结束连接。"));
+        return false;
+    }
+    return true;
+}
+
+void Session::receive()
+{
+    if (m_socket && (m_route == Challenge || m_route == Reply)) return relayRead();
+    if (!m_socket || !m_socket->isEncrypted()) return;
+    auto *source = m_socket;
+    while (m_socket == source && source->bytesAvailable()) {
+        const auto chunk = source->read(64 * 1024);
+        if (chunk.isEmpty()) break;
+        m_buffer.append(chunk);
+        while (m_socket == source) {
+            wire::Message msg{};
+            auto r = wire::take(m_buffer, msg);
+            if (r == wire::Result::NeedMore) {
+                if ((m_state != Viewing && m_state != Sharing && m_buffer.size() > 8)
+                    || (m_state == Sharing && m_buffer.size() > wire::HeaderSize + 16393))
+                    finish(tr("收到无效消息，已断开。"));
+                break;
+            }
+            if (r == wire::Result::Invalid || !handle(msg)) {
+                finish(tr("对方发送了无效或未授权的消息，已断开。"));
+                return;
+            }
+        }
+    }
+}
+
+bool Session::handle(const wire::Message &msg)
+{
+    const auto now = m_clock.elapsed();
+    if (m_state == Waiting) {
+        if (msg.type == Type::Deny) {
+            finish(tr("对方拒绝了请求或未及时确认。"));
+            return true;
+        }
+        if (msg.type != Type::Grant || quint8(msg.payload[0]) > 3) return false;
+        m_control = msg.payload[0] & 1;
+        m_audio = msg.payload[0] & 2;
+        transition(Viewing);
+        return true;
+    }
+    if ((m_state == Viewing || m_state == Sharing) && msg.type == Type::File)
+        return m_transfer.receive(msg.payload);
+    if (m_state == Sharing) {
+        if (msg.type == Type::Ping) {
+            m_lastPeer = now;
+            return send(Type::Pong);
+        }
+        if (msg.type == Type::FrameAck && m_stream.ack(now)) {
+            ++m_frames;
+            emit frameAcknowledged();
+            return true;
+        }
+        if (!m_control) return false;
+        if (msg.type == Type::Release) {
+            emit releaseRequested();
+            return true;
+        }
+        if (msg.type == Type::Input) {
+            const auto event = wire::Input::decode(msg.payload);
+            if (!event) return false;
+            if (!m_transfer.inputBlocked()) emit inputReceived(*event);
+            return true;
+        }
+    }
+    if (m_state == Viewing) {
+        if (msg.type == Type::Pong && m_pingPending) {
+            m_lastPeer = now;
+            m_latency = int(now - m_pingAt);
+            m_pingPending = false;
+            return true;
+        }
+        if (msg.type == Type::Audio && m_audio && audio::validPacket(msg.payload)) {
+            if (!m_muted) emit audioReceived(msg.payload);
+            return true;
+        }
+        if (msg.type == Type::AudioStopped && m_audio) {
+            m_audio = false;
+            emit audioChanged();
+            return true;
+        }
+        if (msg.type == Type::Frame && m_stream.push(now, msg.payload.size(), false)) {
+            m_videoBytes += msg.payload.size();
+            emit frameReceived(msg.payload);
+            return true;
+        }
+        if (msg.type == Type::InputBlocked && m_control) {
+            inform(tr("系统未接受输入，请让对方检查当前窗口权限。"));
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Session::canSendFrame() const
+{
+    return m_state == Sharing && m_stream.ready(m_clock.elapsed(), queuedBytes());
+}
+
+void Session::sendFrame(const QByteArray &frame)
+{
+    if (canSendFrame()) deliverEncoded(frame);
+}
+
+void Session::deliverEncoded(const QByteArray &frame)
+{
+    // Admission happens before encoding. Once encoded, even if congestion has
+    // changed, we must deliver this reference frame or stop the stream.
+    if (m_state != Sharing) return;
+    if (!m_stream.push(m_clock.elapsed(), frame.size(), frame.startsWith("\xff\xd8"))) {
+        finish(tr("画面队列超限，已断开。"));
+        return;
+    }
+    m_videoBytes += frame.size();
+    send(Type::Frame, frame);
+}
+
+void Session::frameDecoded()
+{
+    if (m_state != Viewing || !m_stream.ack(m_clock.elapsed())) return;
+    ++m_frames;
+    send(Type::FrameAck);
+}
+
+void Session::configureVideo(int height, int fps, int mbps, int mode, bool adaptive)
+{
+    if (m_state != Idle || (height != 720 && height != 1080 && height != 1440)
+        || fps < 15 || fps > 240 || mbps < 1 || mbps > 100 || mode < 0 || mode > 2)
+        return;
+    m_stream.configure({height, fps, mbps * 1000, mode == 0, mode == 2}, adaptive);
+    emit profileChanged();
+    emit statsChanged();
+}
+
+QString Session::streamInfo() const
+{
+    const auto s = videoSettings();
+    return tr("%1p · %2 fps · %3 Mbps%4").arg(s.height).arg(s.fps)
+        .arg(s.bitrateKbps / 1000.0, 0, 'g', 3).arg(m_stream.level() ? tr(" · 已降档") : QString());
+}
+
+void Session::setBackend(const QString &backend)
+{
+    if (backend == m_backend) return;
+    m_backend = backend;
+    emit statsChanged();
+}
+
+void Session::sendAudio(const QByteArray &packet)
+{
+    if (m_state == Sharing && m_audio && queuedBytes() < 96 * 1024 && audio::validPacket(packet))
+        send(Type::Audio, packet);
+}
+
+void Session::setMuted(bool muted)
+{
+    if (m_state != Viewing || !m_audio || m_muted == muted) return;
+    m_muted = muted;
+    emit audioChanged();
+}
+
+void Session::stopAudio()
+{
+    if (m_state != Sharing || !m_audio) return;
+    m_audio = false;
+    emit audioChanged();
+    send(Type::AudioStopped);
+}
+
+void Session::sendInput(const wire::Input &event)
+{
+    if (m_state == Viewing && m_control && !m_transfer.inputBlocked()) send(Type::Input, event.encode());
+}
+
+void Session::releaseInput()
+{
+    if (m_state == Viewing && m_control) send(Type::Release);
+}
+
+void Session::inputBlocked()
+{
+    if (m_state == Sharing && m_control && m_clock.elapsed() - m_lastWarning > 3000) {
+        m_lastWarning = m_clock.elapsed();
+        send(Type::InputBlocked);
+    }
+}
+
+void Session::tick()
+{
+    const auto now = m_clock.elapsed();
+    if (m_state == Listening && !remaining()) {
+        finish(tr("连接码已过期，共享已关闭。"));
+    } else if (((m_state == Listening && m_route != Reply) || m_state == Connecting || m_state == Registering) && m_socket
+               && now - m_handshakeAt > HandshakeMs) {
+        lost();
+    } else if (m_state == Authorizing && !remaining()) {
+        reject();
+    } else if (m_state == Waiting && seconds() > ConsentSeconds + 5) {
+        finish(tr("等待确认超时，已断开。"));
+    } else if (m_state == Sharing || m_state == Viewing) {
+        if (now - m_lastPeer > LivenessMs || m_stream.stalled(now)) {
+            finish(tr("网络或画面响应超时，已断开。"));
+            return;
+        }
+        if (m_state == Viewing && !m_pingPending && now - m_pingAt >= 2000) {
+            m_pingAt = now;
+            m_pingPending = true;
+            if (!send(Type::Ping)) return;
+        }
+        if (now - m_sampleAt >= 1000) {
+            if (m_state == Sharing) m_stream.sample(now, queuedBytes());
+            m_throughput = int(8 * m_videoBytes / (now - m_sampleAt));
+            m_videoBytes = 0;
+            m_fps = qRound(1000.0 * m_frames / (now - m_sampleAt));
+            m_frames = 0;
+            m_sampleAt = now;
+        }
+    }
+    emit statsChanged();
+}

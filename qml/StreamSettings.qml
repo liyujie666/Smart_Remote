@@ -1,0 +1,105 @@
+import QtQuick
+import QtQuick.Controls.Basic
+
+Popup {
+    id: dialog
+    objectName: "streamSettings"
+    anchors.centerIn: parent
+    width: 536
+    height: 470
+    modal: true
+    focus: true
+    padding: 28
+    background: Rectangle { color: "white"; radius: 20 }
+    Overlay.modal: Rectangle { color: "#66101f3e" }
+    property var heights: [720, 1080, 1440]
+    property var rates: [15, 30, 60, 90, 120, 144, 165, 180, 240]
+    onAboutToShow: {
+        resolution.currentIndex = heights.indexOf(session.targetHeight)
+        fps.currentIndex = rates.indexOf(session.targetFps)
+        bitrate.value = session.targetMbps
+        codec.currentIndex = session.codecMode
+        adaptive.checked = session.adaptive
+    }
+    component LabelText: Text {
+        color: "#344664"
+        font.pixelSize: 14
+    }
+    Column {
+        width: parent.width
+        spacing: 14
+        Text { text: "画面设置"; font.pixelSize: 23; font.weight: Font.DemiBold; color: "#172541" }
+        LabelText { text: "共享时以这些参数为上限，实际帧率取决于设备与网络。" }
+        Row {
+            spacing: 16
+            Column {
+                spacing: 7
+                LabelText { text: "分辨率上限" }
+                ChoiceBox {
+                    id: resolution
+                    objectName: "resolution"
+                    width: 266; height: 42
+                    model: ["1280 × 720", "1920 × 1080", "2560 × 1440  (2K)"]
+                }
+            }
+            Column {
+                spacing: 7
+                LabelText { text: "目标帧率" }
+                ChoiceBox {
+                    id: fps
+                    objectName: "fpsLimit"
+                    width: 196; height: 42
+                    model: dialog.rates.map(function(f) { return f + " fps" })
+                }
+            }
+        }
+        Row {
+            spacing: 12
+            LabelText { anchors.verticalCenter: parent.verticalCenter; text: "目标码率" }
+            Slider {
+                id: bitrate
+                width: 306
+                from: 1; to: 100; stepSize: 1
+                snapMode: Slider.SnapAlways
+                palette.highlight: "#305fee"
+                Accessible.name: "目标码率"
+            }
+            LabelText { anchors.verticalCenter: parent.verticalCenter; text: bitrate.value.toFixed(0) + " Mbps" }
+        }
+        Column {
+            width: parent.width
+            spacing: 7
+            LabelText { text: "本机编解码" }
+            ChoiceBox {
+                id: codec
+                width: parent.width; height: 42
+                model: ["优先硬件 H.264，失败时自动回退", "软件编解码，允许回退 JPEG", "共享时使用 JPEG，接收时使用软件解码"]
+            }
+        }
+        CheckBox {
+            id: adaptive
+            palette.highlight: "#305fee"
+            text: "弱网时自动降低码率、帧率和分辨率"
+            font.pixelSize: 14
+        }
+        LabelText { text: "设置在本次运行期间有效。接收端的画质由共享方决定。"; color: "#62779a"; font.pixelSize: 13 }
+    }
+    Row {
+        spacing: 12
+        anchors.bottom: parent.bottom
+        anchors.right: parent.right
+        RemoteButton {
+            text: "取消"; kind: "quiet"; height: 42
+            onClicked: dialog.close()
+        }
+        RemoteButton {
+            objectName: "applyVideo"
+            text: "应用"; width: 110; height: 42; font.pixelSize: 15
+            onClicked: {
+                session.configureVideo(dialog.heights[resolution.currentIndex], dialog.rates[fps.currentIndex],
+                                       bitrate.value, codec.currentIndex, adaptive.checked)
+                dialog.close()
+            }
+        }
+    }
+}

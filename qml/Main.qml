@@ -1,0 +1,369 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import SmartRemote 1.0
+
+ApplicationWindow {
+    id: root
+    visible: true
+    width: 1060
+    height: 700
+    minimumWidth: viewing ? 740 : 858
+    minimumHeight: viewing ? 430 : 540
+    title: viewing ? session.peer + "  ·  Smart Remote" :
+           session.state === Session.Sharing ? (session.controlAllowed ? "远程控制中" : "屏幕共享中") +
+               (session.audioAllowed ? " · 声音共享中" : "") + "  ·  Smart Remote" :
+           "Smart Remote  ·  远程协助"
+    color: "#f5f7fc"
+    font.family: "Microsoft YaHei UI"
+    font.pixelSize: 14
+    property bool hotkeyActive: false
+    property string captureBackend: ""
+    property bool paused: false
+    property bool wasMaximized: false
+    readonly property bool viewing: session.state === Session.Viewing
+    readonly property bool full: visibility === Window.FullScreen
+    readonly property string frameLabel: desktop.frameSize.width > 0 ?
+        desktop.frameSize.width + " × " + desktop.frameSize.height : "等待画面"
+    readonly property string rateLabel: session.fps + " fps    " +
+        (session.latency >= 0 ? session.latency + " ms" : "— ms")
+    readonly property string bitrateLabel: (session.throughput / 1000).toFixed(1) + " Mbps"
+    onFullChanged: if (!full) controls.close()
+    function leaveFullScreen() {
+        if (wasMaximized) showMaximized()
+        else showNormal()
+    }
+    function focusDesktop() {
+        if (root.viewing && !controls.visible && !session.transfer.inputBlocked)
+            desktop.forceActiveFocus()
+    }
+    onClosing: function(close) {
+        session.stop()
+        Qt.quit()
+    }
+    Connections {
+        target: session
+        function onStateChanged() {
+            help.close()
+            controls.close()
+            if (session.state === Session.Authorizing) {
+                if (root.visibility === Window.Minimized) root.showNormal()
+                root.raise()
+                root.requestActivate()
+                root.alert(30000)
+            }
+            if (session.state === Session.Viewing) {
+                root.paused = false
+                Qt.callLater(root.focusDesktop)
+            } else if (root.full) {
+                root.leaveFullScreen()
+            }
+        }
+        function onNoticeChanged() {
+            if (session.notice.length) toastTimer.restart()
+        }
+    }
+    Home {
+        anchors.fill: parent
+        visible: !root.viewing
+        hotkeyActive: root.hotkeyActive
+        captureBackend: root.captureBackend
+        onHelpRequested: help.open()
+        onFilesRequested: files.open()
+    }
+    Rectangle {
+        anchors.fill: parent
+        color: "#101421"
+        visible: root.viewing
+        Rectangle {
+            id: viewerBar
+            objectName: "viewerBar"
+            visible: !root.full
+            width: parent.width
+            height: root.full ? 0 : 58
+            color: "#182033"
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 20
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 12
+                Rectangle {
+                    width: 8; height: 8; radius: 4; color: "#35dbb2"
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: session.peer
+                    width: Math.min(implicitWidth, Math.max(80, root.width - viewerActions.width - (root.width > 1040 ? 450 : 290)))
+                    elide: Text.ElideMiddle
+                    color: "white"
+                    font.family: "Consolas"
+                    font.pixelSize: 17
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    color: "#afbed8"
+                    font.family: "Segoe UI"
+                    font.pixelSize: 13
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: (root.width > 1040 ? root.frameLabel + "    " : "") + root.rateLabel
+                        + (root.width > 1040 ? "    " + session.backend + "    " + root.bitrateLabel : "")
+                }
+            }
+            Row {
+                id: viewerActions
+                parent: root.full ? controls.contentItem : viewerBar
+                spacing: 8
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.right: parent.right
+                anchors.rightMargin: root.full ? 0 : 14
+                RemoteButton {
+                    objectName: "viewerFiles"
+                    text: session.transfer.pending ? "收文件" : session.transfer.busy ? "传输中" : "文件"
+                    kind: "light"; height: 36; font.pixelSize: 14
+                    onClicked: {
+                        controls.close()
+                        files.open()
+                    }
+                }
+                RemoteButton {
+                    objectName: "mute"
+                    visible: session.audioAllowed
+                    text: session.muted ? "打开声音" : "静音"
+                    kind: "light"; height: 36; font.pixelSize: 14
+                    onClicked: {
+                        session.muted = !session.muted
+                        controls.close()
+                        root.focusDesktop()
+                    }
+                }
+                RemoteButton {
+                    objectName: "pauseControl"
+                    text: !session.controlAllowed ? "仅查看" : root.paused ? "恢复控制" : "暂停控制"
+                    symbol: !session.controlAllowed || root.paused ? "eye" : "pointer"
+                    kind: "light"
+                    height: 36
+                    font.pixelSize: 14
+                    enabled: session.controlAllowed
+                    onClicked: {
+                        root.paused = !root.paused
+                        controls.close()
+                        root.focusDesktop()
+                    }
+                }
+                RemoteButton {
+                    objectName: "toggleFullscreen"
+                    Accessible.name: root.full ? "退出全屏" : "全屏"
+                    text: root.full ? "退出全屏" : ""
+                    width: root.full ? implicitWidth : 38
+                    height: 36
+                    font.pixelSize: 14
+                    kind: "light"
+                    symbol: root.full ? "shrink" : "expand"
+                    onClicked: {
+                        controls.close()
+                        if (root.full) root.leaveFullScreen()
+                        else {
+                            root.wasMaximized = root.visibility === Window.Maximized
+                            root.showFullScreen()
+                        }
+                        Qt.callLater(root.focusDesktop)
+                    }
+                }
+                RemoteButton {
+                    objectName: "disconnect"
+                    text: "断开"
+                    kind: "danger"
+                    height: 36
+                    font.pixelSize: 14
+                    onClicked: session.stop()
+                }
+            }
+        }
+        DesktopView {
+            id: desktop
+            objectName: "desktopView"
+            anchors.top: viewerBar.bottom
+            anchors.bottom: parent.bottom
+            width: parent.width
+            stretch: root.full
+            interactive: root.viewing && session.controlAllowed && !root.paused
+                         && !session.transfer.inputBlocked && !controls.visible
+            Text {
+                visible: desktop.frameSize.width < 1
+                anchors.centerIn: parent
+                text: "正在等待第一帧画面…"
+                color: "#c6d6ed"
+                font.pixelSize: 16
+            }
+        }
+        Rectangle {
+            objectName: "streamStats"
+            visible: root.full
+            enabled: false
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 16
+            width: stats.implicitWidth + 26
+            height: 32
+            radius: 9
+            color: "#99091426"
+            border.color: "#33ffffff"
+            Text {
+                id: stats
+                objectName: "streamStatsText"
+                anchors.centerIn: parent
+                color: "#f4f7ff"
+                font.family: "Segoe UI"
+                font.pixelSize: 13
+                text: root.frameLabel + "    " + root.rateLabel + "    " + root.bitrateLabel
+            }
+        }
+        Button {
+            id: handle
+            objectName: "controlHandle"
+            visible: root.full
+            width: 44
+            height: 44
+            x: (parent.width - width) / 2
+            y: 14
+            hoverEnabled: true
+            focusPolicy: Qt.NoFocus
+            Accessible.name: "远程控制菜单"
+            onClicked: controls.open()
+            background: Rectangle {
+                radius: width / 2
+                color: handle.hovered || controls.visible ? "#dc12203a" : "#96091426"
+                border.color: "#50ffffff"
+            }
+            contentItem: Item {
+                Glyph {
+                    anchors.centerIn: parent
+                    name: "menu"
+                    width: 23
+                    ink: "white"
+                }
+            }
+            Rectangle {
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 2
+                width: 10; height: 10; radius: 5
+                color: root.paused ? "#ffbf58" : session.controlAllowed ? "#35dbb2" : "#94beff"
+                border.color: "#16223b"
+            }
+            DragHandler {
+                id: drag
+                xAxis.minimum: 6
+                xAxis.maximum: desktop.width - handle.width - 6
+                yAxis.minimum: 6
+                yAxis.maximum: desktop.height - handle.height - 6
+                cursorShape: Qt.ClosedHandCursor
+            }
+            HoverHandler { cursorShape: Qt.OpenHandCursor }
+            Connections {
+                target: desktop
+                function onWidthChanged() {
+                    if (handle.visible) handle.x = (desktop.width - handle.width) / 2
+                }
+                function onHeightChanged() {
+                    if (handle.visible) handle.y = 14
+                }
+            }
+        }
+        Popup {
+            id: controls
+            objectName: "fullscreenMenu"
+            x: Math.max(8, Math.min(parent.width - width - 8, handle.x + (handle.width - width) / 2))
+            y: handle.y + handle.height + height + 16 <= parent.height ?
+                handle.y + handle.height + 8 : handle.y - height - 8
+            width: viewerActions.implicitWidth + 20
+            height: 56
+            padding: 10
+            modal: true
+            dim: false
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            onClosed: Qt.callLater(root.focusDesktop)
+            background: Rectangle {
+                color: "#d910192c"
+                radius: 15
+                border.color: "#40ffffff"
+            }
+        }
+    }
+    FileTransferPanel {
+        id: files
+        onOpenedChanged: if (!opened) Qt.callLater(root.focusDesktop)
+    }
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        width: toastText.implicitWidth + 40
+        height: 44
+        radius: 12
+        color: "#f2202c46"
+        opacity: session.notice.length ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 125 } }
+        Text {
+            id: toastText
+            anchors.centerIn: parent
+            text: session.notice
+            textFormat: Text.PlainText
+            color: "white"
+            font.pixelSize: 14
+        }
+        Timer { id: toastTimer; interval: 4200; onTriggered: session.clearNotice() }
+    }
+
+    Popup {
+        id: help
+        objectName: "help"
+        anchors.centerIn: parent
+        width: 550
+        height: 438
+        modal: true
+        padding: 32
+        focus: true
+        background: Rectangle { color: "white"; radius: 20 }
+        Overlay.modal: Rectangle { color: "#66101f3e" }
+        Column {
+            width: parent.width
+            spacing: 17
+            Text { text: "远程连接指南"; font.pixelSize: 23; font.weight: Font.DemiBold; color: "#172541" }
+            Repeater {
+                model: [
+                    "局域网直连时，两台电脑需在同一子网。共享方选择本机地址，点击“开启共享”。默认端口为 TCP " + session.port + "。",
+                    "公网中继需要部署 SmartRemoteRelay，详见 README。两端填同一中继地址，只有共享方填写接入密钥。",
+                    "控制方输入地址和一次性连接码。连接码有效期 5 分钟，请通过可信渠道核实对方身份后再授权。",
+                    "共享方可在主窗口结束共享，快捷键可用时按 Ctrl + Alt + F8 断开。控制方全屏时点击悬浮按钮展开菜单。"
+                ]
+                delegate: Row {
+                    required property string modelData
+                    required property int index
+                    spacing: 13
+                    Rectangle {
+                        width: 25; height: 25; radius: 13; color: "#e8efff"
+                        Text { anchors.centerIn: parent; text: index + 1; color: "#2e5ee9"; font.bold: true }
+                    }
+                    Text {
+                        width: 442
+                        wrapMode: Text.Wrap
+                        text: modelData
+                        lineHeight: 1.3
+                        color: "#415374"
+                        font.pixelSize: 14
+                    }
+                }
+            }
+        }
+        RemoteButton {
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            height: 40; width: 100
+            font.pixelSize: 14
+            text: "知道了"
+            onClicked: help.close()
+        }
+    }
+}

@@ -1,0 +1,94 @@
+#include "protocol.h"
+#include "audio.h"
+#include <QtEndian>
+
+namespace wire {
+namespace {
+bool validSize(Type type, quint32 size)
+{
+    switch (type) {
+    case Type::Frame: return size > 0 && size <= MaxJpeg;
+    case Type::Grant: return size == 1;
+    case Type::Audio: return size == audio::PacketBytes;
+    case Type::File: return size >= 9 && size <= 16393;
+    case Type::Input: return size == 8;
+    case Type::Deny:
+    case Type::FrameAck:
+    case Type::Release:
+    case Type::Ping:
+    case Type::Pong:
+    case Type::AudioStopped:
+    case Type::InputBlocked: return size == 0;
+    }
+    return false;
+}
+}
+
+QByteArray Input::encode() const
+{
+    QByteArray bytes(8, Qt::Uninitialized);
+    bytes[0] = char(action);
+    bytes[1] = char(code);
+    qToBigEndian(x, bytes.data() + 2);
+    qToBigEndian(y, bytes.data() + 4);
+    qToBigEndian(value, bytes.data() + 6);
+    return bytes;
+}
+
+std::optional<Input> Input::decode(QByteArrayView b)
+{
+    if (b.size() != 8)
+        return std::nullopt;
+    Input in{Action(quint8(b[0])), quint8(b[1]), qFromBigEndian<quint16>(b.data()+2),
+             qFromBigEndian<quint16>(b.data()+4), qFromBigEndian<qint16>(b.data()+6)};
+    switch (in.action) {
+    case Move:
+        if (in.code || in.value) return std::nullopt;
+        break;
+    case Down: case Up:
+        if (in.code < 1 || in.code > 3 || in.value) return std::nullopt;
+        break;
+    case Wheel:
+        if (in.code || !in.value || in.value < -2400 || in.value > 2400)
+            return std::nullopt;
+        break;
+    case KeyDown: case KeyUp:
+        if (in.code < 8 || in.code > 254 || in.x || in.y || (in.value != 0 && in.value != 1))
+            return std::nullopt;
+        break;
+    default: return std::nullopt;
+    }
+    return in;
+}
+
+QByteArray pack(Type type, QByteArrayView payload)
+{
+    if (payload.size() > MaxJpeg || !validSize(type, quint32(payload.size())))
+        return {};
+    QByteArray bytes(HeaderSize, Qt::Uninitialized);
+    bytes[0] = 'S';
+    bytes[1] = 'R';
+    bytes[2] = 2;
+    bytes[3] = char(type);
+    qToBigEndian(quint32(payload.size()), bytes.data() + 4);
+    bytes.append(payload.data(), payload.size());
+    return bytes;
+}
+
+Result take(QByteArray &buffer, Message &out)
+{
+    if (buffer.size() < HeaderSize)
+        return Result::NeedMore;
+    if (buffer[0] != 'S' || buffer[1] != 'R' || buffer[2] != 2)
+        return Result::Invalid;
+    const auto type = Type(quint8(buffer[3]));
+    const auto size = qFromBigEndian<quint32>(buffer.constData() + 4);
+    if (!validSize(type, size))
+        return Result::Invalid;
+    if (buffer.size() < HeaderSize + size)
+        return Result::NeedMore;
+    out = {type, buffer.mid(HeaderSize, size)};
+    buffer.remove(0, HeaderSize + size);
+    return Result::Ready;
+}
+}

@@ -1,0 +1,119 @@
+#include "lan.h"
+#include <QNetworkInterface>
+#include <QNetworkProxy>
+#include <QRandomGenerator>
+#include <QSslCipher>
+#include <QSslConfiguration>
+#include <QSslPreSharedKeyAuthenticator>
+#include <algorithm>
+
+namespace lan {
+namespace {
+constexpr char Alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+static_assert(sizeof(Alphabet) == 33);
+constexpr int CodeLength = 24;
+const QByteArray Identity("SmartRemote/2");
+const QString Suite = QStringLiteral("ECDHE-PSK-CHACHA20-POLY1305");
+
+bool isPrivateV4(const QHostAddress &a)
+{
+    if (a.protocol() != QAbstractSocket::IPv4Protocol)
+        return false;
+    const auto ip = a.toIPv4Address();
+    return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8
+        || (ip >> 16) == 0xa9fe;
+}
+}
+
+bool Endpoint::accepts(const QHostAddress &peer) const
+{
+    if (prefix < 1 || prefix > 32 || !peer.isInSubnet(address, prefix))
+        return false;
+    // Loopback endpoints are constructed only by the in-process integration tests.
+    if (address.isLoopback())
+        return peer.isLoopback();
+    return isPrivateV4(address) && isPrivateV4(peer) && peer != address;
+}
+
+QList<Endpoint> interfaces()
+{
+    QList<Endpoint> result;
+    for (const auto &nic : QNetworkInterface::allInterfaces()) {
+        const auto flags = nic.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning)
+            || (flags & QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto &entry : nic.addressEntries()) {
+            if (isPrivateV4(entry.ip()) && entry.prefixLength() > 0)
+                result.append({entry.ip(), entry.prefixLength()});
+        }
+    }
+    std::stable_sort(result.begin(), result.end(), [](const Endpoint &a, const Endpoint &b) {
+        return !a.address.isLinkLocal() && b.address.isLinkLocal();
+    });
+    return result;
+}
+
+QString newCode()
+{
+    QString code;
+    for (int i = 0; i < CodeLength; ++i) {
+        if (i && i % 4 == 0) code += '-';
+        code += QLatin1Char(Alphabet[QRandomGenerator::system()->bounded(32)]);
+    }
+    return code;
+}
+
+QByteArray normalizeCode(const QString &text)
+{
+    if (text.size() > 64) return {};
+    QByteArray key = text.trimmed().remove('-').remove(' ').toUpper().toLatin1();
+    if (key.size() != CodeLength) return {};
+    for (const char c : key)
+        if (!QByteArrayView(Alphabet).contains(c)) return {};
+    return key;
+}
+
+bool initTls()
+{
+    if (QSslSocket::activeBackend() != "openssl" && !QSslSocket::setActiveBackend("openssl"))
+        return false;
+    return QSslSocket::supportsSsl() && !QSslCipher(Suite).isNull();
+}
+
+bool configure(QSslSocket *socket, const QByteArray &key, bool server)
+{
+    const QSslCipher cipher(Suite);
+    if (key.size() != CodeLength || cipher.isNull() || QSslSocket::activeBackend() != "openssl")
+        return false;
+    socket->setProxy(QNetworkProxy::NoProxy);
+    socket->setReadBufferSize(256 * 1024);
+    auto config = QSslConfiguration::defaultConfiguration();
+    // This is a PSK-only handshake. No X.509 certificates or anonymous fallback.
+    config.setProtocol(QSsl::TlsV1_2);
+    config.setPeerVerifyMode(QSslSocket::VerifyNone);
+    config.setCiphers(QList<QSslCipher>{cipher});
+    config.setSslOption(QSsl::SslOptionDisableSessionTickets, true);
+    config.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+    config.setSslOption(QSsl::SslOptionDisableSessionPersistence, true);
+    if (server) config.setPreSharedKeyIdentityHint(Identity);
+    socket->setSslConfiguration(config);
+    QObject::connect(socket, &QSslSocket::preSharedKeyAuthenticationRequired, socket,
+        [key, server](QSslPreSharedKeyAuthenticator *auth) {
+            if (server) {
+                if (auth->identity() != Identity) return;
+            } else {
+                if (auth->identityHint() != Identity) return;
+                auth->setIdentity(Identity);
+            }
+            auth->setPreSharedKey(key);
+        });
+    return true;
+}
+
+bool verified(const QSslSocket &socket)
+{
+    return socket.isEncrypted() && socket.sessionProtocol() == QSsl::TlsV1_2
+        && socket.sessionCipher().name() == Suite;
+}
+}

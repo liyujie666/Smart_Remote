@@ -1,0 +1,226 @@
+#include "bridge.h"
+#include "capture.h"
+#include "video.h"
+#include "desktopview.h"
+#include "session.h"
+#include <QCoreApplication>
+#include <QQuickWindow>
+#include <windows.h>
+#include <wtsapi32.h>
+
+namespace {
+constexpr int StopId = 0x5352;
+}
+
+class MediaWorker : public QObject {
+public:
+    Bridge::Grab grab;
+    std::unique_ptr<DesktopCapture> source;
+    codec::VideoEncoder encoder;
+    codec::VideoDecoder decoder;
+};
+
+Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window)
+    : Bridge(session, view, window, {}, {})
+{}
+
+Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
+               Grab grab, NativeInput::Send send)
+    : m_session(session), m_view(view), m_window(window), m_input(std::move(send)),
+      m_worker(new MediaWorker)
+{
+    m_worker->grab = std::move(grab);
+    m_worker->moveToThread(&m_thread);
+    connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+    m_thread.start();
+    m_schedule.setSingleShot(true);
+    m_schedule.setTimerType(Qt::PreciseTimer);
+    connect(&m_schedule, &QTimer::timeout, this, &Bridge::capture);
+    const auto timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                               TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (timer) {
+        m_precision.setHandle(timer);
+        connect(&m_precision, &QWinEventNotifier::activated, this, &Bridge::capture);
+    }
+    connect(&session, &Session::frameAcknowledged, this, [this] {
+        if (m_waitingForSlot && m_session.canSendFrame()) {
+            m_schedule.stop();
+            capture();
+        }
+    });
+    connect(&session, &Session::stateChanged, this, &Bridge::changed);
+    connect(&session, &Session::frameReceived, this, &Bridge::decode);
+    connect(&session, &Session::audioChanged, this, [this] {
+        const auto mode = !m_session.audioAllowed() ? AudioEngine::Off :
+            m_session.state() == Session::Sharing ? AudioEngine::Capture : AudioEngine::Playback;
+        m_audio.setMode(mode);
+        m_audio.setMuted(m_session.muted());
+    });
+    connect(&m_audio, &AudioEngine::packetReady, &session, &Session::sendAudio);
+    connect(&session, &Session::audioReceived, &m_audio, &AudioEngine::play);
+    connect(&m_audio, &AudioEngine::failed, this, [this](const QString &error) {
+        if (m_session.state() == Session::Sharing) m_session.stopAudio();
+        else m_session.setMuted(true);
+        m_session.inform(error);
+    });
+    connect(&view, &DesktopView::userInput, &session, &Session::sendInput);
+    connect(&view, &DesktopView::releaseRequested, &session, &Session::releaseInput);
+    connect(&session, &Session::inputReceived, this, [this](const wire::Input &event) {
+        // Session checks control permission and pauses input for local file dialogs.
+        if (!m_input.apply(event)) m_session.inputBlocked();
+    });
+    connect(&session, &Session::releaseRequested, this, [this] { m_input.release(); });
+    connect(&window, &QWindow::activeChanged, this, [this] {
+        if (!m_window.isActive()) m_view.resetInput();
+    });
+    if (!m_worker->grab) {
+        QCoreApplication::instance()->installNativeEventFilter(this);
+        m_watchLock = WTSRegisterSessionNotification(reinterpret_cast<HWND>(m_window.winId()),
+                                                     NOTIFY_FOR_THIS_SESSION);
+    }
+}
+
+Bridge::~Bridge()
+{
+    if (auto timer = m_precision.handle()) {
+        m_precision.setEnabled(false);
+        m_precision.setHandle(nullptr);
+        CloseHandle(timer);
+    }
+    QCoreApplication::instance()->removeNativeEventFilter(this);
+    const auto hwnd = reinterpret_cast<HWND>(m_window.winId());
+    if (m_hotkey) UnregisterHotKey(hwnd, StopId);
+    if (m_watchLock) WTSUnRegisterSessionNotification(hwnd);
+    m_input.release();
+    m_audio.setMode(AudioEngine::Off);
+    m_thread.quit();
+    m_thread.wait();
+}
+
+bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *result)
+{
+    const auto *msg = static_cast<MSG *>(message);
+    if (msg->message == WM_HOTKEY && msg->wParam == StopId && m_hotkey) {
+        m_session.stop();
+        if (result) *result = 0;
+        return true;
+    }
+    if ((msg->message == WM_WTSSESSION_CHANGE &&
+        (msg->wParam == WTS_SESSION_LOCK || msg->wParam == WTS_CONSOLE_DISCONNECT
+         || msg->wParam == WTS_REMOTE_DISCONNECT)) ||
+        (msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND))
+        m_session.stop();
+    return false;
+}
+
+void Bridge::changed()
+{
+    // Work completing after disconnect must never enter a new session.
+    ++m_generation;
+    m_waitingForSlot = m_busy = false;
+    m_schedule.stop();
+    if (auto timer = m_precision.handle()) {
+        m_precision.setEnabled(false);
+        CancelWaitableTimer(timer);
+    }
+    m_input.release();
+    m_view.present({});
+    m_window.setProperty("captureBackend", QString());
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker] {
+        worker->source.reset();
+        worker->encoder.reset();
+        worker->decoder.reset();
+    });
+    const auto hwnd = reinterpret_cast<HWND>(m_window.winId());
+    if (m_hotkey) UnregisterHotKey(hwnd, StopId);
+    m_hotkey = false;
+    if (m_session.state() == Session::Sharing) {
+        if (!m_worker->grab)
+            m_hotkey = RegisterHotKey(hwnd, StopId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
+        m_clock.start();
+        m_deadline = 0;
+        m_schedule.start(0);
+    }
+    m_window.setProperty("hotkeyActive", m_hotkey);
+}
+
+void Bridge::scheduleCapture()
+{
+    const auto remaining = m_deadline - m_clock.nsecsElapsed();
+    if (remaining <= 0) return capture();
+    if (auto timer = m_precision.handle()) {
+        LARGE_INTEGER due{};
+        due.QuadPart = -((remaining + 99) / 100); // Relative, in 100 ns units.
+        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+            if (!m_precision.isEnabled()) m_precision.setEnabled(true);
+            return;
+        }
+    }
+    m_schedule.start(int((remaining + 999999) / 1000000));
+}
+
+void Bridge::capture()
+{
+    if (m_busy || m_session.state() != Session::Sharing) return;
+    if (!m_session.canSendFrame()) {
+        m_waitingForSlot = true;
+        m_schedule.start(8);
+        return;
+    }
+    m_waitingForSlot = false;
+    const auto settings = m_session.videoSettings();
+    const auto now = m_clock.nsecsElapsed();
+    const auto period = 1000000000LL / settings.fps;
+    // Absolute deadlines preserve fractional frame periods (e.g. 16.67 ms).
+    // Never enqueue multiple grabs to catch up after a slow encode.
+    if (now - m_deadline >= period) m_deadline = now;
+    m_deadline += period;
+    m_busy = true;
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, settings] {
+        QString error;
+        QString backend;
+        QImage frame;
+        if (m_worker->grab) {
+            frame = m_worker->grab(error);
+        } else {
+            if (!m_worker->source) m_worker->source = std::make_unique<DesktopCapture>();
+            frame = m_worker->source->grab(error);
+            backend = m_worker->source->backend() == DesktopCapture::Backend::Dxgi ?
+                QStringLiteral("DXGI") : QStringLiteral("GDI");
+        }
+        const auto packet = m_worker->encoder.encode(frame, settings);
+        const auto codec = m_worker->encoder.backend();
+        if (!frame.isNull() && packet.isEmpty()) error = tr("画面编码失败，请检查视频组件。");
+        QMetaObject::invokeMethod(this, [this, generation, packet, error, backend, codec] {
+            if (generation != m_generation) return;
+            m_busy = false;
+            if (!backend.isEmpty() && m_window.property("captureBackend").toString() != backend)
+                m_window.setProperty("captureBackend", backend);
+            if (!error.isEmpty()) return m_session.finish(error);
+            if (!packet.isEmpty()) {
+                m_session.setBackend(codec);
+                m_session.deliverEncoded(packet);
+            }
+            if (generation == m_generation) scheduleCapture();
+        });
+    });
+}
+
+void Bridge::decode(const QByteArray &packet)
+{
+    const auto hardware = m_session.videoSettings().hardware;
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware] {
+        const auto image = m_worker->decoder.decode(packet, hardware);
+        const auto codec = m_worker->decoder.backend();
+        QMetaObject::invokeMethod(this, [this, generation, image, codec] {
+            if (generation != m_generation) return;
+            if (image.isNull()) {
+                m_session.finish(tr("收到无法解码的画面，已断开。"));
+                return;
+            }
+            m_session.setBackend(codec);
+            m_view.present(image);
+            m_session.frameDecoded();
+        });
+    });
+}

@@ -1,0 +1,493 @@
+#include "bridge.h"
+#include "capture.h"
+#include "codec.h"
+#include "desktopview.h"
+#include "nativeinput.h"
+#include "session.h"
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QPainter>
+#include <QtTest>
+#include <atomic>
+
+using wire::Input;
+class UiTests final : public QObject {
+    Q_OBJECT
+    static void click(QQuickWindow *window, const char *name)
+    {
+        auto *item = window->findChild<QQuickItem *>(name);
+        QVERIFY(item);
+        QVERIFY(item->isVisible() && item->isEnabled());
+        QTest::mouseClick(window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+    }
+
+    static void preview(QQuickWindow *window, const QString &file)
+    {
+        if (!qEnvironmentVariableIsSet("SR_SCREENSHOTS")) return;
+        QTest::qWait(250);
+        QVERIFY(window->grabWindow().save(file));
+    }
+private slots:
+    void initTestCase()
+    {
+        QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION);
+        QQuickStyle::setStyle("Basic");
+        qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
+        qmlRegisterUncreatableType<Session>("SmartRemote", 1, 0, "Session", "Application session");
+    }
+
+    void letterboxAndEdges()
+    {
+        DesktopView view;
+        view.setSize({1000, 700});
+        QVERIFY(!view.toDesktop({0, 0}));
+        view.present(QImage(1600, 800, QImage::Format_RGB32));
+        QCOMPARE(view.imageRect(), QRectF(0, 100, 1000, 500));
+        QVERIFY(!view.toDesktop({500, 99}));
+        QCOMPARE(*view.toDesktop({0, 100}), QPoint(0, 0));
+        QCOMPARE(*view.toDesktop({999, 599}), QPoint(65535, 65535));
+        QCOMPARE(*view.toDesktop({1100, 0}, true), QPoint(65535, 0));
+        view.setStretch(true);
+        QCOMPARE(view.imageRect(), view.boundingRect());
+        QCOMPARE(*view.toDesktop({0, 0}), QPoint(0, 0));
+        QCOMPARE(*view.toDesktop({999, 699}), QPoint(65535, 65535));
+        QCOMPARE(*view.toDesktop({499.5, 349.5}), QPoint(32768, 32768));
+        view.setStretch(false);
+        QVERIFY(!view.toDesktop({0, 0}));
+    }
+
+    void captureInitialization()
+    {
+        // Allocate the native output and buffers only. Never read screen pixels.
+        DesktopCapture source;
+        QVERIFY(source.backend() != DesktopCapture::Backend::Unavailable);
+        qInfo() << "Native capture initialized:"
+                << (source.backend() == DesktopCapture::Backend::Dxgi ? "DXGI" : "GDI");
+    }
+
+    void releaseOnlyHeld()
+    {
+        QList<Input> log;
+        NativeInput sink([&](const Input &in) { log.append(in); return true; });
+        sink.apply({Input::KeyUp, 83});
+        sink.apply({Input::Up, 3});
+        QVERIFY(log.isEmpty());
+        sink.apply({Input::KeyDown, 0xa3, 0, 0, 1});
+        sink.apply({Input::KeyDown, 0xa3, 0, 0, 1});
+        sink.apply({Input::Down, 2, 34000, 200});
+        QCOMPARE(log.size(), 4);
+        QCOMPARE(log[2].action, Input::Move);
+        sink.release();
+        sink.release();
+        QCOMPARE(log.size(), 6);
+        QCOMPARE(log[4].action, Input::KeyUp);
+        QCOMPARE(log[4].value, 1);
+        QCOMPARE(log[5].action, Input::Up);
+        QCOMPARE(log[5].code, 2);
+    }
+
+    void mainWindow()
+    {
+        Session session({{QHostAddress("192.168.1.28"), 24}}, wire::Port);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &session);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(window->findChild<DesktopView *>("desktopView"));
+        QTest::qWait(200);
+        preview(window, "main.png");
+        window->resize(window->minimumSize());
+        QTest::qWait(80);
+        preview(window, "minimum.png");
+        click(window, "relayMode");
+        QTRY_VERIFY(window->findChild<QQuickItem *>("relaySecret")->isVisible());
+        preview(window, "relay.png");
+        click(window, "deviceButton");
+        QTRY_VERIFY(window->findChild<QObject *>("deviceBook")->property("visible").toBool());
+        preview(window, "devices.png");
+        click(window, "closeDeviceBook");
+        click(window, "mediaButton");
+        QTRY_VERIFY(window->findChild<QObject *>("streamSettings")->property("visible").toBool());
+        window->findChild<QObject *>("resolution")->setProperty("currentIndex", 2);
+        window->findChild<QObject *>("fpsLimit")->setProperty("currentIndex", 5);
+        preview(window, "settings.png");
+        click(window, "applyVideo");
+        QCOMPARE(session.targetHeight(), 1440);
+        QCOMPARE(session.targetFps(), 144);
+        click(window, "lanMode");
+        click(window, "helpButton");
+        QTRY_VERIFY(window->findChild<QObject *>("help")->property("visible").toBool());
+        preview(window, "help.png");
+    }
+
+    void localApprovalFlow()
+    {
+        // No host Bridge: this test can't capture the desktop or inject system input.
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &host);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->resize(window->minimumSize());
+        QTest::qWait(100);
+        click(window, "hostButton");
+        QCOMPARE(host.state(), Session::Listening);
+        preview(window, "invite.png");
+        Session viewer(loop, host.listeningPort());
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        preview(window, "approve.png");
+        click(window, "allowAudio");
+        click(window, "allowView");
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(!viewer.controlAllowed());
+        QVERIFY(viewer.audioAllowed());
+        host.stopAudio();
+        QTRY_VERIFY(!viewer.audioAllowed());
+        QVERIFY(!window->findChild<QQuickWindow *>("sharingStrip"));
+        preview(window, "sharing.png");
+        click(window, "hostFiles");
+        QTRY_VERIFY(host.transfer()->inputBlocked());
+        preview(window, "files.png");
+        click(window, "closeFileTransfer");
+        QTRY_VERIFY(!host.transfer()->inputBlocked());
+        click(window, "stopSharing");
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QCOMPARE(host.state(), Session::Idle);
+    }
+
+    void controllerFlow()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.host("127.0.0.1");
+        QSignalSpy input(&host, &Session::inputReceived);
+        QSignalSpy released(&host, &Session::releaseRequested);
+        Session viewer(loop, host.listeningPort());
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &viewer);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *view = window->findChild<DesktopView *>("desktopView");
+        QVERIFY(view);
+        Bridge bridge(viewer, *view, *window);
+        QTest::qWait(100);
+        window->findChild<QObject *>("remoteIp")->setProperty("text", "127.0.0.1");
+        window->findChild<QObject *>("codeInput")->setProperty("text", host.code());
+        click(window, "joinButton");
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        preview(window, "waiting.png");
+        host.approve(true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QImage frame(1024, 576, QImage::Format_RGB32);
+        frame.fill(QColor("#4477cc"));
+        host.sendFrame(codec::encode(frame));
+        QTRY_COMPARE(view->frameSize(), frame.size());
+        QTRY_VERIFY(host.canSendFrame());
+        QVERIFY(view->interactive());
+        preview(window, "viewer.png");
+        click(window, "viewerFiles");
+        QTRY_VERIFY(viewer.transfer()->inputBlocked());
+        QVERIFY(!view->interactive());
+        click(window, "closeFileTransfer");
+        QTRY_VERIFY(view->interactive());
+        released.clear();
+        const auto center = view->mapToScene(view->boundingRect().center()).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, center);
+        QTRY_VERIFY(input.size() >= 2);
+        QCOMPARE(input.last().first().value<Input>().action, Input::Up);
+        input.clear();
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, 30, 65, 0, "a");
+        QCoreApplication::sendEvent(view, &press);
+        QTRY_VERIFY(!input.isEmpty());
+        QCOMPARE(input.last().first().value<Input>().code, 65);
+        view->setInteractive(false);
+        QTRY_VERIFY(!released.isEmpty());
+        click(window, "disconnect");
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(view->frameSize().isEmpty());
+    }
+
+    void fullscreenControls()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &viewer);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *view = window->findChild<DesktopView *>("desktopView");
+        auto *bar = window->findChild<QQuickItem *>("viewerBar");
+        auto *handle = window->findChild<QQuickItem *>("controlHandle");
+        auto *menu = window->findChild<QObject *>("fullscreenMenu");
+        auto *stats = window->findChild<QQuickItem *>("streamStats");
+        auto *metrics = window->findChild<QQuickItem *>("streamStatsText");
+        QVERIFY(view && bar && handle && menu && stats && metrics);
+        Bridge bridge(viewer, *view, *window, [](QString &) { return QImage(); },
+                      [](const Input &) { return true; });
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QImage image(1024, 576, QImage::Format_RGB32);
+        image.fill(QColor("#4477cc"));
+        host.sendFrame(codec::encode(image));
+        QTRY_COMPARE(view->frameSize(), image.size());
+        QVERIFY(bar->isVisible() && !stats->isVisible() && !handle->isVisible());
+        click(window, "toggleFullscreen");
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        QTRY_VERIFY(view->stretch() && handle->isVisible() && stats->isVisible());
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(view->mapToScene(QPointF()), QPointF());
+        QCOMPARE(view->imageRect(), QRectF(QPointF(), window->size()));
+        const auto text = metrics->property("text").toString();
+        QVERIFY(text.contains("1024 × 576") && text.contains("fps")
+                && text.contains("ms") && text.contains("Mbps"));
+        QCOMPARE(stats->x() + stats->width(), window->width() - 16);
+        QCOMPARE(stats->y() + stats->height(), window->height() - 16);
+        preview(window, "fullscreen.png");
+
+        // Overlay metrics must never steal clicks from the underlying desktop.
+        QSignalSpy inputs(&host, &Session::inputReceived);
+        const auto pos = stats->mapToScene(stats->boundingRect().center()).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, pos);
+        QTRY_VERIFY(inputs.size() >= 2);
+        const auto up = inputs.last().first().value<Input>();
+        QCOMPARE(up.action, Input::Up);
+        QCOMPARE(QPoint(up.x, up.y), *view->toDesktop(pos));
+        inputs.clear();
+        click(window, "controlHandle");
+        QTRY_VERIFY(menu->property("opened").toBool() && !view->interactive());
+        preview(window, "fullscreen-menu.png");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool() && view->interactive());
+        const auto start = handle->mapToScene(handle->boundingRect().center()).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, start);
+        QTest::mouseMove(window, start + QPoint(32, 24));
+        QTest::mouseMove(window, start + QPoint(100, 80));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, start + QPoint(100, 80));
+        QTRY_VERIFY(handle->y() > 40);
+        QVERIFY(!menu->property("visible").toBool());
+        click(window, "controlHandle");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(30, 30));
+        QTRY_VERIFY(!menu->property("visible").toBool() && view->interactive());
+        click(window, "controlHandle");
+        click(window, "pauseControl");
+        QTRY_VERIFY(!menu->property("visible").toBool() && !view->interactive());
+        click(window, "controlHandle");
+        click(window, "pauseControl");
+        QTRY_VERIFY(view->interactive());
+        click(window, "controlHandle");
+        click(window, "viewerFiles");
+        QTRY_VERIFY(viewer.transfer()->inputBlocked() && !menu->property("visible").toBool());
+        click(window, "closeFileTransfer");
+        QTRY_VERIFY(view->interactive());
+        click(window, "controlHandle");
+        click(window, "toggleFullscreen");
+        QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+        QTRY_VERIFY(bar->isVisible() && !handle->isVisible() && !stats->isVisible());
+        QVERIFY(!view->stretch() && view->y() > 0);
+        click(window, "toggleFullscreen");
+        click(window, "controlHandle");
+        click(window, "disconnect");
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+        QVERIFY(!menu->property("visible").toBool());
+        for (const auto &signal : inputs)
+            QCOMPARE(signal.first().value<Input>().action, Input::Move);
+    }
+
+    void remoteControlsHostWindow()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &host);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *view = window->findChild<DesktopView *>("desktopView");
+        auto *button = window->findChild<QQuickItem *>("helpButton");
+        auto *help = window->findChild<QObject *>("help");
+        QVERIFY(view && button && help);
+        QTRY_VERIFY(window->isExposed());
+
+        // Treat the host client area as the entire desktop. Only Qt receives
+        // the mouse events; neither screen capture nor Win32 input is used.
+        QPoint cursor;
+        int injected = 0;
+        Bridge bridge(host, *view, *window, [](QString &) { return QImage(); },
+            [&](const Input &in) {
+                ++injected;
+                if (in.action == Input::Move) {
+                    cursor = QPoint(qRound(in.x * (window->width() - 1) / 65535.0),
+                                    qRound(in.y * (window->height() - 1) / 65535.0));
+                    QTest::mouseMove(window, cursor);
+                } else if (in.action == Input::Down) {
+                    QTest::mousePress(window, Qt::LeftButton, {}, cursor);
+                } else if (in.action == Input::Up) {
+                    QTest::mouseRelease(window, Qt::LeftButton, {}, cursor);
+                }
+                return true;
+            });
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        click(window, "allowControl");
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(!window->findChild<QQuickWindow *>("sharingStrip"));
+        QVERIFY(window->title().contains("远程控制中"));
+        const auto send = [&](Input::Action action, QPoint p) {
+            viewer.sendInput({action, quint8(action != Input::Move),
+                quint16(qRound(p.x() * 65535.0 / (window->width() - 1))),
+                quint16(qRound(p.y() * 65535.0 / (window->height() - 1)))});
+        };
+        const auto center = button->mapToScene(button->boundingRect().center()).toPoint();
+        const auto outside = center + QPoint(0, 90);
+        send(Input::Down, center);
+        QTRY_VERIFY(button->property("pressed").toBool());
+        send(Input::Move, outside);
+        QTRY_COMPARE(cursor, outside);
+        QTRY_VERIFY(!button->property("pressed").toBool());
+        send(Input::Up, outside);
+        QTRY_COMPARE(injected, 5); // Down and Up each include a positioning move.
+        QVERIFY(!help->property("visible").toBool());
+
+        click(window, "hostFiles");
+        QTRY_VERIFY(host.transfer()->inputBlocked());
+        QSignalSpy barrier(&host, &Session::releaseRequested);
+        send(Input::Down, center);
+        send(Input::Up, center);
+        viewer.releaseInput();
+        QTRY_COMPARE(barrier.size(), 1);
+        QCOMPARE(injected, 5);
+        click(window, "closeFileTransfer");
+        QTRY_VERIFY(!host.transfer()->inputBlocked());
+        send(Input::Down, center);
+        send(Input::Up, center);
+        QTRY_VERIFY(help->property("visible").toBool());
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void simulatedDesktop()
+    {
+        // Exercise both media threads, TLS, frame acknowledgements, and release
+        // on disconnect. Only the Windows device boundaries are substituted.
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow a, b;
+        DesktopView local, remote;
+        std::atomic<int> captured{0};
+        QList<Input> sent;
+        Bridge hostBridge(host, local, a, [&](QString &) {
+            ++captured;
+            QImage image(1366, 768, QImage::Format_RGB32);
+            image.fill(Qt::cyan);
+            return image;
+        }, [&](const Input &in) { sent.append(in); return true; });
+        Bridge viewerBridge(viewer, remote, b, [](QString &) { return QImage(); },
+                            [](const Input &) { return false; });
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        QTest::qWait(120);
+        QCOMPARE(captured.load(), 0);
+        host.approve(true);
+        QTRY_VERIFY(frames.count() >= 3);
+        QCOMPARE(remote.frameSize(), QSize(1366, 768));
+        viewer.sendInput({Input::KeyDown, 65});
+        viewer.sendInput({Input::Down, 1, 14323, 765});
+        QTRY_COMPARE(sent.size(), 3);
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(sent.size(), 5);
+        QCOMPARE(sent[3].action, Input::KeyUp);
+        QCOMPARE(sent[4].action, Input::Up);
+        QVERIFY(remote.frameSize().isEmpty());
+        QTest::qWait(100);
+        const auto stopped = captured.load();
+        QTest::qWait(120);
+        QCOMPARE(captured.load(), stopped);
+    }
+
+    void syntheticThroughput()
+    {
+        if (qEnvironmentVariableIntValue("SR_STREAM_BENCHMARK") != 1) return;
+        // A deterministic moving block with real worker threads, TLS loopback
+        // and decoder ACKs. Excludes the OS capture and monitor scan-out.
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        for (const auto &[height, rate] : {std::pair{1080, 60}, {1440, 60}, {1080, 120}}) {
+            Session host(loop, 0);
+            host.configureVideo(height, rate, height == 1440 ? 24 : 12, 0, true);
+            host.host("127.0.0.1");
+            Session viewer(loop, host.listeningPort());
+            QQuickWindow a, b;
+            DesktopView local, remote;
+            const QSize size(height * 16 / 9, height);
+            QImage image(size, QImage::Format_RGB32);
+            image.fill(Qt::darkGray);
+            int sequence = 0;
+            Bridge hostBridge(host, local, a, [&](QString &) {
+                ++sequence;
+                QPainter painter(&image);
+                painter.fillRect((sequence * 45) % size.width(), (sequence * 25) % height,
+                    size.width() / 5, height / 6, QColor::fromHsv((sequence * 13) % 360, 200, 230));
+                painter.end();
+                return image;
+            }, [](const Input &) { return true; });
+            Bridge viewerBridge(viewer, remote, b, [](QString &) { return QImage(); },
+                                [](const Input &) { return true; });
+            viewer.join("127.0.0.1", host.code());
+            QTRY_COMPARE(host.state(), Session::Authorizing);
+            host.approve(false);
+            QEventLoop events;
+            QTimer::singleShot(1000, &events, &QEventLoop::quit);
+            events.exec();
+            QCOMPARE(remote.frameSize(), size);
+            QElapsedTimer timer;
+            QList<qint64> intervals;
+            qint64 last = 0;
+            int peakFrame = 0;
+            connect(&viewer, &Session::frameReceived, &events, [&](const QByteArray &bytes) {
+                const qint64 now = timer.nsecsElapsed();
+                intervals.append((now - last) / 1000);
+                last = now;
+                peakFrame = qMax(peakFrame, int(bytes.size()));
+            });
+            timer.start();
+            QTimer::singleShot(10000, Qt::PreciseTimer, &events, &QEventLoop::quit);
+            events.exec();
+            const auto average = 1000.0 * intervals.size() / timer.elapsed();
+            QVERIFY(!intervals.isEmpty());
+            std::sort(intervals.begin(), intervals.end());
+            qInfo() << size << "target" << rate << "received fps" << average
+                    << "interval p50/p95/max us" << intervals[intervals.size()/2]
+                    << intervals[intervals.size()*95/100] << intervals.last() << "peak bytes" << peakFrame
+                    << "last decoded fps" << viewer.fps() << host.backend() << viewer.backend()
+                    << "last profile" << host.streamInfo();
+            QVERIFY(average > 0 && viewer.fps() > 0);
+            QCOMPARE(viewer.state(), Session::Viewing);
+            host.stop();
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+        }
+    }
+};
+
+QTEST_MAIN(UiTests)
+#include "ui_tests.moc"
