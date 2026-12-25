@@ -108,7 +108,8 @@ Item {
                 RemoteButton {
                     objectName: "serverShortcut"
                     x: -14; kind: "link"
-                    text: panel.account.pin === panel.account.defaultPin ? "内置服务器  ·  更改" : "自定义服务器  ·  更改"
+                    text: panel.account.server === panel.account.defaultServer &&
+                          panel.account.pin === panel.account.defaultPin ? "内置服务器  ·  更改" : "自定义服务器  ·  更改"
                     onClicked: panel.serverRequested()
                 }
             }

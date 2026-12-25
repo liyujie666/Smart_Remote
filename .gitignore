@@ -3,3 +3,8 @@
 /.qtcreator/
 *.user
 /CMakeUserPresets.json
+identity.pem
+accounts.sqlite3*
+accounts.json
+accounts.json.lock
+account.dat

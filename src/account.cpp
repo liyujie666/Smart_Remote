@@ -28,6 +28,12 @@ QString grouped(const QString &number)
 {
     return number.left(3) + ' ' + number.mid(3, 3) + ' ' + number.right(3);
 }
+QJsonObject serverSettings(const QString &server, const QString &pin,
+                           const QString &user, const QString &name)
+{
+    return {{"server", server}, {"pin", pin}, {"user", user}, {"name", name},
+            {"serverRevision", 1}};
+}
 QString normalizeServer(QString &address, QString &pin)
 {
     address = address.trimmed();
@@ -46,6 +52,14 @@ Account::Account(Session &session, const QString &profile) : m_session(session),
     const auto settings = m_profiles.settings();
     m_server = settings["server"].toString(defaultServer());
     m_pin = settings["pin"].toString(defaultPin());
+#ifdef SMART_REMOTE_PREVIOUS_SERVER
+    // Never substitute a pinned identity. Only the stock hub moved. Persist the
+    // address on a verified login or explicit save so a rollback stays possible.
+    if (!settings.contains("serverRevision") &&
+        settings["server"].toString() == QString::fromLatin1(SMART_REMOTE_PREVIOUS_SERVER) &&
+        settings["pin"].toString() == defaultPin())
+        m_server = defaultServer();
+#endif
     connect(&m_session, &Session::stateChanged, this, &Account::syncAvailability);
     connect(&m_countdown, &QTimer::timeout, this, [this] {
         if (m_codeDeadline.hasExpired()) resetCode();
@@ -202,7 +216,7 @@ void Account::handle(const QJsonObject &msg)
         m_updatePort = updatePort > 0 && updatePort <= 65535 ? quint16(updatePort) : 0;
         m_pulse.start(10000);
         m_timeout = QDeadlineTimer(31000);
-        if (!m_profiles.remember({{"pin", m_pin}, {"server", m_server}, {"user", m_user}, {"name", m_name}}))
+        if (!m_profiles.remember(serverSettings(m_server, m_pin, m_user, m_name)))
             return close(tr("无法保存设备信息，已退出登录。"));
         syncAvailability();
         emit changed();
@@ -256,7 +270,7 @@ bool Account::setServer(QString address, QString pin)
         return false;
     }
     if (!m_profiles.select(pin, m_user) ||
-        !m_profiles.remember({{"pin", pin}, {"server", address}, {"name", m_name}, {"user", m_user}})) {
+        !m_profiles.remember(serverSettings(address, pin, m_user, m_name))) {
         problem(tr("无法保存服务器设置。"));
         return false;
     }

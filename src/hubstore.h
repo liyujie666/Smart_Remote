@@ -15,7 +15,8 @@ public:
     static bool validUser(const QString &user);
     static bool validName(const QString &name);
     ~HubStore();
-    bool open(const QString &legacyFile);
+    enum class OpenMode { CreateOrImport, Existing, Verify };
+    bool open(const QString &legacyFile, OpenMode mode = OpenMode::CreateOrImport);
     const QMap<QString, AccountRecord> &accounts() const { return users; }
     bool enroll(const QString &user, const AccountRecord &record, const QString &id,
                 const QString &installation, QString &number);

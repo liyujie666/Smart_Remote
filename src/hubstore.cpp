@@ -76,7 +76,7 @@ HubStore::~HubStore()
     QSqlDatabase::removeDatabase(name);
 }
 
-bool HubStore::open(const QString &legacyFile)
+bool HubStore::open(const QString &legacyFile, OpenMode mode)
 {
     // The previous server locks the JSON path. Keep that lock across migration
     // and the entire lifetime of the hub so two versions cannot run together.
@@ -84,7 +84,10 @@ bool HubStore::open(const QString &legacyFile)
     if (!lock->tryLock() || db.isValid()) return false;
     const auto path = legacyFile.chopped(legacyFile.endsWith(".json") ? 5 : 0) + ".sqlite3";
     db = QSqlDatabase::addDatabase("QSQLITE", QUuid::createUuid().toString());
-    if (!QFile::exists(path)) {
+    if (mode != OpenMode::CreateOrImport) {
+        if (!QFile::exists(path)) return false;
+        if (mode == OpenMode::Verify) db.setConnectOptions("QSQLITE_OPEN_READONLY");
+    } else if (!QFile::exists(path)) {
         if (!import(legacyFile)) return false;
         QTemporaryFile staged(path + ".XXXXXX");
         if (!staged.open()) return false;
@@ -97,7 +100,7 @@ bool HubStore::open(const QString &legacyFile)
     }
     users.clear();
     db.setDatabaseName(path);
-    return db.open() && load();
+    return db.open() && load() && (mode == OpenMode::CreateOrImport || !users.isEmpty());
 }
 
 bool HubStore::initialize()

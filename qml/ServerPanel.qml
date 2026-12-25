@@ -30,7 +30,7 @@ Rectangle {
             }
             LabelText {
                 width: parent.width; wrapMode: Text.Wrap
-                text: "请通过可信渠道核对管理员提供的证书指纹。切换服务器后，原有的设备信任仅对原服务器有效。"
+                text: "请核对管理员提供的证书指纹。仅地址变更时可保留原设备授权，指纹变更后需要重新授权。"
             }
             LabelText {
                 width: parent.width; wrapMode: Text.Wrap

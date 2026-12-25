@@ -33,10 +33,11 @@ QByteArray generatePem()
 }
 }
 
-bool Identity::open(const QString &path)
+bool Identity::open(const QString &path, bool allowCreate)
 {
     QFile file(path);
     if (!file.exists()) {
+        if (!allowCreate) return false;
         auto pem = generatePem();
         if (pem.isEmpty() || !file.open(QIODevice::NewOnly | QIODevice::WriteOnly,
                                         QFile::ReadOwner | QFile::WriteOwner) ||

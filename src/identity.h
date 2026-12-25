@@ -6,6 +6,6 @@
 struct Identity {
     QSslCertificate certificate;
     QSslKey key;
-    bool open(const QString &path);
+    bool open(const QString &path, bool allowCreate = true);
     QString pin() const;
 };

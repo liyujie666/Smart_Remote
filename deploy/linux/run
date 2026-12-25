@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# Use the matching loader and C library without changing the host search path.
+unset LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
+exec "$base/bin/ld-linux-x86-64.so.2" --inhibit-cache --library-path "$base/lib" \
+    "$base/bin/SmartRemoteRelay" "$@"

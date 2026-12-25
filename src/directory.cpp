@@ -558,10 +558,11 @@ Directory::Directory(RelayServer &relay, PunchServer &punch)
 
 Directory::~Directory() { close(); }
 
-bool Directory::setup(QString dbFile, QSslCertificate cert, QSslKey key)
+bool Directory::setup(QString dbFile, QSslCertificate cert, QSslKey key, bool requireExisting)
 {
     if (d->configured || dbFile.isEmpty() || cert.isNull() || key.isNull()
-        || !QSslSocket::supportsSsl() || !d->db.open(dbFile)) return false;
+        || !QSslSocket::supportsSsl() || !d->db.open(dbFile, requireExisting ?
+            HubStore::OpenMode::Existing : HubStore::OpenMode::CreateOrImport)) return false;
     d->tls = QSslConfiguration::defaultConfiguration();
     d->tls.setProtocol(QSsl::TlsV1_3);
     d->tls.setLocalCertificate(cert);

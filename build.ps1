@@ -114,6 +114,7 @@ try {
     foreach ($dir in @($outputDir, $relayDir)) {
         $screens = Join-Path $dir 'docs\screenshots'
         New-Item -ItemType Directory -Path $screens -Force | Out-Null
+        Copy-Item -LiteralPath "$PSScriptRoot\docs\cloud.md" -Destination "$dir\docs\cloud.md"
         Get-ChildItem -LiteralPath "$PSScriptRoot\docs\screenshots" -Filter '*.png' -File |
             Copy-Item -Destination $screens
     }
@@ -153,9 +154,16 @@ try {
     Compress-Archive -LiteralPath $relayDir -DestinationPath $relayZip -Force
     $zip = Join-Path $outRoot 'SmartRemote-Windows-x64.zip'
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zip -Force
-    $sources = @('src','qml','tests','docs','release','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','README.md','THIRD_PARTY.md') |
+    $sources = @('src','qml','tests','docs','release','deploy','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','.gitattributes','README.md','THIRD_PARTY.md') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $sourceZip = Join-Path $outRoot 'SmartRemote-Source.zip'
+    foreach ($item in $sources) {
+        if (!(Test-Path -LiteralPath $item -PathType Container)) { continue }
+        $private = Get-ChildItem -LiteralPath $item -File -Recurse -Force | Where-Object {
+            $_.Name -match '^(identity\.pem|accounts\.sqlite3.*|accounts\.json(\.lock)?|account\.dat)$'
+        }
+        if ($private) { throw "Private hub or client data in source tree: $item" }
+    }
     Compress-Archive -LiteralPath $sources -DestinationPath $sourceZip -Force
     Write-Host "Verified package: $zip"
     Write-Host "Portable client: $exe"

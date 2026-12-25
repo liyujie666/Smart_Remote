@@ -38,6 +38,49 @@ class AccountTests final : public QObject {
 private slots:
     void initTestCase() { QVERIFY(lan::initTls()); }
 
+    void campusAddressMigration()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const auto file = tmp.filePath("migration.dat");
+        const QString campus = "10.85.251.230:45875";
+        const QString cloud = "47.93.200.196:45875";
+        const QString pin = "1dee7d9580829e39dc9f1c0cf0aabe00010493105f673e2b07bdcc5489fc4c82";
+        const QString user = "legacy";
+        Profiles profile(file);
+        QVERIFY(profile.select(pin, user));
+        const auto id = profile.id();
+        const auto installation = profile.installationToken();
+        const QString peer(64, 'a');
+        const auto key = relay::nonce();
+        QVERIFY(profile.grant(peer, "home", key, true));
+        auto saveOld = [&](QString server, QString fingerprint) {
+            return profile.remember({{"server", server}, {"pin", fingerprint},
+                                     {"user", user}, {"name", "lab"}});
+        };
+        QVERIFY(saveOld(campus, pin));
+        Session migrated(loop, 0, file);
+        auto *a = migrated.account();
+        const bool stock = a->defaultServer() == cloud && a->defaultPin() == pin;
+        QCOMPARE(a->server(), stock ? cloud : campus);
+        QCOMPARE(a->pin(), pin);
+        QCOMPARE(a->user(), user);
+        QCOMPARE(a->name(), QString("lab"));
+        QCOMPARE(Profiles(file).settings().value("server").toString(), campus);
+        QVERIFY(a->setServer(a->server(), a->pin()));
+        QVERIFY(profile.select(pin, user));
+        QCOMPARE(profile.id(), id);
+        QCOMPARE(profile.installationToken(), installation);
+        QVERIFY(profile.trusted(peer, key, true));
+        QVERIFY(a->setServer(campus, pin)); // Explicit rollback must survive restarts.
+        QCOMPARE(Session(loop, 0, file).account()->server(), campus);
+        QVERIFY(saveOld("other.example:45875", pin));
+        QCOMPARE(Session(loop, 0, file).account()->server(), QString("other.example:45875"));
+        QVERIFY(saveOld(campus, QString(64, 'b')));
+        QCOMPARE(Session(loop, 0, file).account()->server(), campus);
+        QCOMPARE(Session(loop, 0, file).account()->pin(), QString(64, 'b'));
+    }
+
     void credentialsAndPin()
     {
         Hub hub;

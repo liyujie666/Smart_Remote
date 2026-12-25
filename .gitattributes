@@ -1,0 +1,2 @@
+deploy/linux/* text eol=lf
+tests/hub_migration.py text eol=lf

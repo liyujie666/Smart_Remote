@@ -1,0 +1,35 @@
+[Unit]
+Description=Smart Remote account hub, UDP rendezvous and TCP relay
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=smartremote
+Group=smartremote
+WorkingDirectory=/opt/smartremote
+EnvironmentFile=/opt/smartremote/hub.env
+ExecStart=/opt/smartremote/run --hub --bind 0.0.0.0 --signal-port 45875 --port 45876 --data /var/lib/smartremote --require-pin ${SMART_REMOTE_PIN} --register-local
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/smartremote
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LimitCORE=0
+LimitNOFILE=1024
+TasksMax=32
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

@@ -13,7 +13,7 @@ class Directory final : public QTcpServer {
 public:
     Directory(RelayServer &relay, PunchServer &punch);
     ~Directory() override;
-    bool setup(QString dbFile, QSslCertificate cert, QSslKey key);
+    bool setup(QString dbFile, QSslCertificate cert, QSslKey key, bool requireExisting = false);
     bool registrationOpen = false;
     bool registrationLocalOnly = false;
     int codeLifetimeMs = 300000;
