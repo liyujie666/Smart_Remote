@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.6.0 LANGUAGES CXX)
+project(SmartRemote VERSION 0.6.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,6 +86,10 @@ if(BUILD_TESTING)
     target_link_libraries(feature_tests PRIVATE remote_relay)
     target_link_libraries(account_tests PRIVATE remote_relay)
     target_link_libraries(directory_tests PRIVATE remote_relay)
+
+    qt_add_executable(nativeinput_tests tests/nativeinput_tests.cpp)
+    target_link_libraries(nativeinput_tests PRIVATE remote_desktop Qt6::Test)
+    add_test(NAME nativeinput_tests COMMAND nativeinput_tests)
 
     qt_add_executable(ui_tests tests/ui_tests.cpp)
     target_compile_definitions(ui_tests PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")

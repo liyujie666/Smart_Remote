@@ -129,6 +129,9 @@ private slots:
         viewer.sendInput({wire::Input::Move, 0, 12, 34});
         host.approve(true);
         QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.displayNegotiated() && viewer.displayNegotiated());
+        viewer.requestDisplay({1280, 800});
+        QTRY_COMPARE(host.videoSettings().displayLimit, QSize(1280, 800));
         QVERIFY(!host.trustedPeer());
         const QByteArray payload(256 * 1024 + 3, 'V');
         host.sendFrame(payload);

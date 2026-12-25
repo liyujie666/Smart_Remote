@@ -9,6 +9,7 @@ bool validSize(Type type, quint32 size)
     switch (type) {
     case Type::Frame: return size > 0 && size <= MaxJpeg;
     case Type::Grant: return size == 1;
+    case Type::DisplayLimit: return size == 4;
     case Type::Audio: return size == audio::PacketBytes;
     case Type::File: return size >= 9 && size <= 16393;
     case Type::Input: return size == 8;
@@ -22,6 +23,31 @@ bool validSize(Type type, quint32 size)
     }
     return false;
 }
+
+bool validDisplay(QSize size)
+{
+    return size.width() >= 64 && size.height() >= 64
+        && size.width() <= 16384 && size.height() <= 16384;
+}
+}
+
+QByteArray encodeDisplayLimit(QSize limit)
+{
+    if (limit == QSize() || limit.isNull()) return QByteArray(4, '\0');
+    if (!validDisplay(limit)) return {};
+    QByteArray bytes(4, Qt::Uninitialized);
+    qToBigEndian(quint16(limit.width()), bytes.data());
+    qToBigEndian(quint16(limit.height()), bytes.data() + 2);
+    return bytes;
+}
+
+std::optional<QSize> decodeDisplayLimit(QByteArrayView bytes)
+{
+    if (bytes.size() != 4) return std::nullopt;
+    const QSize size(qFromBigEndian<quint16>(bytes.data()), qFromBigEndian<quint16>(bytes.data() + 2));
+    if (size.isNull()) return QSize();
+    if (!validDisplay(size)) return std::nullopt;
+    return size;
 }
 
 QByteArray Input::encode() const

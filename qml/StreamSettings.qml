@@ -6,7 +6,7 @@ Popup {
     objectName: "streamSettings"
     anchors.centerIn: parent
     width: 536
-    height: 470
+    height: 510
     modal: true
     focus: true
     padding: 28
@@ -15,6 +15,7 @@ Popup {
     property var heights: [720, 1080, 1440]
     property var rates: [15, 30, 60, 90, 120, 144, 165, 180, 240]
     onAboutToShow: {
+        displayMode.currentIndex = session.followDisplay ? 1 : 0
         resolution.currentIndex = heights.indexOf(session.targetHeight)
         fps.currentIndex = rates.indexOf(session.targetFps)
         bitrate.value = session.targetMbps
@@ -27,14 +28,24 @@ Popup {
     }
     Column {
         width: parent.width
-        spacing: 14
+        spacing: 12
         Text { text: "画面设置"; font.pixelSize: 23; font.weight: Font.DemiBold; color: "#172541" }
-        LabelText { text: "共享时以这些参数为上限，实际帧率取决于设备与网络。" }
+        Row {
+            spacing: 16
+            LabelText { anchors.verticalCenter: parent.verticalCenter; text: "主控端显示分辨率" }
+            ChoiceBox {
+                id: displayMode
+                objectName: "displayMode"
+                width: 350; height: 42
+                model: ["跟随被控端", "跟随当前显示屏"]
+            }
+        }
+        Rectangle { width: parent.width; height: 1; color: "#e0e7f3" }
         Row {
             spacing: 16
             Column {
                 spacing: 7
-                LabelText { text: "分辨率上限" }
+                LabelText { text: "共享时的分辨率上限" }
                 ChoiceBox {
                     id: resolution
                     objectName: "resolution"
@@ -82,7 +93,7 @@ Popup {
             text: "弱网时自动降低码率、帧率和分辨率"
             font.pixelSize: 14
         }
-        LabelText { text: "设置在本次运行期间有效。接收端的画质由共享方决定。"; color: "#62779a"; font.pixelSize: 13 }
+        LabelText { text: "设置在本次运行期间有效。连接后可在工具栏切换显示分辨率。"; color: "#62779a"; font.pixelSize: 13 }
     }
     Row {
         spacing: 12
@@ -96,6 +107,7 @@ Popup {
             objectName: "applyVideo"
             text: "应用"; width: 110; height: 42; font.pixelSize: 15
             onClicked: {
+                session.followDisplay = displayMode.currentIndex === 1
                 session.configureVideo(dialog.heights[resolution.currentIndex], dialog.rates[fps.currentIndex],
                                        bitrate.value, codec.currentIndex, adaptive.checked)
                 dialog.close()

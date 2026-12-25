@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QMetaType>
+#include <QSize>
 #include <optional>
 
 namespace wire {
@@ -11,8 +12,12 @@ constexpr int HeaderSize = 8;
 
 enum class Type : quint8 {
     Grant = 1, Deny, Frame, FrameAck, Input, Release, Ping, Pong, InputBlocked,
-    Audio, File, AudioStopped
+    Audio, File, AudioStopped, DisplayLimit
 };
+
+// Two physical pixel dimensions. A zero pair removes the viewer's limit.
+QByteArray encodeDisplayLimit(QSize limit);
+std::optional<QSize> decodeDisplayLimit(QByteArrayView bytes);
 
 // Coordinates use the Windows absolute [0, 65535] range, independent of DPI.
 struct Input {

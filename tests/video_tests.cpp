@@ -31,6 +31,49 @@ private slots:
         QVERIFY(decoder.decode(invalidSize, false).isNull());
     }
 
+    void viewerDisplayBounds()
+    {
+        const QSize desktop(3840, 2160);
+        // A 1280 x 720 logical screen at 150% represents 1920 x 1080 pixels.
+        const QSize physical = QSize(1280, 720) * 1.5;
+        QCOMPARE(frameSize(desktop, 1440, physical), QSize(1920, 1080));
+        QCOMPARE(frameSize(desktop, 720, physical), QSize(1280, 720));
+        QCOMPARE(frameSize(desktop, 360, physical), QSize(640, 360));
+        QCOMPARE(frameSize({1366, 768}, 1440, physical), QSize(1366, 768));
+        QCOMPARE(frameSize(desktop, 1440, {}), QSize(2560, 1440));
+        QCOMPARE(frameSize({2560, 1080}, 1440, {1280, 1024}), QSize(1280, 540));
+        QCOMPARE(frameSize({1080, 1920}, 1440, {1920, 960}), QSize(540, 960));
+        QCOMPARE(frameSize(desktop, 1440, {960, 1920}), QSize(960, 540));
+        QCOMPARE(frameSize({1080, 1920}, 1440, {720, 1280}), QSize(720, 1280));
+    }
+
+    void switchViewerDisplayOnSameFrame()
+    {
+        QImage frame(1600, 900, QImage::Format_RGB32);
+        frame.fill(Qt::darkBlue);
+        const struct { QSize limit, expected; } steps[] = {
+            {{}, frame.size()}, {{1920, 1080}, frame.size()},
+            {{640, 480}, {640, 360}}, {{640, 1024}, {640, 360}},
+            {{96, 128}, {96, 54}}, // Too short for H.264. Exercise JPEG fallback.
+            {{}, frame.size()}
+        };
+        for (bool jpegOnly : {false, true}) {
+            VideoEncoder encoder;
+            VideoDecoder decoder;
+            VideoSettings settings{1080, 60, 12000, false, jpegOnly};
+            // The desktop does not change as the viewer switches monitors
+            // and then returns to following the host.
+            for (const auto &[limit, expected] : steps) {
+                settings.displayLimit = limit;
+                const auto packet = encoder.encode(frame, settings);
+                QVERIFY(!packet.isEmpty());
+                if (jpegOnly || expected.height() < 64) QVERIFY(packet.startsWith("\xff\xd8"));
+                const auto decoded = decoder.decode(packet, false);
+                QCOMPARE(decoded.size(), expected);
+            }
+        }
+    }
+
     void jpegBudget()
     {
         QImage frame(1280, 720, QImage::Format_RGB32);

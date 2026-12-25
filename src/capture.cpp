@@ -21,6 +21,8 @@ struct DesktopCapture::Impl {
     ComPtr<ID3D11Texture2D> staging;
     bool haveFrame = false;
     bool hardwarePointer = false;
+    bool lastIncludePointer = false;
+    Backend lastBackend = Backend::Unavailable;
 
     Impl()
     {
@@ -86,13 +88,20 @@ struct DesktopCapture::Impl {
         }
     }
 
-    HRESULT duplicate(bool &drawPointer)
+    HRESULT duplicate(bool includePointer)
     {
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> resource;
         const HRESULT status = duplication->AcquireNextFrame(haveFrame ? 0 : 35, &info, &resource);
         if (FAILED(status)) return status;
         const auto release = qScopeGuard([&] { duplication->ReleaseFrame(); });
+        // A content update need not include a pointer report. Retain the last
+        // separate-pointer state. When unknown, assume it may be in the image.
+        if (info.LastMouseUpdateTime.QuadPart != 0)
+            hardwarePointer = info.PointerPosition.Visible != FALSE;
+        if (pointerAction(Backend::Dxgi, includePointer, hardwarePointer) == PointerAction::Recapture)
+            return S_FALSE; // Keep duplication alive, use GDI for this frame.
+
         ComPtr<ID3D11Texture2D> texture;
         if (FAILED(resource.As(&texture))) return E_FAIL;
         D3D11_TEXTURE2D_DESC desc{};
@@ -106,11 +115,6 @@ struct DesktopCapture::Impl {
             std::memcpy(static_cast<uchar *>(pixels) + y * width * 4,
                         static_cast<const uchar *>(map.pData) + y * map.RowPitch, width * 4);
         context->Unmap(staging.Get(), 0);
-        // Content can change without a new pointer report. Retain the last
-        // visibility flag so a stationary hardware cursor doesn't disappear.
-        if (info.LastMouseUpdateTime.QuadPart != 0)
-            hardwarePointer = info.PointerPosition.Visible != FALSE;
-        drawPointer = hardwarePointer;
         return S_OK;
     }
 
@@ -144,10 +148,11 @@ DesktopCapture::~DesktopCapture() = default;
 DesktopCapture::Backend DesktopCapture::backend() const
 {
     if (!d->previous || !d->pixels) return Backend::Unavailable;
+    if (d->haveFrame) return d->lastBackend;
     return d->duplication ? Backend::Dxgi : Backend::Gdi;
 }
 
-QImage DesktopCapture::grab(QString &error)
+QImage DesktopCapture::grab(QString &error, bool includePointer, bool refresh)
 {
     error.clear();
     if (d->width != GetSystemMetrics(SM_CXSCREEN) || d->height != GetSystemMetrics(SM_CYSCREEN))
@@ -156,24 +161,28 @@ QImage DesktopCapture::grab(QString &error)
         error = QStringLiteral("主屏幕不可用，已结束共享。");
         return {};
     }
-    bool drawPointer = true;
+    Backend source = Backend::Gdi;
     if (d->duplication) {
-        const auto status = d->duplicate(drawPointer);
-        if (status == DXGI_ERROR_WAIT_TIMEOUT && d->haveFrame) return {};
-        if (FAILED(status) && status != DXGI_ERROR_WAIT_TIMEOUT)
+        const auto status = d->duplicate(includePointer);
+        if (status == S_OK) {
+            source = Backend::Dxgi;
+        } else if (status == DXGI_ERROR_WAIT_TIMEOUT) {
+            // A new resolution needs a frame even on an idle desktop.
+            if (!refresh && d->haveFrame && includePointer == d->lastIncludePointer) return {};
+        } else if (FAILED(status)) {
             d->duplication.Reset();
-        if (status == DXGI_ERROR_WAIT_TIMEOUT && !d->blit()) {
-            error = QStringLiteral("无法读取初始桌面，已结束共享。");
-            return {};
         }
     }
-    if (!d->duplication && !d->blit()) {
+    if (source == Backend::Gdi && !d->blit()) {
         error = QStringLiteral("无法读取当前桌面，已结束共享。");
         return {};
     }
-    if (drawPointer) d->pointer();
+    if (pointerAction(source, includePointer, d->hardwarePointer) == PointerAction::Overlay)
+        d->pointer();
     GdiFlush();
     d->haveFrame = true;
+    d->lastIncludePointer = includePointer;
+    d->lastBackend = source;
     // Non-owning: the worker encodes synchronously before the next grab.
     return QImage(static_cast<const uchar *>(d->pixels), d->width, d->height,
                   d->width * 4, QImage::Format_RGB32);

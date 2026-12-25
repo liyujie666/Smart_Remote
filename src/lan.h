@@ -15,4 +15,5 @@ QByteArray normalizeCode(const QString &text);
 bool initTls();
 bool configure(QSslSocket *socket, const QByteArray &key, bool server);
 bool verified(const QSslSocket &socket);
+bool supportsDisplayLimit(const QSslSocket &socket);
 }

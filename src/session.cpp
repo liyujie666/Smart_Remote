@@ -44,6 +44,12 @@ Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &pr
     m_server.accept = [this](qintptr fd) { incoming(fd); };
     m_tick.setInterval(250);
     connect(&m_tick, &QTimer::timeout, this, &Session::tick);
+    // Coalesce rapid changes without resetting in-flight frame accounting.
+    m_displayTimer.setSingleShot(true);
+    m_displayTimer.setInterval(150);
+    connect(&m_displayTimer, &QTimer::timeout, this, [this] {
+        if (m_state == Sharing) m_displayLimit = m_pendingDisplay;
+    });
 }
 
 Session::~Session()
@@ -114,6 +120,10 @@ void Session::transition(State next)
     m_pingPending = false;
     m_videoBytes = m_throughput = 0;
     m_nextFileChunk = 0;
+    m_displayTimer.stop();
+    m_displayLimit = m_pendingDisplay = {};
+    m_displayNegotiated = (next == Sharing || next == Viewing) && m_socket
+        && lan::supportsDisplayLimit(*m_socket);
     m_stream.reset(m_stream.target(), adaptive());
     m_backend.clear();
     m_transfer.setActive(next == Sharing || next == Viewing);
@@ -460,6 +470,13 @@ bool Session::handle(const wire::Message &msg)
             emit frameAcknowledged();
             return true;
         }
+        if (msg.type == Type::DisplayLimit && m_displayNegotiated) {
+            const auto limit = wire::decodeDisplayLimit(msg.payload);
+            if (!limit) return false;
+            m_pendingDisplay = *limit;
+            if (!m_displayTimer.isActive()) m_displayTimer.start();
+            return true;
+        }
         if (!m_control) return false;
         if (msg.type == Type::Release) {
             emit releaseRequested();
@@ -529,6 +546,21 @@ void Session::frameDecoded()
     if (m_state != Viewing || !m_stream.ack(m_clock.elapsed())) return;
     ++m_frames;
     send(Type::FrameAck);
+}
+
+codec::VideoSettings Session::videoSettings() const
+{
+    auto settings = m_stream.current();
+    if (m_state == Sharing) settings.displayLimit = m_displayLimit;
+    return settings;
+}
+
+void Session::requestDisplay(QSize limit)
+{
+    if (limit.isNull()) limit = {};
+    if (m_state != Viewing || !m_displayNegotiated || m_displayLimit == limit) return;
+    const auto bytes = wire::encodeDisplayLimit(limit);
+    if (!bytes.isEmpty() && send(Type::DisplayLimit, bytes)) m_displayLimit = limit;
 }
 
 void Session::configureVideo(int height, int fps, int mbps, int mode, bool adaptive)

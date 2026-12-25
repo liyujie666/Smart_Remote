@@ -10,6 +10,7 @@ struct VideoSettings {
     int bitrateKbps = 12000;
     bool hardware = true;
     bool jpegOnly = false;
+    QSize displayLimit{}; // Viewer screen in physical pixels. Empty follows the host.
     bool operator==(const VideoSettings &) const = default;
 };
 

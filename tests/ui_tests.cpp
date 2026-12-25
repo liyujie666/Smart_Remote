@@ -106,6 +106,20 @@ private slots:
                 << (source.backend() == DesktopCapture::Backend::Dxgi ? "DXGI" : "GDI");
     }
 
+    void pointerPolicy()
+    {
+        using Source = DesktopCapture::Backend;
+        using Action = DesktopCapture::PointerAction;
+        for (bool separate : {false, true}) {
+            QCOMPARE(DesktopCapture::pointerAction(Source::Gdi, false, separate), Action::Keep);
+            QCOMPARE(DesktopCapture::pointerAction(Source::Gdi, true, separate), Action::Overlay);
+        }
+        QCOMPARE(DesktopCapture::pointerAction(Source::Dxgi, false, true), Action::Keep);
+        QCOMPARE(DesktopCapture::pointerAction(Source::Dxgi, false, false), Action::Recapture);
+        QCOMPARE(DesktopCapture::pointerAction(Source::Dxgi, true, true), Action::Overlay);
+        QCOMPARE(DesktopCapture::pointerAction(Source::Dxgi, true, false), Action::Keep);
+    }
+
     void releaseOnlyHeld()
     {
         QList<Input> log;
@@ -162,10 +176,12 @@ private slots:
         click(window, "closeDeviceBook");
         click(window, "mediaButton");
         QTRY_VERIFY(window->findChild<QObject *>("streamSettings")->property("visible").toBool());
+        window->findChild<QObject *>("displayMode")->setProperty("currentIndex", 1);
         window->findChild<QObject *>("resolution")->setProperty("currentIndex", 2);
         window->findChild<QObject *>("fpsLimit")->setProperty("currentIndex", 5);
         preview(window, "settings.png");
         click(window, "applyVideo");
+        QVERIFY(session.property("followDisplay").toBool());
         QCOMPARE(session.targetHeight(), 1440);
         QCOMPARE(session.targetFps(), 144);
         click(window, "lanMode");
@@ -375,6 +391,7 @@ private slots:
         auto *view = window->findChild<DesktopView *>("desktopView");
         QVERIFY(view);
         Bridge bridge(viewer, *view, *window);
+        viewer.setProperty("followDisplay", true);
         QTest::qWait(100);
         window->findChild<QObject *>("remoteIp")->setProperty("text", "127.0.0.1");
         window->findChild<QObject *>("codeInput")->setProperty("text", host.code());
@@ -387,6 +404,7 @@ private slots:
         frame.fill(QColor("#4477cc"));
         host.sendFrame(codec::encode(frame));
         QTRY_COMPARE(view->frameSize(), frame.size());
+        QTRY_COMPARE(host.videoSettings().displayLimit, window->screen()->size() * window->screen()->devicePixelRatio());
         QTRY_VERIFY(host.canSendFrame());
         QVERIFY(view->interactive());
         preview(window, "viewer.png");
@@ -445,7 +463,7 @@ private slots:
         auto *stats = window->findChild<QQuickItem *>("streamStats");
         auto *metrics = window->findChild<QQuickItem *>("streamStatsText");
         QVERIFY(view && bar && handle && menu && stats && metrics);
-        Bridge bridge(viewer, *view, *window, [](QString &) { return QImage(); },
+        Bridge bridge(viewer, *view, *window, [](QString &, bool, bool) { return QImage(); },
                       [](const Input &) { return true; });
         viewer.join("127.0.0.1", host.code());
         QTRY_COMPARE(host.state(), Session::Authorizing);
@@ -456,6 +474,18 @@ private slots:
         host.sendFrame(codec::encode(image));
         QTRY_COMPARE(view->frameSize(), image.size());
         QVERIFY(bar->isVisible() && !stats->isVisible() && !handle->isVisible());
+        QVERIFY(host.videoSettings().displayLimit.isEmpty());
+        auto *displayMenu = window->findChild<QObject *>("displayMenu");
+        QVERIFY(displayMenu);
+        click(window, "viewerResolution");
+        QTRY_VERIFY(displayMenu->property("opened").toBool() && !view->interactive());
+        preview(window, "display-mode.png");
+        click(window, "followLocal");
+        QTRY_VERIFY(view->interactive());
+        const auto screen = window->screen();
+        const auto pixels = screen->size() * screen->devicePixelRatio();
+        QTRY_COMPARE(host.videoSettings().displayLimit, pixels);
+        QVERIFY(!view->stretch());
         click(window, "toggleFullscreen");
         QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
         QTRY_VERIFY(view->stretch() && handle->isVisible() && stats->isVisible());
@@ -481,6 +511,14 @@ private slots:
         click(window, "controlHandle");
         QTRY_VERIFY(menu->property("opened").toBool() && !view->interactive());
         preview(window, "fullscreen-menu.png");
+        click(window, "viewerResolution");
+        QTRY_VERIFY(displayMenu->property("opened").toBool() && !view->interactive());
+        click(window, "followHost");
+        QTRY_VERIFY(view->interactive() && !view->stretch());
+        QTRY_VERIFY(host.videoSettings().displayLimit.isEmpty());
+        QVERIFY(view->imageRect().size() == QSizeF(image.size()).scaled(view->size(), Qt::KeepAspectRatio));
+        click(window, "controlHandle");
+        QTRY_VERIFY(menu->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!menu->property("visible").toBool() && view->interactive());
         const auto start = handle->mapToScene(handle->boundingRect().center()).toPoint();
@@ -540,7 +578,7 @@ private slots:
         // the mouse events; neither screen capture nor Win32 input is used.
         QPoint cursor;
         int injected = 0;
-        Bridge bridge(host, *view, *window, [](QString &) { return QImage(); },
+        Bridge bridge(host, *view, *window, [](QString &, bool, bool) { return QImage(); },
             [&](const Input &in) {
                 ++injected;
                 if (in.action == Input::Move) {
@@ -595,6 +633,38 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
+    void staticDesktopResolution()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.configureVideo(1080, 30, 12, 2, false);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow a, b;
+        DesktopView local, remote;
+        std::atomic<bool> missingPointer{false};
+        Bridge hostBridge(host, local, a, [&](QString &, bool includePointer, bool refresh) {
+            if (!includePointer) missingPointer = true;
+            if (!refresh) return QImage();
+            QImage image(1920, 1080, QImage::Format_RGB32);
+            image.fill(Qt::darkBlue);
+            return image;
+        }, [](const Input &) { return false; });
+        Bridge viewerBridge(viewer, remote, b, [](QString &, bool, bool) { return QImage(); },
+                            [](const Input &) { return false; });
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(false);
+        QTRY_COMPARE(remote.frameSize(), QSize(1920, 1080));
+        viewer.requestDisplay({1280, 800});
+        QTRY_COMPARE(remote.frameSize(), QSize(1280, 720));
+        viewer.requestDisplay({});
+        QTRY_COMPARE(remote.frameSize(), QSize(1920, 1080));
+        QVERIFY(!missingPointer.load());
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
     void simulatedDesktop()
     {
         // Exercise both media threads, TLS, frame acknowledgements, and release
@@ -606,14 +676,16 @@ private slots:
         QQuickWindow a, b;
         DesktopView local, remote;
         std::atomic<int> captured{0};
+        std::atomic<bool> secondPointer{false};
         QList<Input> sent;
-        Bridge hostBridge(host, local, a, [&](QString &) {
+        Bridge hostBridge(host, local, a, [&](QString &, bool includePointer, bool) {
+            if (includePointer) secondPointer = true;
             ++captured;
             QImage image(1366, 768, QImage::Format_RGB32);
             image.fill(Qt::cyan);
             return image;
         }, [&](const Input &in) { sent.append(in); return true; });
-        Bridge viewerBridge(viewer, remote, b, [](QString &) { return QImage(); },
+        Bridge viewerBridge(viewer, remote, b, [](QString &, bool, bool) { return QImage(); },
                             [](const Input &) { return false; });
         QSignalSpy frames(&viewer, &Session::frameReceived);
         viewer.join("127.0.0.1", host.code());
@@ -622,6 +694,7 @@ private slots:
         QCOMPARE(captured.load(), 0);
         host.approve(true);
         QTRY_VERIFY(frames.count() >= 3);
+        QVERIFY(!secondPointer.load());
         QCOMPARE(remote.frameSize(), QSize(1366, 768));
         viewer.sendInput({Input::KeyDown, 65});
         viewer.sendInput({Input::Down, 1, 14323, 765});
@@ -655,7 +728,7 @@ private slots:
             QImage image(size, QImage::Format_RGB32);
             image.fill(Qt::darkGray);
             int sequence = 0;
-            Bridge hostBridge(host, local, a, [&](QString &) {
+            Bridge hostBridge(host, local, a, [&](QString &, bool, bool) {
                 ++sequence;
                 QPainter painter(&image);
                 painter.fillRect((sequence * 45) % size.width(), (sequence * 25) % height,
@@ -663,7 +736,7 @@ private slots:
                 painter.end();
                 return image;
             }, [](const Input &) { return true; });
-            Bridge viewerBridge(viewer, remote, b, [](QString &) { return QImage(); },
+            Bridge viewerBridge(viewer, remote, b, [](QString &, bool, bool) { return QImage(); },
                                 [](const Input &) { return true; });
             viewer.join("127.0.0.1", host.code());
             QTRY_COMPARE(host.state(), Session::Authorizing);

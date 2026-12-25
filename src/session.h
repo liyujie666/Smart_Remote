@@ -49,6 +49,8 @@ class Session final : public QObject {
     Q_PROPERTY(int targetMbps READ targetMbps NOTIFY profileChanged)
     Q_PROPERTY(bool adaptive READ adaptive NOTIFY profileChanged)
     Q_PROPERTY(int codecMode READ codecMode NOTIFY profileChanged)
+    Q_PROPERTY(bool followDisplay MEMBER m_followDisplay NOTIFY displayPreferenceChanged)
+    Q_PROPERTY(bool displayNegotiated READ displayNegotiated NOTIFY stateChanged)
     Q_PROPERTY(QString streamInfo READ streamInfo NOTIFY statsChanged)
     Q_PROPERTY(QString backend READ backend NOTIFY statsChanged)
     Q_PROPERTY(int throughput READ throughput NOTIFY statsChanged)
@@ -84,7 +86,8 @@ public:
     void setMuted(bool muted);
     FileTransfer *transfer() { return &m_transfer; }
     Devices *devices() { return &m_devices; }
-    codec::VideoSettings videoSettings() const { return m_stream.current(); }
+    codec::VideoSettings videoSettings() const;
+    bool displayNegotiated() const { return m_displayNegotiated; }
     int targetHeight() const { return m_stream.target().height; }
     int targetFps() const { return m_stream.target().fps; }
     int targetMbps() const { return m_stream.target().bitrateKbps / 1000; }
@@ -103,6 +106,7 @@ public:
     Q_INVOKABLE void approve(bool control, bool audio = false, bool trust = false);
     Q_INVOKABLE void revokePeer();
     Q_INVOKABLE void configureVideo(int height, int fps, int mbps, int mode, bool adaptive);
+    Q_INVOKABLE void requestDisplay(QSize limit);
     Q_INVOKABLE void stopAudio();
     Q_INVOKABLE void reject();
     Q_INVOKABLE void stop();
@@ -129,6 +133,7 @@ signals:
     void audioReceived(const QByteArray &packet);
     void audioChanged();
     void profileChanged();
+    void displayPreferenceChanged();
     void inputReceived(const wire::Input &input);
     void releaseRequested();
 
@@ -164,6 +169,9 @@ private:
     bool m_control = false, m_pingPending = false, m_audio = false, m_muted = false;
     int m_throughput = 0;
     StreamControl m_stream;
+    bool m_followDisplay = false, m_displayNegotiated = false;
+    QSize m_displayLimit, m_pendingDisplay;
+    QTimer m_displayTimer;
     FileTransfer m_transfer;
     Devices m_devices;
     Account m_account;

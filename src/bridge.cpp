@@ -16,6 +16,8 @@ class MediaWorker : public QObject {
 public:
     Bridge::Grab grab;
     std::unique_ptr<DesktopCapture> source;
+    QSize lastDisplayLimit;
+    int lastHeight = 0;
     codec::VideoEncoder encoder;
     codec::VideoDecoder decoder;
 };
@@ -133,6 +135,8 @@ void Bridge::changed()
     m_window.setProperty("captureBackend", QString());
     QMetaObject::invokeMethod(m_worker, [worker = m_worker] {
         worker->source.reset();
+        worker->lastHeight = 0;
+        worker->lastDisplayLimit = {};
         worker->encoder.reset();
         worker->decoder.reset();
     });
@@ -174,6 +178,9 @@ void Bridge::capture()
     }
     m_waitingForSlot = false;
     const auto settings = m_session.videoSettings();
+    // Control sessions already have a responsive local cursor. A viewer
+    // without input permission still needs to see the presenter's pointer.
+    const bool includePointer = !m_session.controlAllowed();
     const auto now = m_clock.nsecsElapsed();
     const auto period = 1000000000LL / settings.fps;
     // Absolute deadlines preserve fractional frame periods (e.g. 16.67 ms).
@@ -181,17 +188,23 @@ void Bridge::capture()
     if (now - m_deadline >= period) m_deadline = now;
     m_deadline += period;
     m_busy = true;
-    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, settings] {
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, settings, includePointer] {
         QString error;
         QString backend;
         QImage frame;
+        const bool refresh = settings.displayLimit != m_worker->lastDisplayLimit
+            || settings.height != m_worker->lastHeight;
         if (m_worker->grab) {
-            frame = m_worker->grab(error);
+            frame = m_worker->grab(error, includePointer, refresh);
         } else {
             if (!m_worker->source) m_worker->source = std::make_unique<DesktopCapture>();
-            frame = m_worker->source->grab(error);
+            frame = m_worker->source->grab(error, includePointer, refresh);
             backend = m_worker->source->backend() == DesktopCapture::Backend::Dxgi ?
                 QStringLiteral("DXGI") : QStringLiteral("GDI");
+        }
+        if (!frame.isNull()) {
+            m_worker->lastDisplayLimit = settings.displayLimit;
+            m_worker->lastHeight = settings.height;
         }
         const auto packet = m_worker->encoder.encode(frame, settings);
         const auto codec = m_worker->encoder.backend();

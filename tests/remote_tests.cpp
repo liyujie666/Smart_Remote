@@ -63,6 +63,72 @@ private slots:
         QVERIFY(!Input::decode("bad"));
     }
 
+    void displayLimits()
+    {
+        QCOMPARE(encodeDisplayLimit({1920, 1080}), QByteArray::fromHex("07800438"));
+        QVERIFY(decodeDisplayLimit(encodeDisplayLimit({1440, 2560})) == QSize(1440, 2560));
+        QVERIFY(decodeDisplayLimit(encodeDisplayLimit({0, 0})) == QSize());
+        QVERIFY(!decodeDisplayLimit("bad"));
+        QVERIFY(!decodeDisplayLimit(QByteArray::fromHex("00000438")));
+        QVERIFY(!decodeDisplayLimit(QByteArray::fromHex("ffff0438")));
+        QVERIFY(encodeDisplayLimit({1, 1}).isEmpty());
+        QVERIFY(pack(Type::DisplayLimit, "short").isEmpty());
+    }
+
+    void legacyHost()
+    {
+        Listener listener;
+        QSslSocket server;
+        const auto code = lan::newCode();
+        listener.accept = [&](qintptr fd) {
+            QVERIFY(server.setSocketDescriptor(fd));
+            QVERIFY(lan::configure(&server, lan::normalizeCode(code), true));
+            auto tls = server.sslConfiguration();
+            tls.setAllowedNextProtocols({});
+            server.setSslConfiguration(tls);
+            server.startServerEncryption();
+        };
+        QVERIFY(listener.listen(QHostAddress::LocalHost, 0));
+        Session viewer(endpoints, listener.serverPort());
+        viewer.join(loop, code);
+        QTRY_VERIFY(server.isEncrypted());
+        QVERIFY(server.write(pack(Type::Grant, QByteArray(1, 1))) > 0);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(!viewer.displayNegotiated());
+        viewer.requestDisplay({1280, 720});
+        viewer.releaseInput();
+        QTRY_VERIFY(server.bytesAvailable() >= HeaderSize);
+        auto buffer = server.readAll();
+        Message msg{};
+        QCOMPARE(take(buffer, msg), Result::Ready);
+        if (msg.type == Type::Ping) {
+            QTRY_VERIFY(buffer.size() + server.bytesAvailable() >= HeaderSize);
+            buffer += server.readAll();
+            QCOMPARE(take(buffer, msg), Result::Ready);
+        }
+        QCOMPARE(msg.type, Type::Release);
+    }
+
+    void legacyViewer()
+    {
+        Session host(endpoints, 0);
+        host.host(loop);
+        QSslSocket viewer;
+        QVERIFY(lan::configure(&viewer, lan::normalizeCode(host.code()), false));
+        auto tls = viewer.sslConfiguration();
+        tls.setAllowedNextProtocols({});
+        viewer.setSslConfiguration(tls);
+        viewer.connectToHostEncrypted(loop, host.listeningPort());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QVERIFY(!host.displayNegotiated());
+        QTRY_VERIFY(viewer.bytesAvailable() >= HeaderSize + 1);
+        QCOMPARE(viewer.readAll(), pack(Type::Grant, QByteArray(1, 1)));
+        // Without negotiated support the new message must still be rejected.
+        QVERIFY(viewer.write(pack(Type::DisplayLimit, encodeDisplayLimit({800, 600}))) > 0);
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
     void lanPolicy()
     {
         lan::Endpoint ep{QHostAddress("192.168.10.2"), 24};
@@ -212,9 +278,16 @@ private slots:
         host.sendFrame("frame");
         QTRY_COMPARE(frames.size(), 1);
         QVERIFY(!viewer.controlAllowed());
+        QVERIFY(viewer.displayNegotiated() && host.displayNegotiated());
+        viewer.requestDisplay({640, 480});
+        viewer.requestDisplay({1280, 720});
+        QTRY_COMPARE(host.videoSettings().displayLimit, QSize(1280, 720));
         viewer.sendInput({Input::Down, 1});
         viewer.frameDecoded();
         QTRY_VERIFY(host.canSendFrame());
+        viewer.requestDisplay({});
+        QTRY_VERIFY(host.videoSettings().displayLimit.isEmpty());
+        QCOMPARE(host.targetHeight(), 1080);
         host.stop();
         QTRY_COMPARE(viewer.state(), Session::Idle);
     }

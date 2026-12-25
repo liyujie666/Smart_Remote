@@ -130,6 +130,14 @@ struct VideoEncoder::Impl : Stream {
     AVFrame *source = av_frame_alloc();
     ~Impl() { av_frame_free(&source); }
 
+    bool matches(const VideoSettings &next, QSize dimensions) const
+    {
+        // Changing monitors or limits need not restart H.264 when both
+        // requests yield the same encoded dimensions.
+        return size == dimensions && settings.fps == next.fps && settings.bitrateKbps == next.bitrateKbps
+            && settings.hardware == next.hardware && settings.jpegOnly == next.jpegOnly;
+    }
+
     bool open(bool hardware)
     {
         // The Qt FFmpeg runtime includes h264_mf. A separately supplied
@@ -213,9 +221,9 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
     settings.height = std::clamp(settings.height, 360, MaxHeight);
     settings.fps = std::clamp(settings.fps, 1, 240);
     settings.bitrateKbps = std::clamp(settings.bitrateKbps, 128, 100000);
-    const auto target = frameSize(frame.size(), settings.height);
+    const auto target = frameSize(frame.size(), settings.height, settings.displayLimit);
     const QSize even(target.width() & ~1, target.height() & ~1);
-    if (!d || d->settings != settings || d->size != even) {
+    if (!d || !d->matches(settings, even)) {
         d = std::make_unique<Impl>();
         d->settings = settings;
         d->size = even;
@@ -240,7 +248,7 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
     const double bpp = 1000.0 * settings.bitrateKbps / settings.fps /
                        std::max(1, target.width() * target.height());
     const int quality = int(std::clamp(30 + 370 * bpp, 35.0, 84.0));
-    return codec::encode(frame, settings.height, quality);
+    return codec::encode(frame, settings.height, quality, settings.displayLimit);
 }
 
 struct VideoDecoder::Impl : Stream {

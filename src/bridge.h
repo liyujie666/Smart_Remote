@@ -17,7 +17,7 @@ class MediaWorker;
 class Bridge final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
 public:
-    using Grab = std::function<QImage(QString &)>;
+    using Grab = std::function<QImage(QString &, bool includePointer, bool refresh)>;
     Bridge(Session &session, DesktopView &view, QQuickWindow &window);
     Bridge(Session &session, DesktopView &view, QQuickWindow &window, Grab grab, NativeInput::Send send);
     ~Bridge() override;

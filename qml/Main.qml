@@ -23,6 +23,14 @@ ApplicationWindow {
     property bool wasMaximized: false
     readonly property bool viewing: session.state === Session.Viewing
     readonly property bool full: visibility === Window.FullScreen
+    readonly property size screenPixels: Qt.size(
+        Math.round(desktop.Screen.width * desktop.Screen.devicePixelRatio),
+        Math.round(desktop.Screen.height * desktop.Screen.devicePixelRatio))
+    readonly property size displayRequest: viewing && session.followDisplay ? screenPixels : Qt.size(0, 0)
+    onDisplayRequestChanged: Qt.callLater(syncDisplay)
+    function syncDisplay() {
+        if (viewing) session.requestDisplay(displayRequest)
+    }
     readonly property string frameLabel: desktop.frameSize.width > 0 ?
         desktop.frameSize.width + " × " + desktop.frameSize.height : "等待画面"
     readonly property string rateLabel: session.fps + " fps    " +
@@ -34,7 +42,7 @@ ApplicationWindow {
         else showNormal()
     }
     function focusDesktop() {
-        if (root.viewing && !controls.visible && !session.transfer.inputBlocked)
+        if (root.viewing && !controls.visible && !displayMenu.visible && !session.transfer.inputBlocked)
             desktop.forceActiveFocus()
     }
     onClosing: function(close) {
@@ -47,6 +55,7 @@ ApplicationWindow {
             help.close()
             if (session.state !== Session.Idle) updatePanel.close()
             controls.close()
+            displayMenu.close()
             if (session.state === Session.Authorizing ||
                 (session.state === Session.Sharing && session.accountSession && session.trustedPeer)) {
                 if (root.visibility === Window.Minimized) root.showNormal()
@@ -113,6 +122,8 @@ ApplicationWindow {
                 }
                 Text {
                     id: summary
+                    width: Math.min(implicitWidth, Math.max(0, peerStats.width - 32))
+                    elide: Text.ElideRight
                     color: "#afbed8"
                     font.family: "Segoe UI"
                     font.pixelSize: 13
@@ -129,6 +140,15 @@ ApplicationWindow {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.right: parent.right
                 anchors.rightMargin: root.full ? 0 : 14
+                RemoteButton {
+                    objectName: "viewerResolution"
+                    text: "分辨率"
+                    kind: "light"; height: 36; font.pixelSize: 14
+                    onClicked: {
+                        controls.close()
+                        displayMenu.open()
+                    }
+                }
                 RemoteButton {
                     objectName: "viewerFiles"
                     text: session.transfer.pending ? "收文件" : session.transfer.busy ? "传输中" : "文件"
@@ -198,9 +218,9 @@ ApplicationWindow {
             anchors.top: viewerBar.bottom
             anchors.bottom: parent.bottom
             width: parent.width
-            stretch: root.full
+            stretch: root.full && session.followDisplay
             interactive: root.viewing && session.controlAllowed && !root.paused
-                         && !session.transfer.inputBlocked && !controls.visible
+                         && !session.transfer.inputBlocked && !controls.visible && !displayMenu.visible
             Text {
                 visible: desktop.frameSize.width < 1
                 anchors.centerIn: parent
@@ -302,6 +322,92 @@ ApplicationWindow {
                 color: "#d910192c"
                 radius: 15
                 border.color: "#40ffffff"
+            }
+        }
+    }
+    Popup {
+        id: displayMenu
+        objectName: "displayMenu"
+        anchors.centerIn: parent
+        width: 408
+        height: displayOptions.implicitHeight + 44
+        padding: 22
+        modal: true
+        focus: true
+        onClosed: Qt.callLater(root.focusDesktop)
+        background: Rectangle { color: "#ffffff"; radius: 16 }
+        Overlay.modal: Rectangle { color: "#66101f3e" }
+        Column {
+            id: displayOptions
+            width: parent.width
+            spacing: 12
+            Row {
+                width: parent.width
+                Text {
+                    text: "显示分辨率"
+                    width: parent.width - dismiss.width
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: 20; font.weight: Font.DemiBold; color: "#172541"
+                }
+                RemoteButton {
+                    id: dismiss
+                    text: "关闭"; kind: "quiet"; height: 32
+                    onClicked: displayMenu.close()
+                }
+            }
+            Text {
+                text: "当前视频  " + root.frameLabel
+                font.pixelSize: 14; color: "#536886"
+            }
+            component DisplayOption: Button {
+                id: option
+                required property bool local
+                required property string detail
+                readonly property bool selected: session.followDisplay === local
+                width: displayOptions.width
+                height: 70
+                padding: 14
+                hoverEnabled: true
+                Accessible.name: text + "，" + detail
+                Accessible.checked: selected
+                onClicked: {
+                    session.followDisplay = local
+                    displayMenu.close()
+                }
+                background: Rectangle {
+                    radius: 10
+                    color: option.selected ? "#edf3ff" : option.hovered ? "#f7f9ff" : "#ffffff"
+                    border.color: option.selected || option.visualFocus ? "#305fee" : "#d7dff0"
+                }
+                contentItem: Column {
+                    spacing: 4
+                    Text {
+                        text: option.text
+                        color: option.selected ? "#2457d8" : "#243954"
+                        font.pixelSize: 15; font.weight: Font.DemiBold
+                    }
+                    Text { text: option.detail; color: "#536886"; font.pixelSize: 13 }
+                }
+            }
+            DisplayOption {
+                objectName: "followLocal"
+                local: true
+                text: "跟随当前显示屏   " + root.screenPixels.width + " × " + root.screenPixels.height
+                detail: "窗口移到另一块屏幕时自动调整。全屏时拉伸铺满。"
+            }
+            DisplayOption {
+                objectName: "followHost"
+                local: false
+                text: "跟随被控端"
+                detail: "保留远端桌面比例，屏幕比例不同时留黑边。"
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: session.displayNegotiated ?
+                    "视频分辨率受共享方画质上限和网络状况限制。\n切换时不会更改双方的 Windows 显示设置。" :
+                    "对方版本仅支持本地缩放。双方升级后可同步调整视频分辨率。"
+                color: "#536886"; font.pixelSize: 13
             }
         }
     }
