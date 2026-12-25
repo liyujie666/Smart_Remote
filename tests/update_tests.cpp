@@ -97,6 +97,17 @@ private slots:
         QCoreApplication::setApplicationVersion("0.0.0");
         const auto patch = releaseFile("SmartRemote-Update-x64.exe");
         const auto full = releaseFile("SmartRemote-Setup-x64.exe");
+        session.setElevated(true);
+        updater.setHasStandardLauncher(true);
+        updater.check();
+        QTRY_COMPARE(updater.phase(), Updater::Available);
+        const auto checks = network.requests.size();
+        updater.download();
+        QCOMPARE(updater.phase(), Updater::Failed);
+        QCOMPARE(network.requests.size(), checks);
+        QVERIFY(updater.error().contains("普通模式"));
+        session.setElevated(false);
+        updater.setHasStandardLauncher(false);
         for (int mode : {0, 1, 2}) {
             updater.m_runtime = mode == 0 ? QByteArray{} : mode == 1 ? QByteArray(32, 'x') : release->runtime;
             const int before = network.requests.size();

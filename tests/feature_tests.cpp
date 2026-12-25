@@ -176,12 +176,23 @@ private slots:
         // Remote clicks may not choose a local path or approve a transfer.
         tx->setPanelOpen(true);
         QSignalSpy inputs(&pair.host, &Session::inputReceived);
+        QSignalSpy guarded(&pair.host, &Session::filePanelInput);
         QSignalSpy releases(&pair.host, &Session::releaseRequested);
         pair.viewer.sendInput({wire::Input::Down, 1});
         pair.viewer.releaseInput();
         QTRY_COMPARE(releases.count(), 1);
         QCOMPARE(inputs.count(), 0);
+        QCOMPARE(guarded.count(), 1);
+        tx->setPickerOpen(true);
+        QCOMPARE(releases.count(), 2);
+        pair.viewer.sendInput({wire::Input::Move, 0, 12, 34});
+        pair.viewer.sendInput({wire::Input::Down, 1});
+        pair.viewer.releaseInput();
+        QTRY_COMPARE(releases.count(), 3);
+        QCOMPARE(guarded.count(), 1);
+        QCOMPARE(inputs.count(), 0);
         tx->setPanelOpen(false);
+        QVERIFY(!tx->pickerOpen());
         pair.viewer.sendInput({wire::Input::Move, 0, 12, 34});
         QTRY_COMPARE(inputs.count(), 1);
 

@@ -93,6 +93,14 @@ QByteArray Profiles::derive(const QByteArray &purpose) const
 
 QByteArray Profiles::token() const { return derive("SmartRemote/token/"); }
 
+QByteArray Profiles::installationToken() const
+{
+    // Stable across account switches, distinct for each pinned hub. Never
+    // send the DPAPI seed or reuse an account's desktop identity as this token.
+    return mac(QByteArray::fromHex(data["seed"].toString().toLatin1()),
+               "SmartRemote/installation/" + scope.section('/', 0, 0).toLatin1());
+}
+
 QByteArray Profiles::publicKey() const
 {
     auto priv = keyFrom(derive("SmartRemote/x25519/"), true);
@@ -128,11 +136,12 @@ QByteArray Profiles::sessionKey(const QByteArray &peerKey, const QByteArray &sal
     return mac(prk, "SmartRemote/desktop/1/" + sid.toLatin1() + roles.toLatin1() + char(1));
 }
 
-bool Profiles::trusted(const QString &id, const QByteArray &pub) const
+bool Profiles::trusted(const QString &id, const QByteArray &pub, bool elevated) const
 {
     const auto entry = data["grants"].toObject()[scope].toObject()[id].toObject();
     const auto pinned = QByteArray::fromHex(entry["pub"].toString().toLatin1());
-    return pinned.size() == 32 && (pub.isEmpty() || pub == pinned);
+    return pinned.size() == 32 && (pub.isEmpty() || pub == pinned)
+        && (!elevated || entry["administrator"].toBool());
 }
 
 QVariantList Profiles::grants(bool all) const
@@ -144,17 +153,19 @@ QVariantList Profiles::grants(bool all) const
         const auto peers = i.value().toObject();
         for (auto p = peers.begin(); p != peers.end(); ++p)
             list.append(QVariantMap{{"id", p.key()}, {"user", i.key().section('/', 1)},
+                                     {"administrator", p.value().toObject()["administrator"].toBool()},
                                      {"name", p.value().toObject()["name"].toString()}});
     }
     return list;
 }
 
-bool Profiles::grant(const QString &id, const QString &name, const QByteArray &pub)
+bool Profiles::grant(const QString &id, const QString &name, const QByteArray &pub, bool elevated)
 {
     QLockFile lock(path + ".lock");
     if (id.size() != 64 || pub.size() != 32 || !lock.tryLock(100) || !reload()) return false;
     auto next = data, scopes = data["grants"].toObject(), peers = scopes[scope].toObject();
-    peers[id] = QJsonObject{{"name", name}, {"pub", QString::fromLatin1(pub.toHex())}};
+    peers[id] = QJsonObject{{"name", name}, {"pub", QString::fromLatin1(pub.toHex())},
+                            {"administrator", elevated}};
     scopes[scope] = peers;
     next["grants"] = scopes;
     return save(next);

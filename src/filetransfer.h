@@ -36,6 +36,7 @@ public:
     bool busy() const { return m_state != Idle; }
     bool pending() const { return m_state == AwaitDecision; }
     bool inputBlocked() const { return m_panelOpen; }
+    Q_INVOKABLE bool pickerOpen() const { return m_pickerOpen; }
     QString name() const { return m_name; }
     QString status() const { return m_status; }
     QString destination() const { return m_destination; }
@@ -44,12 +45,15 @@ public:
     quint32 revision() const { return m_revision; }
 
     Q_INVOKABLE void setPanelOpen(bool open);
+    Q_INVOKABLE void setPickerOpen(bool open);
     Q_INVOKABLE bool offer(const QUrl &file);
     Q_INVOKABLE bool accept(const QUrl &directory);
     Q_INVOKABLE void cancel();
 signals:
     void changed();
     void inputBlockedChanged();
+    void pickerOpened();
+    void dismissRequested();
     void incoming();
 private:
     enum State { Idle, AwaitAccept, AwaitDecision, Sending, Receiving, AwaitSaved };
@@ -64,7 +68,7 @@ private:
     Send m_send;
     Writable m_writable;
     State m_state = Idle;
-    bool m_active = false, m_panelOpen = false;
+    bool m_active = false, m_panelOpen = false, m_pickerOpen = false;
     quint64 m_id = 0, m_retired = 0;
     quint32 m_revision = 0;
     QString m_name, m_status, m_destination;

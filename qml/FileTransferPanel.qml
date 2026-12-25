@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
+import SmartRemote 1.0
 
 Item {
     id: panel
@@ -16,6 +17,13 @@ Item {
         chooseFolder.close()
         dialog.close()
     }
+    function openPicker(picker) {
+        picker.revision = transfer.revision
+        // Protect native dialogs before open(), even if it enters a modal loop.
+        transfer.setPickerOpen(true)
+        picker.open()
+        if (!picker.visible) transfer.setPickerOpen(false)
+    }
     function sizeLabel(n) {
         if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GiB"
         if (n >= 1048576) return (n / 1048576).toFixed(2) + " MiB"
@@ -24,6 +32,9 @@ Item {
     }
     Connections {
         target: panel.transfer
+        function onDismissRequested() {
+            if (!chooseFile.visible && !chooseFolder.visible) dialog.close()
+        }
         function onIncoming() {
             if (panel.Window.window) panel.Window.window.alert(10000)
         }
@@ -46,6 +57,7 @@ Item {
         title: "选择要发送的文件"
         fileMode: FileDialog.OpenFile
         acceptLabel: "发送请求"
+        onVisibleChanged: panel.transfer.setPickerOpen(visible)
         onAccepted: {
             if (dialog.visible && revision === panel.transfer.revision)
                 panel.transfer.offer(selectedFile)
@@ -56,6 +68,7 @@ Item {
         property double revision: 0
         title: "选择接收文件的保存位置"
         acceptLabel: "接收并保存"
+        onVisibleChanged: panel.transfer.setPickerOpen(visible)
         onAccepted: {
             if (dialog.visible && revision === panel.transfer.revision)
                 panel.transfer.accept(selectedFolder)
@@ -183,7 +196,9 @@ Item {
             textFormat: Text.PlainText
             text: panel.transfer.destination || (panel.transfer.pending ?
                   "请核实文件名和来源，已有同名文件时不会覆盖。" :
-                  "打开此窗口期间暂停远程键鼠操作。")
+                  session.state === Session.Sharing && session.controlAllowed ?
+                  "远程点击本窗口可收起面板。选择文件或文件夹时暂停远程控制。" :
+                  "发送方选择文件，接收方确认后选择保存位置。")
             color: "#5f718d"
             font.pixelSize: 13
         }
@@ -206,10 +221,7 @@ Item {
                 text: "选择文件夹并接收"
                 height: 42
                 font.pixelSize: 15
-                onClicked: {
-                    chooseFolder.revision = panel.transfer.revision
-                    chooseFolder.open()
-                }
+                onClicked: panel.openPicker(chooseFolder)
             }
             RemoteButton {
                 objectName: "offerFile"
@@ -217,10 +229,7 @@ Item {
                 text: "选择文件发送"
                 height: 42
                 font.pixelSize: 15
-                onClicked: {
-                    chooseFile.revision = panel.transfer.revision
-                    chooseFile.open()
-                }
+                onClicked: panel.openPicker(chooseFile)
             }
         }
     }

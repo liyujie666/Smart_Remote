@@ -25,7 +25,7 @@ try {
     $expected = (Get-FileHash -LiteralPath $Reference).Hash
     if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Installer content mismatch' }
     if (Get-ChildItem -LiteralPath $target -File -Recurse | Where-Object {
-        $_.Name -match 'SmartRemoteRelay|Start-Campus|\.dpapi$|\.pem$|\.dat$|accounts\.json|\.pfx$|\.ps1$'
+        $_.Name -match 'SmartRemoteRelay|Start-Campus|\.dpapi$|\.pem$|\.dat$|accounts\.(json|sqlite3)|\.pfx$|\.ps1$|qsqlite\.dll|Qt6Sql\.dll'
     }) { throw 'Unexpected server, script or credential file in client installer' }
     $runtime = [IO.File]::ReadAllText($id)
     [IO.File]::WriteAllText($id, 'incompatible')

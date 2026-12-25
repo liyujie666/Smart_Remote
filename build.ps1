@@ -5,6 +5,8 @@ param(
     [string]$OpenSslBin = 'D:\MiniConda\pkgs\openssl-3.5.10-hbb43b14_0\Library\bin',
     [string]$VcRuntimeBin = 'D:\MiniConda\pkgs\vc14_runtime-14.44.35208-h4927774_12\Library\bin',
     [switch]$Package,
+    [string]$DefaultServer = $env:SMART_REMOTE_SERVER,
+    [string]$DefaultPin = $env:SMART_REMOTE_PIN,
     [switch]$Installer,
     [string]$MakeNsis = (Join-Path $PSScriptRoot 'build-tools\nsis-3.13\Bin\makensis.exe'),
     [string]$PackageDir = (Join-Path $PSScriptRoot 'dist')
@@ -51,6 +53,11 @@ try {
         "-DOPENSSL_ROOT_DIR=$OpenSslBin\..", "-DOPENSSL_INCLUDE_DIR:PATH=$OpenSslBin\..\include",
         '-ULIB_EAY', '-USSL_EAY', '-UOPENSSL_CRYPTO_LIBRARY',
         "-DCMAKE_PREFIX_PATH=$QtRoot", "-DCMAKE_CXX_COMPILER=$compiler\bin\g++.exe")
+    if ($DefaultServer -or $DefaultPin) {
+        $options += @("-DSMART_REMOTE_SERVER:STRING=$DefaultServer", "-DSMART_REMOTE_PIN:STRING=$DefaultPin")
+    } else {
+        $options += @('-USMART_REMOTE_SERVER','-USMART_REMOTE_PIN')
+    }
     & cmake -S $PSScriptRoot -B $build @options
     Assert-RemoteExit 'Configure'
     & cmake --build $build --parallel 6
@@ -125,6 +132,12 @@ try {
         Copy-Item -LiteralPath "$notices\$file" -Destination "$relayDir\licenses" -Force
     }
 
+    # SQLite belongs to the standalone hub and the combined portable zip only.
+    foreach ($dir in @($outputDir, $relayDir)) {
+        New-Item -ItemType Directory -Force -Path "$dir\sqldrivers" | Out-Null
+        Copy-Item -LiteralPath "$qtBin\Qt6Sql.dll" -Destination $dir -Force
+        Copy-Item -LiteralPath "$QtRoot\plugins\sqldrivers\qsqlite.dll" -Destination "$dir\sqldrivers" -Force
+    }
     # No Qt, compiler, Python or OpenSSL paths during verification.
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $env:QT_PLUGIN_PATH = $null

@@ -55,6 +55,8 @@ private slots:
         QVERIFY(!t.receive(request("in.txt")));
         t.setPanelOpen(true);
         QVERIFY(!t.inputBlocked());
+        t.setPickerOpen(true);
+        QVERIFY(!t.pickerOpen());
         t.setActive(true);
         t.setPanelOpen(true);
         QVERIFY(t.inputBlocked());
@@ -79,8 +81,10 @@ private slots:
         QVERIFY(!t.receive(data + "x"));
         QVERIFY(!t.accept(QUrl("https://example.invalid/folder")));
         QVERIFY(empty(output));
+        t.setPickerOpen(true);
+        QVERIFY(t.pickerOpen());
         t.setActive(false);
-        QVERIFY(!t.busy() && !t.inputBlocked() && t.name().isEmpty());
+        QVERIFY(!t.busy() && !t.inputBlocked() && !t.pickerOpen() && t.name().isEmpty());
         QVERIFY(!t.accept(QUrl::fromLocalFile(output.path())));
     }
 

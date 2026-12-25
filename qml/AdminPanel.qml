@@ -46,13 +46,13 @@ Popup {
                 width: parent.width - 30
                 wrapMode: Text.Wrap; lineHeight: 1.3
                 font.pixelSize: 14; color: "#8d4c0b"
-                text: "允许控制后，对方将能以管理员身份修改本机设置和文件。请核实对方身份。每次连接都需要你重新确认。"
+                text: "允许控制后，对方将能以管理员身份修改本机设置和文件。只有单独授权过管理员控制的同账号设备可以免确认。"
             }
         }
         Text {
             width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.35
             font.pixelSize: 14; color: "#536886"
-            text: "重启后需重新连接，账号用户还需重新登录。此模式不支持更新和远程确认 UAC 弹窗。使用完毕请退出客户端，再正常打开。"
+            text: "重启后需要重新登录。Windows 权限弹窗需在本机确认，安装更新时请使用普通模式。"
         }
         Row {
             anchors.right: parent.right

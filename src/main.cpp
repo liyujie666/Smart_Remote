@@ -2,9 +2,12 @@
 #include "codec.h"
 #include "desktopview.h"
 #include "session.h"
+#include "systemtray.h"
 #include "updater.h"
 #include <QDir>
 #include <QGuiApplication>
+#include <QWinEventNotifier>
+#include <QEventLoop>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -16,25 +19,32 @@
 #include <shellapi.h>
 
 namespace {
-void restartAsAdministrator(Session &session, QQuickWindow &window)
+bool launchAdministrator(HWND hwnd, HANDLE *child)
 {
-    const auto hwnd = reinterpret_cast<HWND>(window.winId());
-    if (session.state() != Session::Idle || session.account()->busy() ||
-        !window.isActive() || GetForegroundWindow() != hwnd) return;
-
-    // Open only this client, without forwarding arguments, connection codes or
-    // an active login. Windows owns the elevation prompt and its cancellation.
+    // Only relaunch this executable. No credentials, server settings or
+    // invitation data cross the Windows elevation prompt.
     const auto path = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
     const auto dir = QDir::toNativeSeparators(QCoreApplication::applicationDirPath()).toStdWString();
     SHELLEXECUTEINFOW request{};
     request.cbSize = sizeof(request);
-    request.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    request.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | (child ? SEE_MASK_NOCLOSEPROCESS : 0);
+    request.lpParameters = child ? L"--admin-window" : L"--standard";
     request.hwnd = hwnd;
     request.lpVerb = L"runas";
     request.lpFile = path.c_str();
     request.lpDirectory = dir.c_str();
     request.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExW(&request)) {
+    if (!ShellExecuteExW(&request)) return false;
+    if (child) *child = request.hProcess;
+    return true;
+}
+
+void restartAsAdministrator(Session &session, QQuickWindow &window)
+{
+    const auto hwnd = reinterpret_cast<HWND>(window.winId());
+    if (session.state() != Session::Idle || session.account()->busy() ||
+        !window.isActive() || GetForegroundWindow() != hwnd) return;
+    if (!launchAdministrator(hwnd, nullptr)) {
         session.inform(GetLastError() == ERROR_CANCELLED
             ? QStringLiteral("已取消管理员模式，继续以普通权限运行。")
             : QStringLiteral("无法以管理员身份重启，请检查本机权限。当前客户端仍可使用。"));
@@ -65,13 +75,36 @@ int main(int argc, char *argv[])
         return 8;
     }
     const bool elevated = token.TokenIsElevated != 0;
+    const bool adminWindow = app.arguments().contains("--admin-window");
+    bool openUpdates = false, declined = false;
+    if (!check && !elevated && !adminWindow && !app.arguments().contains("--standard")
+        && Session::adminOnStart()) {
+        HANDLE child = nullptr;
+        if (launchAdministrator(nullptr, &child)) {
+            if (!child) return 0;
+            const auto release = qScopeGuard([child] { CloseHandle(child); });
+            // Keep the original unelevated process idle, without a Session,
+            // listener or UI. Only a fixed exit code can request an update.
+            QEventLoop wait;
+            QWinEventNotifier notifier(child);
+            QObject::connect(&notifier, &QWinEventNotifier::activated, &wait, [&] {
+                notifier.setEnabled(false);
+                wait.quit();
+            });
+            wait.exec();
+            DWORD result = 0;
+            if (!GetExitCodeProcess(child, &result) || result != Updater::ReturnForUpdate) return 0;
+            openUpdates = true;
+        } else declined = true;
+    }
     Session session;
     session.setElevated(elevated);
     Updater updater(session);
+    updater.setHasStandardLauncher(elevated && adminWindow);
     QQmlApplicationEngine engine;
     const auto area = app.primaryScreen()->availableGeometry();
     engine.setInitialProperties({{"visible", !check},
-                                 {"updater", QVariant::fromValue(elevated ? nullptr : &updater)},
+                                 {"updater", QVariant::fromValue(&updater)},
                                  {"width", qBound(858, area.width() - 36, 1060)},
                                  {"height", qBound(540, area.height() - 56, 700)}});
     engine.rootContext()->setContextProperty("session", &session);
@@ -102,8 +135,12 @@ int main(int argc, char *argv[])
         ? CreateMutexW(nullptr, FALSE, L"Local\\SmartRemote.Client.69D57CD1") : nullptr;
     const auto releaseMarker = qScopeGuard([&] { if (running) CloseHandle(running); });
     Bridge bridge(session, *view, *window);
+    app.setQuitOnLastWindowClosed(false);
+    SystemTray tray(session, *window);
+    if (declined) session.inform(QStringLiteral("未获得管理员权限，本次以普通模式运行。"));
+    if (openUpdates) QMetaObject::invokeMethod(window, "showUpdates", Qt::QueuedConnection);
+    updater.startAutomaticChecks();
     if (!elevated) {
-        updater.startAutomaticChecks();
         QObject::connect(&session, &Session::adminRestartRequested, window,
                          [&session, window] { restartAsAdministrator(session, *window); });
     }

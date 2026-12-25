@@ -57,9 +57,23 @@ bool ownWindow(HWND window)
 
 LRESULT frameHit(HWND window, QPoint point)
 {
-    // A toolkit can report HTCAPTION across all three buttons. Prefer DWM
-    // and the standard Windows hit regions. WM_GETTITLEBARINFOEX can report
-    // legacy, narrower buttons even on a Windows 11 frame.
+    // On a visible Windows 11 frame WM_NCHITTEST may use legacy button widths
+    // and report HTCAPTION in the middle of the painted minimize/maximize
+    // buttons. Ask the window for each visible button in screen pixels first.
+    const auto style = GetWindowLongPtrW(window, GWL_STYLE);
+    if (IsWindowVisible(window) && !IsIconic(window) && (style & WS_SYSMENU)
+        && (style & WS_CAPTION) == WS_CAPTION) {
+        TITLEBARINFOEX bar{};
+        bar.cbSize = sizeof(bar);
+        SendMessageW(window, WM_GETTITLEBARINFOEX, 0, reinterpret_cast<LPARAM>(&bar));
+        const POINT p{point.x(), point.y()};
+        for (const auto index : {2, 3, 5}) {
+            if (bar.rgstate[index] & STATE_SYSTEM_INVISIBLE || !PtInRect(&bar.rgrect[index], p)) continue;
+            if (bar.rgstate[index] & STATE_SYSTEM_UNAVAILABLE) return HTNOWHERE;
+            return index == 2 ? HTMINBUTTON : index == 3 ? HTMAXBUTTON : HTCLOSE;
+        }
+    }
+    // Hidden windows and custom frames may have no usable button rectangles.
     const auto coords = MAKELPARAM(point.x(), point.y());
     const auto button = [](LRESULT hit) {
         return hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE;
@@ -69,27 +83,39 @@ LRESULT frameHit(HWND window, QPoint point)
         return dwmHit;
     const auto hit = SendMessageW(window, WM_NCHITTEST, 0, coords);
     if ((hit == HTCAPTION || hit == HTCLIENT || hit == HTNOWHERE)
-        && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) {
+        && (style & WS_CAPTION) == WS_CAPTION) {
         const auto standard = DefWindowProcW(window, WM_NCHITTEST, 0, coords);
         if (button(standard) || standard == HTCAPTION) return standard;
     }
     return hit;
 }
 
-bool showWindow(quintptr id, int mode)
+bool windowCommand(quintptr id, int command)
 {
     const auto window = reinterpret_cast<HWND>(id);
     if (!ownWindow(window)) return false;
-    ShowWindow(window, mode); // The return value reports the previous visibility.
-    if (mode == SW_MINIMIZE) return IsIconic(window);
-    if (mode == SW_MAXIMIZE) return IsZoomed(window);
-    return !IsIconic(window) && !IsZoomed(window);
+    switch (command) {
+    case SC_MINIMIZE:
+        ShowWindow(window, SW_MINIMIZE);
+        return IsIconic(window);
+    case SC_MAXIMIZE:
+        ShowWindow(window, SW_MAXIMIZE);
+        return IsZoomed(window);
+    case SC_RESTORE:
+        ShowWindow(window, SW_RESTORE);
+        return !IsIconic(window) && !IsZoomed(window);
+    case SC_CLOSE:
+        // Let Qt handle the normal close/stop sequence after network dispatch.
+        return PostMessageW(window, WM_CLOSE, 0, 0);
+    default:
+        return false;
+    }
 }
 }
 
-NativeInput::NativeInput(Send send, WindowAt windowAt, Show show)
+NativeInput::NativeInput(Send send, WindowAt windowAt, Command command)
     : m_native(!send), m_send(std::move(send)), m_windowAt(std::move(windowAt)),
-      m_show(show ? std::move(show) : Show(showWindow))
+      m_command(command ? std::move(command) : Command(windowCommand))
 {
     if (m_native) {
         m_send = [](const Input &in) { return sendNative(in); };
@@ -111,12 +137,13 @@ NativeInput::FramePress NativeInput::frameAt(const Input &in) const
     if (hit == HTCLIENT) return {};
     FramePress press;
     press.window = reinterpret_cast<quintptr>(window);
-    // Never enter our own native close, system-menu or move/size loops.
+    // Do not enter native modal tracking loops on the network thread.
     if (in.code == 1) {
         const auto style = GetWindowLongPtrW(window, GWL_STYLE);
-        if (hit == HTMINBUTTON && (style & WS_MINIMIZEBOX)) press.show = SW_MINIMIZE;
+        if (hit == HTMINBUTTON && (style & WS_MINIMIZEBOX)) press.command = SC_MINIMIZE;
         if (hit == HTMAXBUTTON && (style & WS_MAXIMIZEBOX))
-            press.show = IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE;
+            press.command = IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE;
+        if (hit == HTCLOSE && (style & WS_SYSMENU)) press.command = SC_CLOSE;
         RECT rect{};
         if (hit == HTCAPTION && GetWindowRect(window, &rect)) {
             press.start = point;
@@ -137,7 +164,7 @@ bool NativeInput::drag(FramePress &press, const Input &in)
         if (qAbs(delta.x()) < GetSystemMetrics(SM_CXDRAG)
             && qAbs(delta.y()) < GetSystemMetrics(SM_CYDRAG)) return true;
         if (IsZoomed(window)) {
-            if (!m_show(press.window, SW_RESTORE)) return false;
+            if (!m_command(press.window, SC_RESTORE)) return false;
             RECT rect{};
             if (!GetWindowRect(window, &rect)) return false;
             // Keep the pointer at the same horizontal fraction of the restored caption.
@@ -157,6 +184,31 @@ bool NativeInput::retryReleases()
         else ++i;
     }
     return m_pendingUps.isEmpty();
+}
+
+NativeInput::PanelAction NativeInput::panelAction(const Input &in) const
+{
+    // Releases are paired with previously accepted presses by apply(). Never
+    // strand a drag or modifier just because the pointer crossed our window.
+    if (in.action == Input::Move || in.action == Input::Up || in.action == Input::KeyUp)
+        return PanelAction::Forward;
+    if (m_windowAt) {
+        const auto point = pixel(in);
+        const auto target = in.action == Input::KeyDown ? GetForegroundWindow() :
+            reinterpret_cast<HWND>(m_windowAt(point.x(), point.y()));
+        DWORD process = 0;
+        if (target && !GetCapture() && (target == GetDesktopWindow()
+            || (GetWindowThreadProcessId(target, &process) && process != GetCurrentProcessId())))
+            return PanelAction::Forward;
+        const auto root = GetAncestor(target, GA_ROOT);
+        if (in.action == Input::Down && ownWindow(root) && frameHit(root, point) != HTCLIENT)
+            return PanelAction::Forward;
+    }
+    // Consume the click itself so it can never activate a file action or
+    // another control that becomes visible underneath the dismissed dialog.
+    if ((in.action == Input::Down && in.code == 1)
+        || (in.action == Input::KeyDown && in.code == VK_ESCAPE)) return PanelAction::Dismiss;
+    return PanelAction::Ignore;
 }
 
 bool NativeInput::apply(const Input &in)
@@ -186,10 +238,10 @@ bool NativeInput::apply(const Input &in)
         } else if (pending.window) {
             auto press = std::exchange(pending, FramePress{});
             if (press.captionWidth) return drag(press, in);
-            if (!press.show) return true;
+            if (!press.command) return true;
             const auto end = frameAt(in);
-            if (end.window != press.window || end.show != press.show) return true;
-            return m_show(press.window, press.show);
+            if (end.window != press.window || end.command != press.command) return true;
+            return m_command(press.window, press.command);
         } else if (!m_buttons.contains(in.code)) {
             return !m_pendingUps.contains(in.code) || retryReleases();
         }

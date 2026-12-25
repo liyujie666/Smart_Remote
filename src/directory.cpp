@@ -1,30 +1,26 @@
 #include "directory.h"
+#include "hubstore.h"
 #include "punch.h"
 #include "relayprotocol.h"
 #include "relayserver.h"
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
-#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLockFile>
+#include <QRandomGenerator>
 #include <QNetworkProxy>
 #include <QPointer>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QSslConfiguration>
 #include <QThreadPool>
 #include <QTimer>
+#include <algorithm>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 
 namespace {
 constexpr int LineLimit = 65536;
-constexpr int DbLimit = 16 * 1024 * 1024;
-constexpr int UserLimit = 512;
-constexpr int DeviceLimit = 64;
-constexpr int Iterations = 600000;
 constexpr int HeartbeatMs = 35000;
 
 QString hex(const QByteArray &bytes) { return QString::fromLatin1(bytes.toHex()); }
@@ -36,98 +32,15 @@ QByteArray binary(const QString &s)
     return bytes.size() == 32 && hex(bytes) == s ? bytes : QByteArray();
 }
 
-bool validUser(const QString &user)
-{
-    static const QRegularExpression re(R"(\A[a-z0-9_.-]{3,32}\z)");
-    return re.match(user).hasMatch();
-}
-
-bool validName(const QString &name)
-{
-    static const QRegularExpression unsafe(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>&])");
-    return !name.isEmpty() && name.size() <= 48 && name == name.trimmed()
-        && name.isValidUtf16() && !unsafe.match(name).hasMatch();
-}
-
-struct AccountRecord {
-    QByteArray salt, digest;
-    QMap<QString, QString> devices; // public device id -> display name
-};
-
-struct Database {
-    QString path;
-    std::unique_ptr<QLockFile> lock;
-    QMap<QString, AccountRecord> accounts;
-
-    bool open(const QString &file)
-    {
-        accounts.clear();
-        lock = std::make_unique<QLockFile>(file + ".lock");
-        if (!lock->tryLock()) return false;
-        path = file;
-        QFile input(file);
-        if (!input.exists()) return save();
-        if (!input.open(QIODevice::ReadOnly) || input.size() > DbLimit) return false;
-        const auto bytes = input.read(DbLimit + 1);
-        if (input.error() != QFileDevice::NoError || bytes.size() != input.size()) return false;
-        const auto doc = QJsonDocument::fromJson(bytes).object();
-        if (doc["format"].toInt() != 1 || doc["iterations"].toInt() != Iterations
-            || !doc["accounts"].isObject()) return false;
-        const auto users = doc["accounts"].toObject();
-        if (users.size() > UserLimit) return false;
-        for (auto i = users.begin(); i != users.end(); ++i) {
-            const auto row = i.value().toObject();
-            AccountRecord a;
-            a.salt = binary(row["salt"].toString());
-            a.digest = binary(row["digest"].toString());
-            if (!validUser(i.key()) || a.salt.isEmpty() || a.digest.isEmpty()
-                || !row["devices"].isObject()) return false;
-            const auto entries = row["devices"].toObject();
-            if (entries.isEmpty() || entries.size() > DeviceLimit) return false;
-            for (auto j = entries.begin(); j != entries.end(); ++j) {
-                const auto name = j.value().toString();
-                if (binary(j.key()).isEmpty() || !validName(name)) return false;
-                a.devices.insert(j.key(), name);
-            }
-            accounts.insert(i.key(), a);
-        }
-        return true;
-    }
-
-    bool save() const
-    {
-        QJsonObject users;
-        for (auto i = accounts.cbegin(); i != accounts.cend(); ++i) {
-            QJsonObject entries;
-            for (auto j = i->devices.cbegin(); j != i->devices.cend(); ++j)
-                entries.insert(j.key(), j.value());
-            users.insert(i.key(), QJsonObject{{"salt", hex(i->salt)}, {"digest", hex(i->digest)},
-                                              {"devices", entries}});
-        }
-        const auto data = QJsonDocument(QJsonObject{{"format", 1}, {"iterations", Iterations},
-                                                   {"accounts", users}}).toJson(QJsonDocument::Compact);
-        QSaveFile output(path);
-        if (data.size() > DbLimit || !output.open(QIODevice::WriteOnly)) return false;
-#ifdef Q_OS_UNIX
-        if (!output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return false;
-#endif
-        return output.write(data) == data.size() && output.commit();
-    }
-
-    bool update(const QString &user, const AccountRecord &a)
-    {
-        const auto backup = accounts;
-        accounts.insert(user, a);
-        if (save()) return true;
-        accounts = backup;
-        return false;
-    }
-};
-
 class Peer final : public QSslSocket {
 public:
     using QSslSocket::QSslSocket;
     QString user, id, name, pub, sid;
+    QString installation, number, offer;
+    QByteArray code, lastCode;
+    QDeadlineTimer codeDeadline;
+    bool accepting = false, manualBusy = false;
+    bool busy() const { return !sid.isEmpty() || manualBusy; }
     QDeadlineTimer expiry{15000}, rateWindow;
     int messages = 0;
     bool checking = false, closing = false;
@@ -194,7 +107,8 @@ struct Directory::Impl {
     Directory &owner;
     RelayServer &relay;
     PunchServer &punch;
-    Database db;
+    HubStore db;
+    QHash<QString, Peer *> byNumber;
     QSslConfiguration tls;
     bool configured = false;
     QThreadPool workers;
@@ -224,24 +138,31 @@ struct Directory::Impl {
 
     void broadcast(const QString &user)
     {
-        const auto &devices = db.accounts.constFind(user)->devices;
+        const auto &devices = db.accounts().constFind(user)->devices;
         QJsonArray list;
         QList<Peer *> recipients;
         for (auto i = devices.cbegin(); i != devices.cend(); ++i) {
             auto *p = online.value(user + '/' + i.key());
             if (p) recipients.append(p);
-            list.append(QJsonObject{{"id", i.key()}, {"name", i.value()}, {"online", p != nullptr}});
+            list.append(QJsonObject{{"id", i.key()}, {"name", i.value()}, {"online", p != nullptr},
+                                   {"busy", p && p->busy()}});
         }
         const QJsonObject msg{{"op", "devices"}, {"list", list}};
         for (auto *p : recipients) p->send(msg);
+    }
+
+    void presence(Peer *p)
+    {
+        if (!p->number.isEmpty() && peers.contains(p)) broadcast(p->user);
     }
 
     void drop(Peer *p)
     {
         if (!peers.remove(p)) return;
         if (!p->user.isEmpty()) {
-            if (!p->sid.isEmpty()) end(p->sid, p, "对方已离线。");
             online.remove(p->user + '/' + p->id);
+            if (!p->number.isEmpty()) byNumber.remove(p->number);
+            if (!p->sid.isEmpty()) end(p->sid, p, "对方已离线。");
             broadcast(p->user);
         }
         p->abort();
@@ -253,6 +174,9 @@ struct Directory::Impl {
         for (auto *p : peers.values())
             if (p->expiry.hasExpired()) drop(p);
         attempts.removeIf([](const auto &it) { return it.value().until.hasExpired(); });
+        for (auto *p : std::as_const(byNumber))
+            if (!p->closing && p->accepting && !p->busy() && p->codeDeadline.hasExpired())
+                issue(p);
         for (const auto &sid : calls.keys()) {
             auto &call = calls.find(sid).value();
             if (!call.timeout.hasExpired()) continue;
@@ -291,8 +215,14 @@ struct Directory::Impl {
         const auto token = binary(msg["token"].toString());
         const auto pub = binary(msg["pub"].toString());
         const bool create = msg["create"].toBool();
+        if (msg.contains("installation")) {
+            const auto credential = binary(msg["installation"].toString());
+            if (credential.isEmpty() || credential == QByteArray(32, 0))
+                return p->fail("本机设备凭据无效。");
+            p->installation = hex(QCryptographicHash::hash(credential, QCryptographicHash::Sha256));
+        }
         p->name = msg["name"].toString().trimmed();
-        if (!validUser(user) || !validName(p->name) || !msg["create"].isBool()
+        if (!HubStore::validUser(user) || !HubStore::validName(p->name) || !msg["create"].isBool()
             || password.size() < 10 || password.size() > 128 || password.trimmed().isEmpty()
             || !password.isValidUtf16() || token.isEmpty() || token == QByteArray(32, 0)
             || pub.isEmpty() || pub == QByteArray(32, 0))
@@ -312,15 +242,15 @@ struct Directory::Impl {
 
         // Do the same work for missing users. Only the event thread accesses
         // the database or online state, including races between two signups.
-        const auto existing = db.accounts.constFind(user);
-        const auto salt = create || existing == db.accounts.cend() ? relay::nonce() : existing->salt;
+        const auto existing = db.accounts().constFind(user);
+        const auto salt = create || existing == db.accounts().cend() ? relay::nonce() : existing->salt;
         ++jobs;
         workers.start([this, guard = QPointer<Peer>(p), ip, user, create, salt,
                        bytes = password.toUtf8()]() mutable {
             QByteArray digest(32, 0);
             const bool ok = PKCS5_PBKDF2_HMAC(bytes.constData(), int(bytes.size()),
                 reinterpret_cast<const unsigned char *>(salt.constData()), int(salt.size()),
-                Iterations, EVP_sha256(), int(digest.size()),
+                HubStore::Iterations, EVP_sha256(), int(digest.size()),
                 reinterpret_cast<unsigned char *>(digest.data())) == 1;
             OPENSSL_cleanse(bytes.data(), size_t(bytes.size()));
             QMetaObject::invokeMethod(&owner, [this, guard, ip, user, create, salt, digest, ok] {
@@ -340,12 +270,12 @@ struct Directory::Impl {
     bool authenticate(Peer *p, const QString &user, bool create,
                       const QByteArray &salt, const QByteArray &digest)
     {
-        auto account = db.accounts.value(user);
+        auto account = db.accounts().value(user);
         QString error;
         if (create) {
             if (!owner.registrationOpen) error = "服务器已关闭注册。";
             else if (!account.digest.isEmpty()) error = "该账号已注册。";
-            else if (db.accounts.size() >= UserLimit) error = "服务器账号数已达上限。";
+            else if (db.accounts().size() >= HubStore::UserLimit) error = "服务器账号数已达上限。";
             account.salt = salt;
             account.digest = digest;
         } else if (account.salt != salt || account.digest.size() != digest.size()
@@ -353,25 +283,127 @@ struct Directory::Impl {
             error = "账号或密码错误。";
         }
         if (error.isEmpty()) {
-            if (online.contains(user + '/' + p->id))
+            if (online.contains(user + '/' + p->id) ||
+                (!p->installation.isEmpty() && std::any_of(byNumber.cbegin(), byNumber.cend(),
+                    [p](const Peer *peer) { return peer->installation == p->installation; })))
                 error = "本设备已登录，请关闭重复运行的客户端。";
-            else if (!account.devices.contains(p->id) && account.devices.size() >= DeviceLimit)
+            else if (!account.devices.contains(p->id) && account.devices.size() >= HubStore::DeviceLimit)
                 error = "设备数已达上限，请先移除离线设备。";
-            else if (account.devices.value(p->id) != p->name) {
+            else {
                 account.devices.insert(p->id, p->name);
-                if (!db.update(user, account)) error = "无法保存账号或设备信息。";
+                if (!db.enroll(user, account, p->id, p->installation, p->number))
+                    error = "无法保存账号或设备信息。";
             }
         }
         if (!error.isEmpty()) {
+            db.log(true, "login_failed", user);
             p->fail(error);
             return false;
         }
         p->user = user;
         p->expiry = QDeadlineTimer(HeartbeatMs);
         online.insert(user + '/' + p->id, p);
-        p->send({{"op", "welcome"}, {"id", p->id}, {"user", user}});
+        if (!p->number.isEmpty()) byNumber.insert(p->number, p);
+        p->send({{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number}});
         broadcast(user);
         return true;
+    }
+
+    bool allow(const QString &key, int limit, int windowMs = 60000)
+    {
+        if (attempts.size() >= 4096) return false;
+        auto &entry = attempts[key];
+        if (entry.count == 0 || entry.until.hasExpired()) entry = {0, QDeadlineTimer(windowMs)};
+        return ++entry.count <= limit;
+    }
+
+    static void invalidate(Peer *p)
+    {
+        if (!p->code.isEmpty()) p->lastCode = p->code;
+        p->code.clear();
+        p->offer.clear();
+    }
+
+    void issue(Peer *p)
+    {
+        if (!p->accepting || p->busy() || p->closing || !peers.contains(p)) return;
+        invalidate(p);
+        const auto lock = attempts.constFind("lock:" + p->number);
+        if (lock != attempts.cend() && !lock->until.hasExpired()) {
+            p->codeDeadline = lock->until;
+            p->send({{"op", "code"}, {"retry", int(lock->until.remainingTime())}});
+            return;
+        }
+        do {
+            p->code = QByteArray::number(QRandomGenerator::system()->bounded(1000000)).rightJustified(6, '0');
+        } while (p->code == p->lastCode);
+        p->offer = hex(relay::nonce());
+        p->codeDeadline = QDeadlineTimer(owner.codeLifetimeMs);
+        p->send({{"op", "code"}, {"code", QString::fromLatin1(p->code)},
+                 {"offer", p->offer}, {"ttl", owner.codeLifetimeMs}});
+    }
+
+    void assist(Peer *viewer, const QJsonObject &msg)
+    {
+        const auto number = msg["number"].toString();
+        const auto code = msg["code"].toString();
+        static const QRegularExpression device(R"(\A[1-9][0-9]{8}\z)"), digits(R"(\A[0-9]{6}\z)");
+        if (!allow("assist:" + viewer->user, 12) ||
+            !allow("source:" + viewer->peerAddress().toString(), 30))
+            return viewer->errorReply("协助请求过于频繁，请稍后再试。");
+        auto *host = byNumber.value(number);
+        const auto failed = [this, viewer] {
+            db.log(true, "assist_failed", viewer->id);
+            viewer->errorReply("暂时无法连接，请核对设备 ID、最新验证码及对方的协助状态。");
+        };
+        if (!device.match(number).hasMatch() || !digits.match(code).hasMatch() ||
+            !host || host == viewer || host->closing || !host->accepting ||
+            host->code.isEmpty() || host->codeDeadline.hasExpired() || host->busy() || viewer->busy())
+            return failed();
+        // The counter is shared across all callers. Refreshing or reconnecting
+        // cannot clear a target's lockout. Never retain a failed guess.
+        const auto key = "errors:" + number;
+        if (CRYPTO_memcmp(host->code.constData(), code.toLatin1().constData(), 6) != 0) {
+            if (!allow(key, 4, owner.codeLifetimeMs)) {
+                attempts.remove(key);
+                attempts.insert("lock:" + number, Attempts{0, QDeadlineTimer(owner.retryDelayMs)});
+                db.log(true, "assist_locked", host->id);
+                issue(host);
+            }
+            return failed();
+        }
+        attempts.remove(key);
+        start(host, viewer, true);
+    }
+
+    void start(Peer *host, Peer *viewer, bool assistance)
+    {
+        // Single event thread. Consume the offer before sending either begin.
+        const auto offer = host->offer;
+        invalidate(host);
+        invalidate(viewer);
+        const auto sid = hex(relay::nonce());
+        const auto secret = hex(relay::nonce());
+        viewer->sid = host->sid = sid;
+        Call call;
+        call.host = host;
+        call.viewer = viewer;
+        calls.insert(sid, call);
+        db.log(false, assistance ? "assist" : "call", viewer->id, host->id);
+        for (auto *peer : {host, viewer}) {
+            const auto *other = peer == host ? viewer : host;
+            QJsonObject begin{{"op", "begin"}, {"sid", sid}, {"host", peer == host},
+                              {"id", other->id}, {"name", other->name}, {"pub", other->pub},
+                              {"observed", other->peerAddress().toString()}, {"secret", secret}};
+            if (assistance) {
+                begin["assist"] = true;
+                begin["number"] = other->number;
+                if (peer == host) begin["offer"] = offer;
+            }
+            peer->send(begin);
+        }
+        presence(host);
+        if (viewer->user != host->user) presence(viewer);
     }
 
     void dispatch(Peer *p, const QJsonObject &msg)
@@ -383,30 +415,40 @@ struct Directory::Impl {
             return p->send({{"op", "pong"}});
         }
         if (op == "remove") {
-            auto a = db.accounts.value(p->user);
+            auto a = db.accounts().value(p->user);
             if (online.contains(p->user + '/' + id) || !a.devices.remove(id))
                 return p->errorReply("只能移除本账号的离线设备。");
-            if (!db.update(p->user, a)) return p->errorReply("无法保存设备列表。");
+            if (!db.remove(p->user, id)) return p->errorReply("无法保存设备列表。");
             return broadcast(p->user);
         }
+        if (op == "manual" && !p->number.isEmpty()) {
+            if (!msg["busy"].isBool()) return p->fail("无效的设备状态。");
+            if (p->manualBusy != msg["busy"].toBool()) {
+                p->manualBusy = msg["busy"].toBool();
+                invalidate(p);
+                if (!p->busy()) issue(p);
+                presence(p);
+            }
+            return;
+        }
+        if (op == "offer" && !p->number.isEmpty()) {
+            if (!msg["enabled"].isBool()) return p->fail("无效的协助状态。");
+            p->accepting = msg["enabled"].toBool();
+            invalidate(p);
+            if (!p->accepting) return;
+            if (!allow("refresh:" + p->number, 12)) {
+                p->accepting = false;
+                return p->send({{"op", "offerDenied"}, {"message", "刷新过于频繁，请稍后重新开启协助。"}});
+            }
+            return issue(p);
+        }
+        if (op == "assist" && !p->number.isEmpty()) return assist(p, msg);
         if (op == "call") {
             auto *host = online.value(p->user + '/' + id);
             if (!host || host == p || host->closing) return p->errorReply("请连接本账号的其他在线设备。");
-            if (!p->sid.isEmpty() || !host->sid.isEmpty()) return p->errorReply("设备正忙，请稍后再试。");
-            const auto sid = hex(relay::nonce());
-            const auto secret = hex(relay::nonce());
-            p->sid = host->sid = sid;
-            Call call;
-            call.host = host;
-            call.viewer = p;
-            calls.insert(sid, call);
-            for (auto *peer : {host, p}) {
-                const auto *other = peer == host ? p : host;
-                peer->send({{"op", "begin"}, {"sid", sid}, {"host", peer == host},
-                            {"id", other->id}, {"name", other->name}, {"pub", other->pub},
-                            {"observed", other->peerAddress().toString()}, {"secret", secret}});
-            }
-            return;
+            if (p->busy() || host->busy()) return p->errorReply("设备正忙，请稍后再试。");
+            if (!allow("call:" + p->user, 24)) return p->errorReply("请求过于频繁，请稍后重试。");
+            return start(host, p, false);
         }
         if (op != "end" && op != "lan" && op != "ready" && op != "next" && op != "connected")
             return p->fail("不支持的消息。");
@@ -443,6 +485,7 @@ struct Directory::Impl {
         if (!call.announced) return end(sid, nullptr, "连接状态错误。");
         (p == call.host ? call.hostUp : call.viewerUp) = true;
         if (call.hostUp && call.viewerUp) {
+            db.log(false, "connected_" + call.stage, call.viewer->id, call.host->id);
             call.stage = "committed";
             call.timeout = QDeadlineTimer::Forever;
             call.both({{"op", "commit"}, {"sid", sid}});
@@ -481,10 +524,14 @@ struct Directory::Impl {
         const auto call = calls.take(sid);
         if (!call.room.isEmpty()) relay.remove(call.room);
         if (!call.punchKey.isEmpty()) punch.remove(call.punchKey);
+        db.log(false, "end", call.viewer->id, call.host->id);
         for (auto *p : {call.host, call.viewer}) {
             p->sid.clear();
             if (p != initiator) p->send({{"op", "end"}, {"sid", sid}, {"message", message}});
+            issue(p);
         }
+        presence(call.host);
+        if (call.viewer->user != call.host->user) presence(call.viewer);
     }
 };
 

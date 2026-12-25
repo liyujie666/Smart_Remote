@@ -9,13 +9,14 @@ Item {
     readonly property bool online: account.online
     readonly property bool compact: height - pad * 2 < 415
     readonly property int fieldHeight: compact ? 42 : 48
+    signal serverRequested()
     property bool creating: false
     property bool trusts: false
     property string removing: ""
 
     function submit() {
         if (!visible || online || account.busy) return
-        account.login(server.text.trim(), pin.text.replace(/[\s:]/g, ""),
+        account.login(account.server, account.pin,
                       user.text.trim(), password.text, device.text.trim(), creating)
         password.clear()
         password.revealed = false
@@ -23,8 +24,6 @@ Item {
     // Account fields share a notification signal with login errors. Restore
     // saved values once so validation feedback cannot overwrite user edits.
     Component.onCompleted: {
-        server.text = account.server
-        pin.text = account.pin
         user.text = account.user
         device.text = account.name || session.machine
     }
@@ -73,12 +72,13 @@ Item {
         Item {
             anchors.fill: parent
             anchors.margins: panel.pad
-            Heading { id: heading; text: "我的设备" }
+            Heading { id: heading; text: "随时连接自己的电脑" }
             LabelText {
                 id: hint
                 anchors.top: heading.bottom
                 anchors.topMargin: 8
-                text: "两台电脑登录同一账号，即可发起远程控制。"
+                width: parent.width; wrapMode: Text.Wrap
+                text: "两台电脑登录同一账号，选择在线设备即可连接。"
                 color: "#5f718d"
             }
             Image {
@@ -94,46 +94,22 @@ Item {
                 id: serverForm
                 anchors.bottom: parent.bottom
                 width: parent.width
-                spacing: panel.compact ? 6 : 8
-                LabelText { text: "账号服务器地址" }
-                Field {
-                    id: server
-                    objectName: "accountServer"
-                    Accessible.name: "账号服务器地址"
-                    placeholderText: "服务器域名或 IP:端口"
-                    maximumLength: 259
-                    symbol: "network"
-                    onAccepted: pin.forceActiveFocus()
+                spacing: panel.compact ? 8 : 14
+                Row {
+                    spacing: 9
+                    Glyph { name: "network"; width: 19; ink: "#315fe7" }
+                    LabelText { text: "自动选择局域网、P2P 或服务器中继" }
                 }
-                Item { width: 1; height: 1 }
-                LabelText { text: "服务器证书指纹  ·  SHA-256" }
-                TextArea {
-                    id: pin
-                    objectName: "accountPin"
-                    Accessible.name: "服务器证书指纹"
-                    width: parent.width
-                    height: 62
-                    padding: 12
-                    placeholderText: "粘贴并核对服务器窗口中的 64 位指纹"
-                    placeholderTextColor: "#75859e"
-                    color: "#1d2c49"
-                    font.family: text.length ? "Consolas" : "Microsoft YaHei UI"
-                    font.pixelSize: 14
-                    textFormat: TextEdit.PlainText
-                    wrapMode: TextEdit.WrapAnywhere
-                    selectByMouse: true
-                    clip: true
-                    Keys.onReturnPressed: user.forceActiveFocus()
-                    Keys.onEnterPressed: user.forceActiveFocus()
-                    background: Rectangle {
-                        radius: 10
-                        border.width: pin.activeFocus ? 2 : 1
-                        border.color: pin.activeFocus ? "#4d79f5" : "#d6deec"
-                    }
+                Row {
+                    spacing: 9
+                    Glyph { name: "shield"; width: 19; ink: "#315fe7" }
+                    LabelText { text: "端到端加密，免确认权限可随时撤销" }
                 }
-                LabelText {
-                    text: "请通过可信渠道获取指纹，确认无误后再登录。"
-                    color: "#5f718d"; font.pixelSize: 13
+                RemoteButton {
+                    objectName: "serverShortcut"
+                    x: -14; kind: "link"
+                    text: panel.account.pin === panel.account.defaultPin ? "内置服务器  ·  更改" : "自定义服务器  ·  更改"
+                    onClicked: panel.serverRequested()
                 }
             }
         }
@@ -272,7 +248,8 @@ Item {
                 anchors.rightMargin: 6
                 anchors.verticalCenter: tabs.verticalCenter
                 color: "#516687"
-                text: panel.account.user + "   ·   " + panel.account.server
+                text: panel.account.user + "   ·   " + (panel.account.deviceNumber ? "设备 ID  " +
+                      panel.account.deviceNumber.replace(/(\d{3})(\d{3})(\d{3})/, "$1 $2 $3") : "兼容模式")
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideMiddle
             }
@@ -328,7 +305,7 @@ Item {
                     }
                     Column {
                         x: 62
-                        width: parent.width - 470
+                        width: parent.width - (panel.trusts ? 210 : 470)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 4
                         LabelText {
@@ -342,8 +319,9 @@ Item {
                         LabelText {
                             width: parent.width
                             elide: Text.ElideMiddle
-                            text: (panel.trusts ? row.modelData.user + "    " : row.trusted ? "已信任    " : "") +
-                                  "ID  " + row.modelData.id.slice(-12)
+                            text: (panel.trusts ? row.modelData.user + "    " : "") +
+                                  (row.modelData.administrator ? "管理员授权    " : row.trusted ? "普通授权    " : "") +
+                                  "身份尾号  " + row.modelData.id.slice(-12)
                             color: "#5f718d"; font.pixelSize: 13
                         }
                     }
@@ -355,11 +333,11 @@ Item {
                         Rectangle {
                             width: 8; height: 8; radius: 4
                             anchors.verticalCenter: parent.verticalCenter
-                            color: row.modelData.online ? "#0ba67e" : "#9caac0"
+                            color: row.modelData.busy ? "#e59227" : row.modelData.online ? "#0ba67e" : "#9caac0"
                         }
                         LabelText {
-                            text: row.modelData.online ? "在线" : "离线"
-                            color: row.modelData.online ? "#08795e" : "#637492"
+                            text: row.modelData.busy ? "忙碌" : row.modelData.online ? "在线" : "离线"
+                            color: row.modelData.busy ? "#9c5c0b" : row.modelData.online ? "#08795e" : "#637492"
                         }
                     }
                     Row {
@@ -393,7 +371,7 @@ Item {
                         RemoteButton {
                             objectName: "accountCall_" + row.modelData.id
                             visible: !panel.trusts && !row.self
-                            enabled: !!row.modelData.online
+                            enabled: !!row.modelData.online && !row.modelData.busy
                             text: "远程控制"; height: 36; width: 106; font.pixelSize: 14
                             onClicked: panel.account.call(row.modelData.id)
                         }

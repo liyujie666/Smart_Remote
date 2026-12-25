@@ -14,10 +14,12 @@
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION);
     QCommandLineParser parser;
     parser.setApplicationDescription("Smart Remote account hub and TCP relay. "
         "Set SMART_REMOTE_RELAY_KEY for manual relay invitations.");
     parser.addHelpOption();
+    parser.addVersionOption();
     parser.addOption({"bind", "Listen IPv4 address", "address", "127.0.0.1"});
     parser.addOption({"port", "Listen TCP port", "port", QString::number(relay::Port)});
     parser.addOption({"generate-key", "Print a random access key and exit"});
@@ -72,7 +74,9 @@ int main(int argc, char **argv)
     Directory directory(server, punch);
     directory.registrationLocalOnly = parser.isSet("register-local");
     directory.registrationOpen = parser.isSet("allow-register") || directory.registrationLocalOnly;
-    if (!signalPort || !data.mkpath(".") || !identity.open(data.filePath("identity.pem"))) {
+    const bool missingIdentity = (data.exists("accounts.json") || data.exists("accounts.sqlite3"))
+        && !data.exists("identity.pem");
+    if (!signalPort || missingIdentity || !data.mkpath(".") || !identity.open(data.filePath("identity.pem"))) {
         err << "Check --signal-port and private server identity in " << data.absolutePath() << Qt::endl;
         return 1;
     }
@@ -88,6 +92,7 @@ int main(int argc, char **argv)
         return 0;
     }
     out << "Data: " << data.absolutePath() << Qt::endl
+        << "Database: accounts.sqlite3 (keep identity.pem and the legacy accounts.json backup)" << Qt::endl
         << "Registration: " << (directory.registrationLocalOnly ? "server PC only" :
                                  directory.registrationOpen ? "OPEN" : "closed") << Qt::endl
         << "Server SHA-256 fingerprint (copy to both clients):" << Qt::endl

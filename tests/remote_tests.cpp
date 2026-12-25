@@ -28,6 +28,67 @@ private slots:
         QVERIFY2(lan::initTls(), "Qt OpenSSL plugin and OpenSSL 3 required");
     }
 
+    void guardedExit()
+    {
+        Session host(endpoints, 0);
+        QVERIFY(host.requestExit());
+        QVERIFY(!host.confirmExit());
+        host.host(loop);
+        Session viewer(endpoints, host.listeningPort());
+        viewer.join(loop, host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(viewer.requestExit());
+        QSignalSpy releases(&host, &Session::releaseRequested);
+        QSignalSpy inputs(&host, &Session::inputReceived);
+        QSignalSpy panel(&host, &Session::filePanelInput);
+        QVERIFY(!host.requestExit());
+        QCOMPARE(releases.count(), 1);
+        QCOMPARE(host.exitRemaining(), 15);
+        QVERIFY(!host.requestExit());
+        QCOMPARE(releases.count(), 1);
+        viewer.sendInput({Input::Down, 1});
+        viewer.sendInput({Input::KeyDown, 13});
+        viewer.releaseInput();
+        QTRY_COMPARE(releases.count(), 2);
+        QCOMPARE(inputs.count(), 0);
+        host.transfer()->setPanelOpen(true);
+        QVERIFY(!host.requestExit());
+        viewer.sendInput({Input::Down, 1});
+        viewer.releaseInput();
+        QTRY_COMPARE(releases.count(), 4);
+        QCOMPARE(panel.count(), 0);
+        host.transfer()->setPanelOpen(false);
+        QTRY_VERIFY(viewer.latency() >= 0);
+        QTRY_COMPARE_WITH_TIMEOUT(host.exitRemaining(), 0, 17000);
+        QVERIFY(!host.confirmExit());
+        QCOMPARE(host.state(), Session::Sharing);
+        viewer.sendInput({Input::Move, 0, 10, 20});
+        QTRY_COMPARE(inputs.count(), 1);
+        QVERIFY(!host.requestExit());
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(host.exitRemaining(), 0);
+        QVERIFY(!host.confirmExit());
+
+        host.host(loop);
+        Session observer(endpoints, host.listeningPort());
+        observer.join(loop, host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(false);
+        QTRY_COMPARE(observer.state(), Session::Viewing);
+        QVERIFY(!host.controlAllowed());
+        QVERIFY(!host.requestExit());
+        host.cancelExit();
+        QVERIFY(!host.confirmExit());
+        QCOMPARE(host.state(), Session::Sharing);
+        QVERIFY(!host.requestExit());
+        QVERIFY(host.confirmExit());
+        QCOMPARE(host.state(), Session::Idle);
+        QTRY_COMPARE(observer.state(), Session::Idle);
+    }
+
     void framing()
     {
         QByteArray bytes;

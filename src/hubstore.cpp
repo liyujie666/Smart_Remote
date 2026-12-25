@@ -1,0 +1,243 @@
+#include "hubstore.h"
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QScopeGuard>
+#include <QSqlQuery>
+#include <QTemporaryFile>
+#include <QUuid>
+
+namespace {
+constexpr int DbLimit = 16 * 1024 * 1024;
+constexpr int InstallationLimit = HubStore::UserLimit * HubStore::DeviceLimit * 4;
+
+QString hex(const QByteArray &bytes) { return QString::fromLatin1(bytes.toHex()); }
+
+QByteArray binary(const QString &s)
+{
+    if (s.size() != 64) return {};
+    const auto bytes = QByteArray::fromHex(s.toLatin1());
+    return bytes.size() == 32 && hex(bytes) == s ? bytes : QByteArray();
+}
+
+}
+
+bool HubStore::validUser(const QString &user)
+{
+    static const QRegularExpression re(R"(\A[a-z0-9_.-]{3,32}\z)");
+    return re.match(user).hasMatch();
+}
+
+bool HubStore::validName(const QString &name)
+{
+    static const QRegularExpression unsafe(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>&])");
+    return !name.isEmpty() && name.size() <= 48 && name == name.trimmed()
+        && name.isValidUtf16() && !unsafe.match(name).hasMatch();
+}
+
+bool HubStore::import(const QString &file)
+{
+    QFile input(file);
+    if (!input.exists()) return true;
+    if (!input.open(QIODevice::ReadOnly) || input.size() > DbLimit) return false;
+    const auto bytes = input.read(DbLimit + 1);
+    if (input.error() != QFileDevice::NoError || bytes.size() != input.size()) return false;
+    const auto doc = QJsonDocument::fromJson(bytes).object();
+    if (doc["format"].toInt() != 1 || doc["iterations"].toInt() != Iterations
+        || !doc["accounts"].isObject()) return false;
+    const auto users = doc["accounts"].toObject();
+    if (users.size() > UserLimit) return false;
+    for (auto i = users.begin(); i != users.end(); ++i) {
+        const auto row = i.value().toObject();
+        AccountRecord a;
+        a.salt = binary(row["salt"].toString());
+        a.digest = binary(row["digest"].toString());
+        if (!validUser(i.key()) || a.salt.isEmpty() || a.digest.isEmpty()
+            || !row["devices"].isObject()) return false;
+        const auto entries = row["devices"].toObject();
+        if (entries.isEmpty() || entries.size() > DeviceLimit) return false;
+        for (auto j = entries.begin(); j != entries.end(); ++j) {
+            const auto name = j.value().toString();
+            if (binary(j.key()).isEmpty() || !validName(name)) return false;
+            a.devices.insert(j.key(), name);
+        }
+        this->users.insert(i.key(), a);
+    }
+    return true;
+}
+
+HubStore::~HubStore()
+{
+    if (!db.isValid()) return;
+    const auto name = db.connectionName();
+    db = {};
+    QSqlDatabase::removeDatabase(name);
+}
+
+bool HubStore::open(const QString &legacyFile)
+{
+    // The previous server locks the JSON path. Keep that lock across migration
+    // and the entire lifetime of the hub so two versions cannot run together.
+    lock = std::make_unique<QLockFile>(legacyFile + ".lock");
+    if (!lock->tryLock() || db.isValid()) return false;
+    const auto path = legacyFile.chopped(legacyFile.endsWith(".json") ? 5 : 0) + ".sqlite3";
+    db = QSqlDatabase::addDatabase("QSQLITE", QUuid::createUuid().toString());
+    if (!QFile::exists(path)) {
+        if (!import(legacyFile)) return false;
+        QTemporaryFile staged(path + ".XXXXXX");
+        if (!staged.open()) return false;
+        staged.close();
+        db.setDatabaseName(staged.fileName());
+        if (!db.open() || !initialize()) return false;
+        db.close();
+        if (!staged.rename(path)) return false;
+        staged.setAutoRemove(false);
+    }
+    users.clear();
+    db.setDatabaseName(path);
+    return db.open() && load();
+}
+
+bool HubStore::initialize()
+{
+    if (!db.transaction()) return false;
+    QSqlQuery q(db);
+    for (const auto *statement : {
+        "CREATE TABLE users (username TEXT PRIMARY KEY, salt BLOB NOT NULL, digest BLOB NOT NULL, iterations INTEGER NOT NULL)",
+        "CREATE TABLE devices (installation TEXT PRIMARY KEY, number TEXT UNIQUE NOT NULL)",
+        "CREATE TABLE user_devices (username TEXT REFERENCES users, identity TEXT NOT NULL, name TEXT NOT NULL,"
+        " installation TEXT REFERENCES devices, PRIMARY KEY(username,identity))",
+        "CREATE TABLE connection_logs (seq INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, event TEXT, actor TEXT, target TEXT)",
+        "CREATE TABLE security_events (seq INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, event TEXT, actor TEXT, target TEXT)",
+        "PRAGMA user_version=1"
+    }) if (!q.exec(QString::fromLatin1(statement))) return false;
+    for (auto u = users.cbegin(); u != users.cend(); ++u) {
+        if (!insertUser(u.key(), u.value())) return false;
+        for (auto d = u->devices.cbegin(); d != u->devices.cend(); ++d) {
+            if (!q.prepare("INSERT INTO user_devices(username,identity,name) VALUES(?,?,?)")) return false;
+            q.addBindValue(u.key());
+            q.addBindValue(d.key());
+            q.addBindValue(d.value());
+            if (!q.exec()) return false;
+        }
+    }
+    return db.commit();
+}
+
+bool HubStore::load()
+{
+    QSqlQuery q(db);
+    if (!q.exec("PRAGMA foreign_keys=ON") || !q.exec("PRAGMA user_version") || !q.next()
+        || q.value(0).toInt() != 1 || !q.exec("PRAGMA quick_check") || !q.next()
+        || q.value(0).toString() != "ok" || !q.exec("PRAGMA foreign_key_check") || q.next()
+        || !q.exec("SELECT username,salt,digest,iterations FROM users")) return false;
+    while (q.next()) {
+        const auto user = q.value(0).toString();
+        AccountRecord a{q.value(1).toByteArray(), q.value(2).toByteArray(), {}};
+        if (!validUser(user) || a.salt.size() != 32 || a.digest.size() != 32 ||
+            q.value(3).toInt() != Iterations || users.size() >= UserLimit) return false;
+        users.insert(user, a);
+    }
+    if (!q.exec("SELECT username,identity,name FROM user_devices")) return false;
+    while (q.next()) {
+        auto u = users.find(q.value(0).toString());
+        const auto id = q.value(1).toString(), name = q.value(2).toString();
+        if (u == users.end() || binary(id).isEmpty() || !validName(name)
+            || u->devices.size() >= DeviceLimit) return false;
+        u->devices.insert(id, name);
+    }
+    for (auto it = users.cbegin(); it != users.cend(); ++it)
+        if (it->devices.isEmpty()) return false;
+    if (!q.exec("SELECT installation,number FROM devices")) return false;
+    static const QRegularExpression digits(R"(\A[1-9][0-9]{8}\z)");
+    while (q.next())
+        if (binary(q.value(0).toString()).isEmpty() || !digits.match(q.value(1).toString()).hasMatch())
+            return false;
+    return true;
+}
+
+bool HubStore::insertUser(const QString &user, const AccountRecord &record)
+{
+    QSqlQuery q(db);
+    if (!q.prepare("INSERT INTO users VALUES(?,?,?,?)")) return false;
+    q.addBindValue(user);
+    q.addBindValue(record.salt);
+    q.addBindValue(record.digest);
+    q.addBindValue(Iterations);
+    return q.exec();
+}
+
+QString HubStore::allocate(const QString &installation)
+{
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT number FROM devices WHERE installation=?")) return {};
+    q.addBindValue(installation);
+    if (!q.exec()) return {};
+    if (q.next()) return q.value(0).toString();
+    if (!q.exec("SELECT COUNT(*) FROM devices") || !q.next() || q.value(0).toInt() >= InstallationLimit)
+        return {};
+    for (int i = 0; i < 32; ++i) {
+        const auto number = QString::number(QRandomGenerator::system()->bounded(100000000, 1000000000));
+        if (!q.prepare("INSERT OR IGNORE INTO devices(installation,number) VALUES(?,?)")) return {};
+        q.addBindValue(installation);
+        q.addBindValue(number);
+        if (!q.exec()) return {};
+        if (q.numRowsAffected() == 1) return number;
+    }
+    return {};
+}
+
+bool HubStore::enroll(const QString &user, const AccountRecord &record, const QString &id,
+                      const QString &installation, QString &number)
+{
+    if (!db.transaction()) return false;
+    auto rollback = qScopeGuard([this] { db.rollback(); });
+    if (!users.contains(user) && !insertUser(user, record)) return false;
+    if (!installation.isEmpty()) {
+        number = allocate(installation);
+        if (number.isEmpty()) return false;
+    }
+    // Old clients omit installation. They may rename an existing device but
+    // cannot erase or reassign its installation binding.
+    QSqlQuery q(db);
+    if (!q.prepare("INSERT INTO user_devices(username,identity,name,installation) VALUES(?,?,?,NULLIF(?,'')) "
+                   "ON CONFLICT(username,identity) DO UPDATE SET name=excluded.name, "
+                   "installation=COALESCE(installation,excluded.installation) "
+                   "WHERE installation IS NULL OR excluded.installation IS NULL OR installation=excluded.installation"))
+        return false;
+    q.addBindValue(user);
+    q.addBindValue(id);
+    q.addBindValue(record.devices.value(id));
+    q.addBindValue(installation);
+    if (!q.exec() || q.numRowsAffected() != 1 || !db.commit()) return false;
+    rollback.dismiss();
+    users.insert(user, record);
+    return true;
+}
+
+bool HubStore::remove(const QString &user, const QString &id)
+{
+    QSqlQuery q(db);
+    if (!q.prepare("DELETE FROM user_devices WHERE username=? AND identity=?")) return false;
+    q.addBindValue(user);
+    q.addBindValue(id);
+    if (!q.exec() || q.numRowsAffected() != 1) return false;
+    users[user].devices.remove(id);
+    return true;
+}
+
+void HubStore::log(bool security, const QString &event, const QString &actor, const QString &target)
+{
+    // Bounded operational history. No passwords, codes, addresses, session
+    // secrets or arbitrary request payloads are ever written to these tables.
+    const QString table = security ? "security_events" : "connection_logs";
+    QSqlQuery q(db);
+    if (!q.prepare("INSERT INTO " + table + "(event,actor,target) VALUES(?,?,?)")) return;
+    q.addBindValue(event);
+    q.addBindValue(actor);
+    q.addBindValue(target);
+    if (q.exec() && q.lastInsertId().toLongLong() % 128 == 0)
+        q.exec("DELETE FROM " + table + " WHERE seq <= (SELECT MAX(seq)-10000 FROM " + table + ")");
+}

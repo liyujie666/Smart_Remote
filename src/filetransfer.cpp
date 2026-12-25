@@ -84,7 +84,15 @@ void FileTransfer::setPanelOpen(bool open)
     open = m_active && open;
     if (open == m_panelOpen) return;
     m_panelOpen = open;
+    if (!open) m_pickerOpen = false;
     emit inputBlockedChanged();
+}
+
+void FileTransfer::setPickerOpen(bool open)
+{
+    if (!m_panelOpen || m_pickerOpen == open) return;
+    m_pickerOpen = open;
+    if (open) emit pickerOpened();
 }
 
 bool FileTransfer::error(const QString &message)

@@ -5,6 +5,8 @@
 #include <QGuiApplication>
 #include <QNetworkProxy>
 #include <QScopedValueRollback>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QSysInfo>
 #include <algorithm>
 #include <utility>
@@ -13,16 +15,22 @@ using wire::Type;
 namespace {
 constexpr int InviteSeconds = 300;
 constexpr int ConsentSeconds = 30;
+constexpr int ExitSeconds = 15;
 constexpr int HandshakeMs = 8000;
 constexpr int LivenessMs = 10000;
 constexpr int MaxAttempts = 5;
+QString preferencesPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/preferences.ini";
+}
 }
 
-Session::Session() : Session(lan::interfaces(), wire::Port) {}
+Session::Session() : Session(lan::interfaces(), wire::Port) { m_detectInterfaces = true; }
 
 Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &profile)
     : m_endpoints(std::move(endpoints)), m_port(port), m_account(*this, profile)
 {
+    m_showStreamStats = QSettings(preferencesPath(), QSettings::IniFormat).value("showStreamStats", true).toBool();
     m_clock.start();
     connect(this, &Session::stateChanged, this, &Session::routeChanged);
     m_transfer.setTransport([this](const QByteArray &data) {
@@ -41,6 +49,9 @@ Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &pr
         if (m_state == Sharing) emit releaseRequested();
         else releaseInput();
     });
+    connect(&m_transfer, &FileTransfer::pickerOpened, this, [this] {
+        if (m_state == Sharing) emit releaseRequested();
+    });
     m_server.setProxy(QNetworkProxy::NoProxy);
     m_server.accept = [this](qintptr fd) { incoming(fd); };
     m_tick.setInterval(250);
@@ -57,6 +68,32 @@ Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &pr
         m_nextModeAt = m_clock.elapsed() + 1200;
         emit desktopModeRequested(m_desktopRequest);
     });
+}
+
+bool Session::adminOnStart()
+{
+    return QSettings(preferencesPath(), QSettings::IniFormat).value("adminOnStart", true).toBool();
+}
+
+void Session::setAdminOnStart(bool enabled)
+{
+    if (m_state != Idle || m_adminPending) return;
+    QSettings settings(preferencesPath(), QSettings::IniFormat);
+    settings.setValue("adminOnStart", enabled);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) inform(tr("启动偏好保存失败。"));
+    emit adminPreferenceChanged();
+}
+
+void Session::setShowStreamStats(bool enabled)
+{
+    if (m_showStreamStats == enabled) return;
+    m_showStreamStats = enabled;
+    QSettings settings(preferencesPath(), QSettings::IniFormat);
+    settings.setValue("showStreamStats", enabled);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) inform(tr("偏好保存失败，显示设置仅本次生效。"));
+    emit showStreamStatsChanged();
 }
 
 void Session::setElevated(bool elevated)
@@ -132,6 +169,7 @@ void Session::copy(const QString &text)
 void Session::transition(State next)
 {
     m_state = next;
+    cancelExit();
     m_since = m_clock.elapsed();
     m_lastPeer = m_sampleAt = m_since;
     m_pingAt = m_since - 2000;
@@ -342,11 +380,12 @@ void Session::encrypted()
     }
 }
 
-void Session::approve(bool control, bool audio, bool trust)
+void Session::approve(bool control, bool audio, bool trust, bool trustAdmin)
 {
     if (m_state != Authorizing) return;
     if (!remaining()) { reject(); return; }
-    if (trust && (m_elevated || !control || !accountSession() || !m_account.grant())) {
+    if ((trust || trustAdmin) && (trust == trustAdmin || trustAdmin != m_elevated ||
+        !control || !accountSession() || !m_account.grant())) {
         inform(tr("无法保存免确认授权，请取消勾选后重试。"));
         return;
     }
@@ -402,6 +441,41 @@ void Session::lost()
         finish(tr("连接失败，请核对地址、连接码及对方的防火墙设置。"));
     else
         finish(tr("连接已断开"));
+}
+
+bool Session::requestExit()
+{
+    if (m_state != Sharing) return true;
+    if (m_transfer.pickerOpen()) {
+        inform(tr("请先完成或取消本机文件选择，再退出。"));
+        return false;
+    }
+    // Another close request must never accept or prolong a pending prompt.
+    if (!m_exitRemaining) {
+        m_exitRemaining = ExitSeconds;
+        m_exitDeadline = m_clock.elapsed() + ExitSeconds * 1000;
+        emit releaseRequested();
+        emit exitRemainingChanged();
+    }
+    return false;
+}
+
+void Session::cancelExit()
+{
+    if (!m_exitRemaining) return;
+    m_exitRemaining = 0;
+    m_exitDeadline = 0;
+    emit exitRemainingChanged();
+}
+
+bool Session::confirmExit()
+{
+    if (m_state != Sharing || !m_exitRemaining || m_clock.elapsed() >= m_exitDeadline) {
+        cancelExit();
+        return false;
+    }
+    stop();
+    return true;
 }
 
 void Session::stop()
@@ -520,7 +594,13 @@ bool Session::handle(const wire::Message &msg)
         if (msg.type == Type::Input) {
             const auto event = wire::Input::decode(msg.payload);
             if (!event) return false;
+            // Only local input can respond to the exit prompt. Continue
+            // processing releases, frame acknowledgements and heartbeats.
+            if (m_exitRemaining) return true;
+            // A local file/folder chooser is private. The progress panel only
+            // needs to protect the host's own file actions, not the desktop.
             if (!m_transfer.inputBlocked()) emit inputReceived(*event);
+            else if (!m_transfer.pickerOpen()) emit filePanelInput(*event);
             return true;
         }
     }
@@ -705,6 +785,13 @@ void Session::inputBlocked()
 void Session::tick()
 {
     const auto now = m_clock.elapsed();
+    if (m_exitRemaining) {
+        const int left = int(qMax<qint64>(0, m_exitDeadline - now + 999) / 1000);
+        if (left != m_exitRemaining) {
+            m_exitRemaining = left;
+            emit exitRemainingChanged();
+        }
+    }
     if (accountSession() && m_state == Connecting && seconds() >= 35) {
         finish(tr("自动连接超时，请稍后再试。"));
     } else if (m_state == Listening && !remaining()) {

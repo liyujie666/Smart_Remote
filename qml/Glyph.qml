@@ -9,6 +9,9 @@ Item {
     implicitWidth: 20
     implicitHeight: width
     readonly property var paths: ({
+        partner: "M16 21 V19 A5 5 0 0 0 11 14 H7 A5 5 0 0 0 2 19 V21 M5 7 A4 4 0 1 0 13 7 A4 4 0 1 0 5 7 M17 4 Q23 7 17 11 M18 14 Q22 15 22 19 V21",
+        gear: "M10 2 H14 L15 5 L17 6 L20 5 L22 9 L20 11 V13 L22 15 L20 19 L17 18 L15 19 L14 22 H10 L9 19 L7 18 L4 19 L2 15 L4 13 V11 L2 9 L4 5 L7 6 L9 5 Z M8.5 12 A3.5 3.5 0 1 0 15.5 12 A3.5 3.5 0 1 0 8.5 12",
+        back: "M20 12 H4 M11 5 L4 12 L11 19",
         menu: "M4 6 H20 M4 12 H20 M4 18 H20",
         monitor: "M4 4 H20 Q22 4 22 6 V15 Q22 17 20 17 H4 Q2 17 2 15 V6 Q2 4 4 4 Z M12 17 V21 M8 21 H16",
         copy: "M9 8 H19 Q21 8 21 10 V20 Q21 22 19 22 H9 Q7 22 7 20 V10 Q7 8 9 8 Z M3 16 V5 Q3 2 6 2 H15 Q17 2 17 4",

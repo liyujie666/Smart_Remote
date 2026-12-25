@@ -1,0 +1,91 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import SmartRemote 1.0
+
+Popup {
+    id: dialog
+    objectName: "preferences"
+    property string section: "常规设置"
+    property Updater updater: null
+    signal adminRequested()
+    signal trustRequested()
+    function show(title) { section = title; open() }
+    anchors.centerIn: parent
+    width: 494; height: content.implicitHeight + 64
+    modal: true; focus: true; padding: 32
+    background: Rectangle { color: "white"; radius: 20 }
+    Overlay.modal: Rectangle { color: "#66101f3e" }
+    component Hint: Text {
+        width: parent.width; wrapMode: Text.Wrap
+        font.pixelSize: 14; color: "#526582"; lineHeight: 1.4
+    }
+    Column {
+        id: content; width: parent.width; spacing: 18
+        Row {
+            spacing: 12
+            Image { source: "mark.svg"; width: 34; height: width }
+            Text {
+                text: dialog.section; font.pixelSize: 22; font.weight: Font.DemiBold
+                color: "#172541"; anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+        Column {
+            visible: dialog.section === "常规设置"
+            width: parent.width; spacing: 14
+            CheckBox {
+                objectName: "adminOnStart"
+                text: "启动时申请管理员权限"
+                checked: session.adminOnStart
+                font.pixelSize: 15; palette.highlight: "#305fee"
+                onToggled: session.adminOnStart = checked
+            }
+            Hint {
+                text: "下次启动时生效。Windows 权限请求需在本机确认，取消后以普通模式运行。"
+            }
+            CheckBox {
+                objectName: "showStreamStats"
+                text: "全屏时显示性能信息"
+                checked: session.showStreamStats
+                font.pixelSize: 15; palette.highlight: "#305fee"
+                onToggled: session.showStreamStats = checked
+            }
+            CheckBox {
+                visible: !!dialog.updater
+                text: "自动检查客户端更新"
+                checked: !!dialog.updater && dialog.updater.automatic
+                font.pixelSize: 15; palette.highlight: "#305fee"
+                onToggled: dialog.updater.automatic = checked
+            }
+            RemoteButton {
+                objectName: "adminButton"
+                visible: !session.elevated
+                kind: "outline"; text: "立即以管理员身份重启"; height: 42; font.pixelSize: 14
+                onClicked: { dialog.close(); dialog.adminRequested() }
+            }
+        }
+        Column {
+            visible: dialog.section === "安全设置"
+            width: parent.width; spacing: 15
+            Hint { text: "同账号设备需在首次连接时授权。普通授权不包括管理员控制，管理员授权允许对方操作高权限窗口，请谨慎授予。" }
+            Hint { text: "通过设备 ID 发起的协助每次都要确认。验证码 5 分钟内有效，验证成功后立即失效。" }
+            RemoteButton {
+                objectName: "manageTrust"; kind: "outline"; height: 42; font.pixelSize: 14
+                text: "管理免确认授权  ·  " + session.account.trustedDevices.length
+                onClicked: { dialog.close(); dialog.trustRequested() }
+            }
+        }
+        Column {
+            visible: dialog.section === "关于 Smart Remote"
+            width: parent.width; spacing: 15
+            Hint { text: "Smart Remote   v" + Qt.application.version + "   ·   Windows x64" }
+            Hint { text: "主屏幕共享、键鼠控制、系统声音和文件传输。连接方式和实时性能可在会话中查看。" }
+            Hint { text: "项目仓库  github.com/liyujie666/Smart_Remote" }
+        }
+        RemoteButton {
+            objectName: "closePreferences"; anchors.right: parent.right
+            text: "完成"; height: 40; width: 90; font.pixelSize: 15
+            onClicked: dialog.close()
+        }
+    }
+}

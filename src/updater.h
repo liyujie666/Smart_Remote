@@ -36,6 +36,7 @@ class Updater final : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(bool patch READ patch NOTIFY changed)
     Q_PROPERTY(bool installed READ installed CONSTANT)
+    Q_PROPERTY(bool hasStandardLauncher READ hasStandardLauncher CONSTANT)
     Q_PROPERTY(qint64 size READ size NOTIFY changed)
     Q_PROPERTY(qint64 received READ received NOTIFY changed)
     Q_PROPERTY(bool automatic READ automatic WRITE setAutomatic NOTIFY automaticChanged)
@@ -51,6 +52,10 @@ public:
     QString error() const { return m_error; }
     bool patch() const { return m_patch; }
     bool installed() const { return !m_runtime.isEmpty(); }
+    static constexpr int ReturnForUpdate = 70;
+    bool hasStandardLauncher() const { return m_launcher; }
+    void setHasStandardLauncher(bool enabled) { m_launcher = enabled; }
+    Q_INVOKABLE void returnForUpdate();
     qint64 size() const { return asset().size; }
     qint64 received() const { return m_received; }
     bool automatic() const { return m_automatic; }
@@ -84,6 +89,7 @@ private:
     QString m_error;
     Phase m_phase = Idle;
     bool m_automatic = true, m_patch = false;
+    bool m_launcher = false;
     qint64 m_received = 0;
     std::unique_ptr<QTemporaryDir> m_dir;
     QFile m_file;

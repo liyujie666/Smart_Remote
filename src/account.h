@@ -17,6 +17,14 @@ class Account final : public QObject {
     Q_PROPERTY(QString user READ user NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QString id READ id NOTIFY changed)
+    Q_PROPERTY(QString deviceNumber READ deviceNumber NOTIFY changed)
+    Q_PROPERTY(bool assistanceEnabled READ assistanceEnabled NOTIFY assistanceChanged)
+    Q_PROPERTY(bool assistanceSession READ assistanceSession NOTIFY assistanceChanged)
+    Q_PROPERTY(QString verificationCode READ verificationCode NOTIFY assistanceChanged)
+    Q_PROPERTY(int codeRemaining READ codeRemaining NOTIFY countdownChanged)
+    Q_PROPERTY(bool coolingDown READ coolingDown NOTIFY assistanceChanged)
+    Q_PROPERTY(QString defaultServer READ defaultServer CONSTANT)
+    Q_PROPERTY(QString defaultPin READ defaultPin CONSTANT)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(QVariantList trustedDevices READ trustedDevices NOTIFY changed)
@@ -30,21 +38,38 @@ public:
     QString user() const { return m_user; }
     QString name() const { return m_name; }
     QString id() const { return m_id; }
+    QString deviceNumber() const { return m_number; }
+    bool assistanceEnabled() const { return m_accepting; }
+    bool assistanceSession() const { return m_assist; }
+    QString verificationCode() const { return m_codeDeadline.hasExpired() ? QString() : m_code; }
+    int codeRemaining() const { return int((m_codeDeadline.remainingTime() + 999) / 1000); }
+    bool coolingDown() const { return m_cooling; }
+    QString defaultServer() const;
+    QString defaultPin() const;
     QString error() const { return m_error; }
     QVariantList devices() const;
     QVariantList trustedDevices() const { return m_profiles.grants(!online()); }
     Q_INVOKABLE void login(QString server, QString pin, QString user, QString password, QString name, bool create);
     Q_INVOKABLE void logout();
     Q_INVOKABLE void call(const QString &id);
+    Q_INVOKABLE bool setServer(QString address, QString pin);
+    Q_INVOKABLE void setAssistance(bool enabled);
+    Q_INVOKABLE void refreshCode();
+    Q_INVOKABLE void assist(QString number, QString code);
+    Q_INVOKABLE void copyInvitation();
     Q_INVOKABLE void revoke(QString id);
     Q_INVOKABLE void remove(const QString &id);
 
 signals:
     void changed();
+    void assistanceChanged();
+    void countdownChanged();
 private:
     friend class Session;
     void close(const QString &reason);
     void problem(const QString &reason);
+    void resetCode();
+    void syncAvailability();
     void send(QJsonObject message);
     void read();
     void handle(const QJsonObject &msg);
@@ -67,4 +92,8 @@ private:
     QString m_sid, m_peerId, m_peerName;
     QByteArray m_peerKey;
     bool m_host = false;
+    QString m_number, m_code, m_offer, m_target;
+    QDeadlineTimer m_codeDeadline;
+    QTimer m_countdown;
+    bool m_accepting = false, m_cooling = false, m_assist = false, m_manualBusy = false;
 };

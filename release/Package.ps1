@@ -24,7 +24,8 @@ if (!$notes -or $notes.Length -gt 2048) { throw 'Release notes must contain 1 to
 New-Item -ItemType Directory -Path $payload | Out-Null
 # Only the fresh client runtime, not the relay, source, launch scripts or developer files.
 Get-ChildItem -LiteralPath $ClientDir | Where-Object {
-    ($_.PSIsContainer -and $_.Name -ne 'docs') -or $_.Extension -eq '.dll' -or
+    ($_.PSIsContainer -and $_.Name -notin @('docs','sqldrivers')) -or
+        ($_.Extension -eq '.dll' -and $_.Name -ne 'Qt6Sql.dll') -or
         $_.Name -in @('SmartRemote.exe','qt.conf','THIRD_PARTY.md')
 } | Copy-Item -Destination $payload -Recurse
 $nsisDir = Split-Path -Parent $MakeNsis

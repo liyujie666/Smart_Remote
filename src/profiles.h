@@ -11,13 +11,14 @@ public:
     bool select(const QString &pin, const QString &user);
     bool remember(const QJsonObject &settings);
     QByteArray token() const;
+    QByteArray installationToken() const;
     QByteArray publicKey() const;
     QString id() const;
     QByteArray sessionKey(const QByteArray &peerKey, const QByteArray &salt, const QString &sid,
                           const QString &peerId, bool host) const;
-    bool trusted(const QString &id, const QByteArray &pub = {}) const;
+    bool trusted(const QString &id, const QByteArray &pub = {}, bool elevated = false) const;
     QVariantList grants(bool all) const;
-    bool grant(const QString &id, const QString &name, const QByteArray &pub);
+    bool grant(const QString &id, const QString &name, const QByteArray &pub, bool elevated);
     bool revoke(const QString &id, bool all);
     bool reload();
 private:

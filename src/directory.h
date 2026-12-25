@@ -16,6 +16,8 @@ public:
     bool setup(QString dbFile, QSslCertificate cert, QSslKey key);
     bool registrationOpen = false;
     bool registrationLocalOnly = false;
+    int codeLifetimeMs = 300000;
+    int retryDelayMs = 60000;
 private:
     void incomingConnection(qintptr fd) override;
     struct Impl;

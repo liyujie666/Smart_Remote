@@ -1,0 +1,33 @@
+#pragma once
+#include <QLockFile>
+#include <QMap>
+#include <QSqlDatabase>
+#include <memory>
+
+struct AccountRecord {
+    QByteArray salt, digest;
+    QMap<QString, QString> devices; // account-scoped identity -> display name
+};
+
+class HubStore {
+public:
+    static constexpr int UserLimit = 512, DeviceLimit = 64, Iterations = 600000;
+    static bool validUser(const QString &user);
+    static bool validName(const QString &name);
+    ~HubStore();
+    bool open(const QString &legacyFile);
+    const QMap<QString, AccountRecord> &accounts() const { return users; }
+    bool enroll(const QString &user, const AccountRecord &record, const QString &id,
+                const QString &installation, QString &number);
+    bool remove(const QString &user, const QString &id);
+    void log(bool security, const QString &event, const QString &actor, const QString &target = {});
+private:
+    bool import(const QString &file);
+    bool initialize();
+    bool load();
+    bool insertUser(const QString &user, const AccountRecord &record);
+    QString allocate(const QString &installation);
+    std::unique_ptr<QLockFile> lock;
+    QSqlDatabase db;
+    QMap<QString, AccountRecord> users;
+};

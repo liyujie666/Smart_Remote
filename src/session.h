@@ -28,7 +28,10 @@ class Session final : public QObject {
     Q_PROPERTY(QString peer READ peer NOTIFY stateChanged)
     Q_PROPERTY(QString code READ code NOTIFY stateChanged)
     Q_PROPERTY(bool controlAllowed READ controlAllowed NOTIFY stateChanged)
+    Q_PROPERTY(int exitRemaining READ exitRemaining NOTIFY exitRemainingChanged)
     Q_PROPERTY(bool elevated READ elevated NOTIFY elevationChanged)
+    Q_PROPERTY(bool adminOnStart READ adminOnStart WRITE setAdminOnStart NOTIFY adminPreferenceChanged)
+    Q_PROPERTY(bool showStreamStats READ showStreamStats WRITE setShowStreamStats NOTIFY showStreamStatsChanged)
     Q_PROPERTY(int remaining READ remaining NOTIFY statsChanged)
     Q_PROPERTY(int seconds READ seconds NOTIFY statsChanged)
     Q_PROPERTY(int fps READ fps NOTIFY statsChanged)
@@ -70,7 +73,15 @@ public:
     QString peer() const { return m_peer; }
     QString code() const { return m_code; }
     bool controlAllowed() const { return m_control; }
+    int exitRemaining() const { return m_exitRemaining; }
+    Q_INVOKABLE bool requestExit();
+    Q_INVOKABLE void cancelExit();
+    Q_INVOKABLE bool confirmExit();
     bool elevated() const { return m_elevated; }
+    static bool adminOnStart();
+    void setAdminOnStart(bool enabled);
+    bool showStreamStats() const { return m_showStreamStats; }
+    void setShowStreamStats(bool enabled);
     void setElevated(bool elevated);
     Q_INVOKABLE void requestAdminRestart();
     int remaining() const;
@@ -84,7 +95,7 @@ public:
     bool canSendFrame() const;
     Account *account() { return &m_account; }
     bool accountSession() const { return m_account.active(); }
-    bool trustedPeer() const { return !m_elevated && m_account.trusted(); }
+    bool trustedPeer() const { return m_account.trusted(); }
     bool viaRelay() const { return !m_relay.isEmpty() || m_account.stage() == "relay"; }
     QString routeLabel() const;
     bool audioAllowed() const { return m_audio; }
@@ -111,7 +122,7 @@ public:
     Q_INVOKABLE void join(const QString &ip, const QString &code);
     Q_INVOKABLE void hostRelay(const QString &address, const QString &adminHex);
     Q_INVOKABLE void joinRelay(const QString &address, const QString &code);
-    Q_INVOKABLE void approve(bool control, bool audio = false, bool trust = false);
+    Q_INVOKABLE void approve(bool control, bool audio = false, bool trust = false, bool trustAdmin = false);
     Q_INVOKABLE void revokePeer();
     Q_INVOKABLE void configureVideo(int height, int fps, int mbps, int mode, bool adaptive);
     Q_INVOKABLE void requestDisplay(QSize limit);
@@ -134,6 +145,7 @@ public:
 
 signals:
     void stateChanged();
+    void exitRemainingChanged();
     void routeChanged();
     void addressesChanged();
     void statsChanged();
@@ -147,13 +159,17 @@ signals:
     void desktopModeRequested(QSize pixels);
     void desktopPixelsChanged();
     void elevationChanged();
+    void adminPreferenceChanged();
+    void showStreamStatsChanged();
     void adminRestartRequested();
     void inputReceived(const wire::Input &input);
+    void filePanelInput(const wire::Input &input);
     void releaseRequested();
 
 private:
     friend class Bridge;
     friend class Account;
+    void syncAvailability() { m_account.syncAvailability(); }
     void grant(bool control, bool audio);
     void deliverEncoded(const QByteArray &frame);
     void transition(State next);
@@ -171,6 +187,7 @@ private:
     void tick();
 
     QList<lan::Endpoint> m_endpoints;
+    bool m_detectInterfaces = false;
     const quint16 m_port;
     Listener m_server;
     QSslSocket *m_socket = nullptr;
@@ -179,11 +196,14 @@ private:
     qint64 m_since = 0, m_handshakeAt = 0, m_lastPeer = 0, m_pingAt = 0;
     qint64 m_sampleAt = 0, m_lastWarning = -5000, m_videoBytes = 0;
     qint64 m_nextFileChunk = 0;
+    qint64 m_exitDeadline = 0;
+    int m_exitRemaining = 0;
     int m_fps = 0, m_frames = 0, m_latency = -1, m_failures = 0;
     bool m_control = false, m_pingPending = false, m_audio = false, m_muted = false;
     int m_throughput = 0;
     StreamControl m_stream;
     bool m_followDisplay = false, m_displayNegotiated = false;
+    bool m_showStreamStats = true;
     bool m_elevated = false, m_adminPending = false, m_desktopNegotiated = false;
     QSize m_desktopRequest, m_desktopPixels;
     QTimer m_modeTimer;

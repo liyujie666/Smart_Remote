@@ -45,7 +45,12 @@ private slots:
         const auto file = hub.tmp.filePath("lab.dat");
         Session host(loop, 0, file);
         auto *a = host.account();
-        QVERIFY(a->server().isEmpty());
+        QCOMPARE(a->server(), a->defaultServer());
+        QCOMPARE(a->pin(), a->defaultPin());
+        QVERIFY(!a->setServer(hub.server(), "1234"));
+        QCOMPARE(a->server(), a->defaultServer());
+        QVERIFY(a->setServer(hub.server(), hub.identity.pin()));
+        QCOMPARE(Session(loop, 0, file).account()->server(), hub.server());
         a->login({}, hub.identity.pin(), "campus", password, "lab", true);
         QVERIFY(!a->busy() && !a->online());
         QVERIFY(a->error().contains("地址"));
@@ -155,6 +160,189 @@ private slots:
                 if (!v.toMap()["online"].toBool()) return true;
             return false;
         }());
+    }
+
+    void assistanceRoutes_data() { routes_data(); }
+
+    void assistanceRoutes()
+    {
+        QFETCH(bool, lanAvailable);
+        QFETCH(bool, udp);
+        QFETCH(QString, route);
+        Hub hub;
+        QVERIFY(hub.start(udp));
+        Session host(lanAvailable ? loop : QList<lan::Endpoint>{}, 0, hub.tmp.filePath("host.dat"));
+        Session viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        auto *a = host.account(), *b = viewer.account();
+        hub.login(host, "被协助方", true);
+        b->login(hub.server(), hub.identity.pin(), "other", password, "伙伴", true);
+        QTRY_COMPARE(a->devices().size(), 1);
+        QTRY_COMPARE(b->devices().size(), 1);
+        QVERIFY(!a->assistanceEnabled());
+        QCOMPARE(a->deviceNumber().size(), 9);
+        QVERIFY(a->deviceNumber() != b->deviceNumber());
+        a->setAssistance(true);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        const auto code = a->verificationCode();
+        b->assist(a->deviceNumber(), code);
+        QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Authorizing, 15000);
+        QTRY_COMPARE(viewer.state(), Session::Waiting);
+        QVERIFY(a->assistanceSession() && b->assistanceSession());
+        QVERIFY(a->verificationCode().isEmpty() && !host.trustedPeer());
+        QCOMPARE(host.routeLabel(), route);
+        QCOMPARE(viewer.routeLabel(), route);
+        QTRY_VERIFY(a->devices().first().toMap()["busy"].toBool());
+        host.approve(true, false, true);
+        QCOMPARE(host.state(), Session::Authorizing);
+        host.approve(udp);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QCOMPARE(viewer.controlAllowed(), udp);
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        QSignalSpy input(&host, &Session::inputReceived);
+        host.sendFrame("assistance");
+        QTRY_COMPARE(frames.size(), 1);
+        viewer.sendInput({wire::Input::Move, 0, 10, 20});
+        if (udp) QTRY_COMPARE(input.size(), 1);
+        else QCOMPARE(input.size(), 0);
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        QVERIFY(a->verificationCode() != code);
+        b->assist(a->deviceNumber(), code);
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(!b->error().isEmpty());
+        QCOMPARE(host.state(), Session::Idle);
+        QCOMPARE(a->trustedDevices().size(), 0);
+    }
+
+    void deviceNumberRotationLockoutAndExpiry()
+    {
+        Hub hub;
+        hub.directory.retryDelayMs = 1600;
+        QVERIFY(hub.start());
+        Session host(loop, 0, hub.tmp.filePath("host.dat"));
+        Session viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        auto *a = host.account(), *b = viewer.account();
+        hub.login(host, "host", true);
+        QTRY_VERIFY(a->online());
+        const auto number = a->deviceNumber();
+        a->logout();
+        a->login(hub.server(), hub.identity.pin(), "someone", password, "new name", true);
+        QTRY_VERIFY(a->online());
+        QCOMPARE(a->deviceNumber(), number);
+        hub.login(viewer, "viewer");
+        QTRY_VERIFY(b->online());
+        a->setAssistance(true);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        auto old = a->verificationCode();
+        a->refreshCode();
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        QVERIFY(old != a->verificationCode());
+        for (int i = 0; i < 5; ++i) {
+            b->assist(number, old);
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+            QCOMPARE(host.state(), Session::Idle);
+        }
+        QTRY_VERIFY(a->coolingDown());
+        QVERIFY(a->verificationCode().isEmpty());
+        a->setAssistance(false);
+        a->setAssistance(true);
+        QTRY_VERIFY(a->coolingDown());
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        hub.directory.codeLifetimeMs = 1100;
+        a->refreshCode();
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        old = a->verificationCode();
+        QTRY_VERIFY(!a->verificationCode().isEmpty() && a->verificationCode() != old);
+        a->setAssistance(false);
+        QVERIFY(a->verificationCode().isEmpty());
+        for (int i = 0; i < 8; ++i) {
+            b->assist(number, old);
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+        }
+        QVERIFY(b->error().contains("频繁"));
+        QCOMPARE(host.state(), Session::Idle);
+    }
+
+    void singleUseOfferAndManualPresence()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        Session host(loop, 0, hub.tmp.filePath("host.dat"));
+        Session first(loop, 0, hub.tmp.filePath("first.dat"));
+        Session second(loop, 0, hub.tmp.filePath("second.dat"));
+        auto *a = host.account(), *b = first.account(), *c = second.account();
+        hub.login(host, "host", true);
+        QTRY_VERIFY(a->online());
+        hub.login(first, "viewer");
+        c->login(hub.server(), hub.identity.pin(), "other", password, "partner", true);
+        QTRY_COMPARE(b->devices().size(), 2);
+        QTRY_VERIFY(c->online());
+        a->setAssistance(true);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        const auto initial = a->verificationCode();
+        host.host("127.0.0.1");
+        QTRY_VERIFY(b->devices().last().toMap()["busy"].toBool());
+        QVERIFY(a->verificationCode().isEmpty());
+        host.stop();
+        QTRY_VERIFY(!b->devices().last().toMap()["busy"].toBool());
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        const auto code = a->verificationCode();
+        QVERIFY(code != initial);
+        b->assist(a->deviceNumber(), code);
+        c->assist(a->deviceNumber(), code);
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        QTRY_VERIFY((first.state() == Session::Waiting && second.state() == Session::Idle) ||
+                    (second.state() == Session::Waiting && first.state() == Session::Idle));
+        QVERIFY(a->verificationCode().isEmpty());
+        host.reject();
+        QTRY_COMPARE(first.state(), Session::Idle);
+        QTRY_COMPARE(second.state(), Session::Idle);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        QVERIFY(a->verificationCode() != code);
+    }
+
+    void adminTrustIsExplicitAndNeverAppliesToAssistance()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        Session host(loop, 0, hub.tmp.filePath("host.dat"));
+        Session viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        auto *a = host.account(), *b = viewer.account();
+        hub.login(host, "lab", true);
+        QTRY_VERIFY(a->online());
+        hub.login(viewer, "personal");
+        QTRY_COMPARE(b->devices().size(), 2);
+        host.setElevated(true);
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true, false, true);
+        QCOMPARE(host.state(), Session::Authorizing);
+        host.approve(true, false, false, true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(a->trustedDevices().first().toMap()["administrator"].toBool());
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.trustedPeer() && !viewer.audioAllowed());
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        a->setAssistance(true);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        b->assist(a->deviceNumber(), a->verificationCode());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        QVERIFY(!host.trustedPeer());
+        host.approve(true, false, false, true);
+        QCOMPARE(host.state(), Session::Authorizing);
+        host.reject();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        a->revoke(b->id());
+        QCOMPARE(a->trustedDevices().size(), 0);
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.reject();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
     }
 
     void trustRequiresSameProfileAndCanBeRevokedOffline()

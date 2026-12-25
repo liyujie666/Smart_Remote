@@ -84,9 +84,9 @@ private slots:
 
     void captionCommands()
     {
-        for (const auto command : {SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE}) {
-            target = command == SW_RESTORE ? zoomed : normal;
-            SetWindowLongPtrW(target, GWLP_USERDATA, command == SW_MINIMIZE ? HTMINBUTTON : HTMAXBUTTON);
+        for (const auto command : {SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE}) {
+            target = command == SC_RESTORE ? zoomed : normal;
+            SetWindowLongPtrW(target, GWLP_USERDATA, command == SC_MINIMIZE ? HTMINBUTTON : HTMAXBUTTON);
             QVERIFY(sink.apply({Input::Down, 1}));
             QVERIFY(changes.isEmpty());
             QVERIFY(sink.apply({Input::Up, 1}));
@@ -122,7 +122,7 @@ private slots:
                 QVERIFY(sink.apply(at(Input::Down, center)));
                 QVERIFY(sink.apply(at(Input::Up, center)));
             }
-            QCOMPARE(changes, (QList<int>{SW_MINIMIZE, SW_MAXIMIZE}));
+            QCOMPARE(changes, (QList<int>{SC_MINIMIZE, SC_MAXIMIZE, SC_CLOSE}));
             QVERIFY(injected.isEmpty());
         }
     }
@@ -153,7 +153,7 @@ private slots:
         QVERIFY(sink.apply(at(Input::Down, start)));
         QVERIFY(changes.isEmpty());
         QVERIFY(sink.apply(at(Input::Move, start + QPoint(80, 80))));
-        QCOMPARE(changes, QList<int>{SW_RESTORE});
+        QCOMPARE(changes, QList<int>{SC_RESTORE});
         QVERIFY(sink.apply(at(Input::Up, start + QPoint(120, 80))));
         QCOMPARE(changes.size(), 1);
         QVERIFY(injected.isEmpty());
@@ -245,10 +245,10 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Authorizing);
         host.approve(true);
         QTRY_COMPARE(viewer.state(), Session::Viewing);
-        for (const auto command : {SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE}) {
-            target = command == SW_RESTORE ? zoomed : normal;
+        for (const auto command : {SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE}) {
+            target = command == SC_RESTORE ? zoomed : normal;
             changes.clear();
-            SetWindowLongPtrW(target, GWLP_USERDATA, command == SW_MINIMIZE ? HTMINBUTTON : HTMAXBUTTON);
+            SetWindowLongPtrW(target, GWLP_USERDATA, command == SC_MINIMIZE ? HTMINBUTTON : HTMAXBUTTON);
             input.clear();
             viewer.sendInput({Input::Down, 1});
             QTRY_COMPARE(input.size(), 1);
@@ -269,6 +269,10 @@ private slots:
 
     void cancelledPress()
     {
+        SetWindowLongPtrW(normal, GWLP_USERDATA, HTCLOSE);
+        QVERIFY(sink.apply({Input::Down, 1}));
+        SetWindowLongPtrW(normal, GWLP_USERDATA, HTCLIENT);
+        QVERIFY(sink.apply({Input::Up, 1}));
         SetWindowLongPtrW(normal, GWLP_USERDATA, HTMINBUTTON);
         QVERIFY(sink.apply({Input::Down, 1}));
         SetWindowLongPtrW(normal, GWLP_USERDATA, HTMAXBUTTON);
@@ -285,11 +289,29 @@ private slots:
         QVERIFY(injected.isEmpty());
     }
 
+    void filePanelTargets()
+    {
+        using Action = NativeInput::PanelAction;
+        SetWindowLongPtrW(normal, GWLP_USERDATA, HTCLIENT);
+        QCOMPARE(sink.panelAction({Input::Down, 1}), Action::Dismiss);
+        QCOMPARE(sink.panelAction({Input::Down, 2}), Action::Ignore);
+        QCOMPARE(sink.panelAction({Input::Wheel}), Action::Ignore);
+        QCOMPARE(sink.panelAction({Input::Move}), Action::Forward);
+        QCOMPARE(sink.panelAction({Input::Up, 1}), Action::Forward);
+        SetWindowLongPtrW(normal, GWLP_USERDATA, HTMAXBUTTON);
+        QCOMPARE(sink.panelAction({Input::Down, 1}), Action::Forward);
+        // A real HWND outside the client. No input is sent to the desktop.
+        target = GetDesktopWindow();
+        QCOMPARE(sink.panelAction({Input::Down, 1}), Action::Forward);
+        QCOMPARE(sink.panelAction({Input::Wheel}), Action::Forward);
+        QVERIFY(injected.isEmpty());
+    }
+
     void otherFrameActions()
     {
         for (int hit : {HTCLOSE, HTSYSMENU, HTCAPTION, HTLEFT, HTMAXBUTTON}) {
             SetWindowLongPtrW(normal, GWLP_USERDATA, hit);
-            for (quint8 button = hit == HTMAXBUTTON ? 2 : 1; button <= 3; ++button) {
+            for (quint8 button = (hit == HTMAXBUTTON || hit == HTCLOSE) ? 2 : 1; button <= 3; ++button) {
                 QVERIFY(sink.apply({Input::Down, button}));
                 QVERIFY(sink.apply({Input::Up, button}));
             }

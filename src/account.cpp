@@ -14,13 +14,43 @@
 namespace {
 QString hex(const QByteArray &bytes) { return QString::fromLatin1(bytes.toHex()); }
 constexpr int LineLimit = 65536;
+bool validNumber(const QString &value)
+{
+    static const QRegularExpression digits(R"(\A[1-9][0-9]{8}\z)");
+    return digits.match(value).hasMatch();
+}
+bool validCode(const QString &value)
+{
+    static const QRegularExpression digits(R"(\A[0-9]{6}\z)");
+    return digits.match(value).hasMatch();
+}
+QString grouped(const QString &number)
+{
+    return number.left(3) + ' ' + number.mid(3, 3) + ' ' + number.right(3);
+}
+QString normalizeServer(QString &address, QString &pin)
+{
+    address = address.trimmed();
+    const auto endpoint = relay::parse(address.contains(':') ? address : address + ":45875");
+    if (!endpoint) return Account::tr("请输入正确的账号服务器地址。");
+    pin = pin.trimmed().remove(':').remove(' ').toLower();
+    if (pin.size() != 64 || hex(QByteArray::fromHex(pin.toLatin1())) != pin)
+        return Account::tr("请粘贴服务器窗口显示的 64 位 SHA-256 指纹。");
+    address = endpoint->display();
+    return {};
+}
 }
 
 Account::Account(Session &session, const QString &profile) : m_session(session), m_profiles(profile)
 {
     const auto settings = m_profiles.settings();
-    m_server = settings["server"].toString();
-    m_pin = settings["pin"].toString();
+    m_server = settings["server"].toString(defaultServer());
+    m_pin = settings["pin"].toString(defaultPin());
+    connect(&m_session, &Session::stateChanged, this, &Account::syncAvailability);
+    connect(&m_countdown, &QTimer::timeout, this, [this] {
+        if (m_codeDeadline.hasExpired()) resetCode();
+        else emit countdownChanged();
+    });
     m_name = settings["name"].toString(session.machine());
     m_user = settings["user"].toString();
     connect(&m_pulse, &QTimer::timeout, this, [this] {
@@ -41,6 +71,7 @@ QVariantList Account::devices() const
     for (const auto &value : m_devices) {
         auto device = value.toMap();
         device["trusted"] = m_profiles.trusted(device["id"].toString());
+        device["administrator"] = m_profiles.trusted(device["id"].toString(), {}, true);
         list.append(device);
     }
     const auto rank = [this](const QVariantMap &d) {
@@ -65,12 +96,9 @@ void Account::problem(const QString &reason)
 void Account::login(QString address, QString pin, QString user, QString password, QString name, bool create)
 {
     if (m_socket || m_session.state() != Session::Idle) return;
-    address = address.trimmed();
-    const auto endpoint = relay::parse(address.contains(':') ? address : address + ":45875");
-    if (!endpoint) return problem(tr("请输入正确的账号服务器地址。"));
-    pin = pin.trimmed().remove(':').remove(' ').toLower();
-    if (pin.size() != 64 || hex(QByteArray::fromHex(pin.toLatin1())) != pin)
-        return problem(tr("请粘贴服务器窗口显示的 64 位 SHA-256 指纹。"));
+    const auto error = normalizeServer(address, pin);
+    if (!error.isEmpty()) return problem(error);
+    const auto endpoint = relay::parse(address);
     user = user.trimmed().toLower();
     name = name.trimmed();
     static const QRegularExpression validUser(R"(\A[a-z0-9_.-]{3,32}\z)");
@@ -88,6 +116,7 @@ void Account::login(QString address, QString pin, QString user, QString password
     m_user = user;
     m_name = name;
     m_login = {{"op", "login"}, {"user", user}, {"password", password}, {"name", name},
+               {"installation", hex(m_profiles.installationToken())},
                {"create", create}, {"token", hex(m_profiles.token())}, {"pub", hex(m_profiles.publicKey())}};
     auto *socket = m_socket = new QSslSocket(this);
     socket->setProxy(QNetworkProxy::NoProxy);
@@ -130,6 +159,9 @@ void Account::close(const QString &reason)
     }
     m_devices.clear();
     m_id.clear();
+    m_number.clear();
+    m_manualBusy = m_accepting = false;
+    resetCode();
     if (active()) m_session.finish(reason.isEmpty() ? tr("已退出登录") : reason);
     problem(reason);
 }
@@ -162,12 +194,33 @@ void Account::handle(const QJsonObject &msg)
     if (!online()) {
         if (op != "welcome" || msg["user"] != m_user || msg["id"] != m_profiles.id())
             return close(tr("服务器返回的设备身份不符。"));
+        m_number = msg["number"].toString();
+        if (!m_number.isEmpty() && !validNumber(m_number)) return close(tr("服务器返回的设备号无效。"));
         m_id = msg["id"].toString();
         m_pulse.start(10000);
         m_timeout = QDeadlineTimer(31000);
         if (!m_profiles.remember({{"pin", m_pin}, {"server", m_server}, {"user", m_user}, {"name", m_name}}))
             return close(tr("无法保存设备信息，已退出登录。"));
+        syncAvailability();
         emit changed();
+    } else if (op == "offerDenied") {
+        m_accepting = false;
+        resetCode();
+        problem(msg["message"].toString());
+    } else if (op == "code") {
+        if (!m_accepting || m_manualBusy || m_route) return;
+        const auto code = msg["code"].toString();
+        const int retry = msg["retry"].toInt(), ttl = msg["ttl"].toInt();
+        if (retry < 0 || retry > 300000 || (!retry && (ttl < 1 || ttl > 300000 ||
+            !validCode(code) || msg["offer"].toString().size() != 64)))
+            return close(tr("无效的协助验证码。"));
+        m_cooling = retry > 0;
+        m_offer = retry ? QString() : msg["offer"].toString();
+        m_code = retry ? QString() : code;
+        m_codeDeadline = QDeadlineTimer(retry ? retry : ttl);
+        m_countdown.start(1000);
+        emit assistanceChanged();
+        emit countdownChanged();
     } else if (op == "pong") {
         m_timeout = QDeadlineTimer(31000);
     } else if (op == "devices") {
@@ -184,6 +237,88 @@ void Account::handle(const QJsonObject &msg)
             m_session.finish(msg["message"].toString());
         } else m_route->message(msg);
     }
+}
+
+QString Account::defaultServer() const { return QString::fromLatin1(SMART_REMOTE_SERVER); }
+QString Account::defaultPin() const { return QString::fromLatin1(SMART_REMOTE_PIN).toLower(); }
+
+bool Account::setServer(QString address, QString pin)
+{
+    if (m_socket || m_session.state() != Session::Idle) return false;
+    const auto error = normalizeServer(address, pin);
+    if (!error.isEmpty()) {
+        problem(error);
+        return false;
+    }
+    if (!m_profiles.select(pin, m_user) ||
+        !m_profiles.remember({{"pin", pin}, {"server", address}, {"name", m_name}, {"user", m_user}})) {
+        problem(tr("无法保存服务器设置。"));
+        return false;
+    }
+    m_server = address;
+    m_pin = pin;
+    problem({});
+    return true;
+}
+
+void Account::syncAvailability()
+{
+    if (m_number.isEmpty()) return; // old hub
+    const bool busy = m_session.m_locked || (!active() && m_session.state() != Session::Idle);
+    if (m_manualBusy == busy) return;
+    m_manualBusy = busy;
+    if (busy) resetCode();
+    send({{"op", "manual"}, {"busy", busy}});
+}
+
+void Account::resetCode()
+{
+    m_countdown.stop();
+    m_offer.clear();
+    m_code.clear();
+    m_cooling = false;
+    m_codeDeadline = QDeadlineTimer(0);
+    emit assistanceChanged();
+    emit countdownChanged();
+}
+
+void Account::setAssistance(bool enabled)
+{
+    if (!online() || m_number.isEmpty() || m_session.state() != Session::Idle) return;
+    m_accepting = enabled;
+    resetCode();
+    problem({});
+    send({{"op", "offer"}, {"enabled", enabled}});
+}
+
+void Account::refreshCode()
+{
+    if (m_accepting && !m_cooling) setAssistance(true);
+}
+
+void Account::copyInvitation()
+{
+    const auto code = verificationCode();
+    if (!m_accepting || code.isEmpty() || m_session.state() != Session::Idle) return;
+    m_session.copy(tr("Smart Remote 远程协助\n设备 ID  %1\n临时验证码  %2").arg(grouped(m_number), code));
+}
+
+void Account::assist(QString number, QString code)
+{
+    if (!online() || m_number.isEmpty() || m_session.state() != Session::Idle || active()) return;
+    number = number.trimmed().remove(' ').remove('-');
+    code = code.trimmed();
+    if (!validNumber(number) || number == m_number) return problem(tr("请输入其他设备的 9 位设备 ID。"));
+    if (!validCode(code)) return problem(tr("请输入 6 位临时验证码。"));
+    m_assist = true;
+    m_target = number;
+    m_peerId = number; // pending before the hub introduces the peer's scoped identity
+    m_session.m_peer = grouped(number);
+    m_session.clearNotice();
+    problem({});
+    emit assistanceChanged();
+    m_session.transition(Session::Connecting);
+    send({{"op", "assist"}, {"number", number}, {"code", code}});
 }
 
 void Account::call(const QString &id)
@@ -208,10 +343,17 @@ void Account::begin(const QJsonObject &msg)
     const auto sid = msg["sid"].toString();
     const auto peer = msg["id"].toString();
     const bool host = msg["host"].toBool();
-    if (m_route || peer == m_id ||
+    const bool assistance = msg["assist"].toBool();
+    const auto number = msg["number"].toString();
+    const bool validOffer = !assistance || (validNumber(number) && number != m_number &&
+        (!host || (m_accepting && !verificationCode().isEmpty() && msg["offer"] == m_offer)));
+    const bool expected = m_assist == assistance && (assistance ? m_target == number : peer == m_peerId);
+    if (!validOffer || m_route || peer == m_id ||
         (host ? m_session.state() != Session::Idle || m_session.m_locked || m_session.m_adminPending :
-                m_session.state() != Session::Connecting || peer != m_peerId))
+                m_session.state() != Session::Connecting || !expected))
         return send({{"op", "end"}, {"sid", sid}});
+    m_assist = assistance;
+    resetCode();
     m_peerId = peer;
     m_peerName = msg["name"].toString();
     m_peerKey = QByteArray::fromHex(msg["pub"].toString().toLatin1());
@@ -220,10 +362,14 @@ void Account::begin(const QJsonObject &msg)
     const auto key = m_profiles.sessionKey(m_peerKey, QByteArray::fromHex(msg["secret"].toString().toLatin1()),
                                            m_sid, m_peerId, host);
     if (key.isEmpty() || !m_profiles.reload() ||
-        (host && m_profiles.trusted(peer) && !m_profiles.trusted(peer, m_peerKey)))
+        (host && !m_assist && m_profiles.trusted(peer) && !m_profiles.trusted(peer, m_peerKey)))
         return m_session.finish(tr("设备身份验证失败。"));
     m_session.clearNotice();
-    m_session.m_peer = m_peerName + "  ·  " + peer.right(12);
+    m_session.m_peer = m_peerName + "  ·  " + (m_assist ? grouped(number) : peer.right(12));
+    if (m_session.m_detectInterfaces) {
+        m_session.m_endpoints = lan::interfaces();
+        emit m_session.addressesChanged();
+    }
     m_route = new CallRoute(this, m_session.m_endpoints, m_session.m_port, m_socket->peerAddress(),
                             m_socket->peerPort(), key, host, QHostAddress(msg["observed"].toString()));
     connect(m_route, &CallRoute::signalPeer, this, [this](QJsonObject event) {
@@ -255,8 +401,10 @@ void Account::end()
 {
     const auto sid = std::exchange(m_sid, {});
     if (auto *route = std::exchange(m_route, nullptr)) route->cancel();
-    m_host = false;
+    m_host = m_assist = false;
+    m_target.clear();
     m_peerId.clear();
+    emit assistanceChanged();
     m_peerName.clear();
     m_peerKey.clear();
     if (!sid.isEmpty()) send({{"op", "end"}, {"sid", sid}});
@@ -264,12 +412,12 @@ void Account::end()
 
 bool Account::trusted() const
 {
-    return m_host && m_peerKey.size() == 32 && m_profiles.trusted(m_peerId, m_peerKey);
+    return m_host && !m_assist && m_peerKey.size() == 32 && m_profiles.trusted(m_peerId, m_peerKey, m_session.elevated());
 }
 
 bool Account::grant()
 {
-    if (!m_host || !m_profiles.grant(m_peerId, m_peerName, m_peerKey)) return false;
+    if (!m_host || m_assist || !m_profiles.grant(m_peerId, m_peerName, m_peerKey, m_session.elevated())) return false;
     emit changed();
     return true;
 }

@@ -213,8 +213,16 @@ void Updater::check()
     fetch(QUrl(Releases + "latest/download/SmartRemote-Windows-x64.json"));
 }
 
+void Updater::returnForUpdate()
+{
+    if (m_launcher && m_session.elevated() && m_phase == Available
+        && m_session.state() == Session::Idle && !m_session.account()->busy())
+        QCoreApplication::exit(ReturnForUpdate);
+}
+
 void Updater::download()
 {
+    if (m_session.elevated()) return fail(tr("请切换到普通模式下载和安装更新。"));
     if (m_session.state() != Session::Idle || m_phase != Available) return;
     if (!QDir().mkpath(updateCache())) return fail(tr("无法创建更新缓存目录。"));
     m_dir = std::make_unique<QTemporaryDir>(updateCache() + "/package-XXXXXX");
@@ -302,6 +310,7 @@ void Updater::finish()
 
 void Updater::install()
 {
+    if (m_session.elevated()) return fail(tr("请切换到普通模式安装更新。"));
     if (m_phase != Ready || m_session.state() != Session::Idle) return;
     // Block replacement between the final on-disk check and process creation.
     const auto path = QDir::toNativeSeparators(m_file.fileName()).toStdWString();

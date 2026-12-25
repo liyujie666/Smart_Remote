@@ -10,17 +10,19 @@ class NativeInput final {
 public:
     using Send = std::function<bool(const wire::Input &)>;
     using WindowAt = std::function<quintptr(int, int)>;
-    using Show = std::function<bool(quintptr, int)>;
-    explicit NativeInput(Send send = {}, WindowAt windowAt = {}, Show show = {});
+    using Command = std::function<bool(quintptr, int)>;
+    explicit NativeInput(Send send = {}, WindowAt windowAt = {}, Command command = {});
     NativeInput(const NativeInput &) = delete;
     NativeInput &operator=(const NativeInput &) = delete;
     ~NativeInput() { release(); }
+    enum class PanelAction { Forward, Dismiss, Ignore };
+    PanelAction panelAction(const wire::Input &event) const;
     bool apply(const wire::Input &event);
     void release();
 private:
     struct FramePress {
         quintptr window = 0;
-        int show = 0;
+        int command = 0;
         QPoint start;
         QPoint offset;
         int captionWidth = 0;
@@ -32,7 +34,7 @@ private:
     bool m_native;
     Send m_send;
     WindowAt m_windowAt;
-    Show m_show;
+    Command m_command;
     std::array<FramePress, 4> m_framePress{}; // Indexed by wire button code (1..3).
     QSet<quint16> m_keys;
     QSet<quint8> m_buttons;

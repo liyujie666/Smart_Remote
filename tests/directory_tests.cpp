@@ -5,6 +5,8 @@
 #include "relayserver.h"
 #include <QNetworkProxy>
 #include <QtTest>
+#include <QSqlQuery>
+#include <QSqlDatabase>
 
 namespace {
 struct Hub {
@@ -110,13 +112,13 @@ private slots:
             QCOMPARE(rows.size(), 1);
             QCOMPARE(rows.first().toObject()["name"].toString(), QString("已改名"));
         }
-        QFile file(path);
+        QFile file(tmp.filePath("accounts.sqlite3"));
         QVERIFY(file.open(QIODevice::ReadWrite));
         auto data = file.readAll();
         QVERIFY(data.contains(storedId.toLatin1()));
         for (const auto &key : {"password", "token", "pub"})
             QVERIFY(!data.contains(request[key].toString().toLatin1()));
-        data.replace(storedId.toLatin1(), "bad-id");
+        data.replace(storedId.toLatin1(), QByteArray(64, 'z'));
         QVERIFY(file.resize(0) && file.seek(0));
         QCOMPARE(file.write(data), data.size());
         file.close();
@@ -124,6 +126,65 @@ private slots:
         QVERIFY(!invalid.start(identity, path));
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), data);
+    }
+
+    void migrateLegacyWithoutChangingCredentials()
+    {
+        auto request = login("legacy", true);
+        QString id;
+        {
+            Hub old;
+            QVERIFY(old.start(identity, tmp.filePath("source.json")));
+            Client client;
+            id = client.signIn(old, identity, request);
+            QVERIFY(!id.isEmpty());
+        }
+        QJsonObject record;
+        {
+            auto sql = QSqlDatabase::addDatabase("QSQLITE", "legacy-fixture");
+            sql.setDatabaseName(tmp.filePath("source.sqlite3"));
+            QVERIFY(sql.open());
+            QSqlQuery q(sql);
+            QVERIFY(q.exec("SELECT salt,digest FROM users WHERE username='legacy'") && q.next());
+            record = {{"salt", QString::fromLatin1(q.value(0).toByteArray().toHex())},
+                      {"digest", QString::fromLatin1(q.value(1).toByteArray().toHex())},
+                      {"devices", QJsonObject{{id, "旧设备"}}}};
+        }
+        QSqlDatabase::removeDatabase("legacy-fixture");
+        const auto bytes = QJsonDocument(QJsonObject{{"format", 1}, {"iterations", 600000},
+            {"accounts", QJsonObject{{"legacy", record}}}}).toJson();
+        QFile file(tmp.filePath("legacy.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), bytes.size());
+        file.close();
+        request["create"] = false;
+        request["installation"] = randomHex();
+        QString number;
+        for (int i = 0; i < 2; ++i) {
+            Hub migrated;
+            migrated.directory.registrationOpen = false;
+            QVERIFY(migrated.start(identity, file.fileName()));
+            Client c;
+            QVERIFY(c.dial(migrated, identity));
+            c.send(request);
+            const auto reply = c.next();
+            QCOMPARE(reply["op"], "welcome");
+            QCOMPARE(reply["id"], id);
+            if (!i) number = reply["number"].toString();
+            QCOMPARE(number.size(), 9);
+            QCOMPARE(reply["number"], number);
+            QCOMPARE(c.next()["list"].toArray().size(), 1);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), bytes);
+            file.close();
+        }
+        QFile broken(tmp.filePath("broken.json"));
+        QVERIFY(broken.open(QIODevice::WriteOnly));
+        broken.write(bytes.left(40));
+        broken.close();
+        Hub invalid;
+        QVERIFY(!invalid.start(identity, broken.fileName()));
+        QVERIFY(!QFile::exists(tmp.filePath("broken.sqlite3")));
     }
 
     void loginPolicyMalformedMessagesAndThrottle()

@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.6.2 LANGUAGES CXX)
+project(SmartRemote VERSION 0.7.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(RELAY_ONLY "Build the headless relay without the Windows client" OFF)
-find_package(Qt6 6.6 REQUIRED COMPONENTS Core Network)
+find_package(Qt6 6.6 REQUIRED COMPONENTS Core Network Sql)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup()
 if(WIN32)
@@ -20,10 +20,18 @@ endif()
 add_library(remote_route STATIC src/relayprotocol.cpp src/relayprotocol.h src/punch.cpp src/punch.h)
 target_include_directories(remote_route PUBLIC src)
 target_link_libraries(remote_route PUBLIC Qt6::Network)
-add_library(remote_relay STATIC src/relayserver.cpp src/relayserver.h
+add_library(remote_relay STATIC src/relayserver.cpp src/relayserver.h src/hubstore.cpp src/hubstore.h
     src/directory.cpp src/directory.h src/identity.cpp src/identity.h)
-target_link_libraries(remote_relay PUBLIC remote_route PRIVATE OpenSSL::Crypto)
+target_link_libraries(remote_relay PUBLIC remote_route PRIVATE OpenSSL::Crypto Qt6::Sql)
 add_executable(SmartRemoteRelay src/relaymain.cpp)
+target_compile_definitions(SmartRemoteRelay PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+    enable_language(RC)
+    set(REMOTE_FILE_NAME SmartRemoteRelay)
+    set(REMOTE_DESCRIPTION "Smart Remote - account hub and relay")
+    configure_file(src/remote.rc.in relay.rc @ONLY)
+    target_sources(SmartRemoteRelay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/relay.rc")
+endif()
 target_link_libraries(SmartRemoteRelay PRIVATE remote_relay)
 if(RELAY_ONLY)
     return()
@@ -31,7 +39,6 @@ endif()
 if(NOT WIN32)
     message(FATAL_ERROR "Use -DRELAY_ONLY=ON to build just the relay on this platform.")
 endif()
-enable_language(RC)
 find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2)
 set(FFMPEG_ROOT "D:/ffmpeg/ffmpeg-7.1-full_build-shared" CACHE PATH "FFmpeg 7.1 development files")
 find_path(AV_INCLUDE_DIR libavcodec/avcodec.h HINTS "${FFMPEG_ROOT}/include" REQUIRED NO_DEFAULT_PATH)
@@ -53,6 +60,17 @@ add_library(remote_core STATIC
     src/filetransfer.cpp src/filetransfer.h
     src/updater.cpp src/updater.h src/updatekey.h
 )
+set(SMART_REMOTE_SERVER "10.85.251.230:45875" CACHE STRING "Hub hostname or IPv4, optionally with signal port")
+set(SMART_REMOTE_PIN "1dee7d9580829e39dc9f1c0cf0aabe00010493105f673e2b07bdcc5489fc4c82" CACHE STRING "Hub SHA-256 certificate fingerprint (hex)")
+if(SMART_REMOTE_SERVER OR SMART_REMOTE_PIN)
+    string(LENGTH "${SMART_REMOTE_PIN}" pin_length)
+    if(NOT SMART_REMOTE_SERVER MATCHES "^[a-zA-Z0-9.-]+(:[0-9]+)?$" OR
+       NOT SMART_REMOTE_PIN MATCHES "^[a-fA-F0-9]+$" OR NOT pin_length EQUAL 64)
+        message(FATAL_ERROR "Set both SMART_REMOTE_SERVER and a 64-digit SMART_REMOTE_PIN")
+    endif()
+endif()
+target_compile_definitions(remote_core PRIVATE SMART_REMOTE_SERVER="${SMART_REMOTE_SERVER}"
+                                               SMART_REMOTE_PIN="${SMART_REMOTE_PIN}")
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
 target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
@@ -63,11 +81,14 @@ add_library(remote_desktop STATIC
     src/displaymode.cpp src/displaymode.h
     src/nativeinput.cpp src/nativeinput.h
     src/desktopview.cpp src/desktopview.h
+    src/systemtray.cpp src/systemtray.h
     src/bridge.cpp src/bridge.h
 )
 target_link_libraries(remote_desktop PUBLIC remote_core Qt6::Quick Qt6::QuickControls2
-    PRIVATE d3d11 dxgi gdi32 user32 wtsapi32 dwmapi)
+    PRIVATE d3d11 dxgi gdi32 user32 wtsapi32 dwmapi shell32)
 
+set(REMOTE_FILE_NAME SmartRemote)
+set(REMOTE_DESCRIPTION "Smart Remote - desktop sharing")
 configure_file(src/remote.rc.in remote.rc @ONLY)
 qt_add_executable(SmartRemote WIN32 src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/remote.rc")
 target_compile_definitions(SmartRemote PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")
@@ -86,7 +107,7 @@ if(BUILD_TESTING)
     endforeach()
     target_link_libraries(feature_tests PRIVATE remote_relay)
     target_link_libraries(account_tests PRIVATE remote_relay)
-    target_link_libraries(directory_tests PRIVATE remote_relay)
+    target_link_libraries(directory_tests PRIVATE remote_relay Qt6::Sql)
 
     qt_add_executable(nativeinput_tests tests/nativeinput_tests.cpp)
     target_link_libraries(nativeinput_tests PRIVATE remote_desktop Qt6::Test)

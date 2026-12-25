@@ -69,9 +69,17 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     });
     connect(&view, &DesktopView::userInput, &session, &Session::sendInput);
     connect(&view, &DesktopView::releaseRequested, &session, &Session::releaseInput);
-    connect(&session, &Session::inputReceived, this, [this](const wire::Input &event) {
-        // Session checks control permission and pauses input for local file dialogs.
+    const auto forwardInput = [this](const wire::Input &event) {
         if (!m_switching && !m_resumeAfterAcks && !m_input.apply(event)) m_session.inputBlocked();
+    };
+    connect(&session, &Session::inputReceived, this, forwardInput);
+    connect(&session, &Session::filePanelInput, this, [this, forwardInput](const wire::Input &event) {
+        if (m_switching || m_resumeAfterAcks) return;
+        switch (m_input.panelAction(event)) {
+        case NativeInput::PanelAction::Forward: forwardInput(event); break;
+        case NativeInput::PanelAction::Dismiss: emit m_session.transfer()->dismissRequested(); break;
+        case NativeInput::PanelAction::Ignore: break;
+        }
     });
     connect(&session, &Session::releaseRequested, this, [this] { m_input.release(); });
     connect(&window, &QWindow::activeChanged, this, [this] {
@@ -112,12 +120,14 @@ bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *resul
     if (msg->message == WM_WTSSESSION_CHANGE) {
         if (msg->wParam == WTS_SESSION_UNLOCK) {
             m_session.m_locked = false;
+            m_session.syncAvailability();
             if (m_session.state() == Session::Idle) restoreDesktop(3);
         }
         if (msg->wParam == WTS_SESSION_LOCK || msg->wParam == WTS_CONSOLE_DISCONNECT
             || msg->wParam == WTS_REMOTE_DISCONNECT) {
             m_session.m_locked = true;
             m_session.stop();
+            m_session.syncAvailability();
         }
     }
     if (msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND)

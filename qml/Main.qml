@@ -17,9 +17,30 @@ ApplicationWindow {
     font.family: "Microsoft YaHei UI"
     font.pixelSize: 14
     property bool hotkeyActive: false
+    property bool trayAvailable: false
+    property bool quitting: false
+    property int trayVisibility: Window.Windowed
+    onTrayAvailableChanged: if (!trayAvailable && !visible && !quitting) showFromTray()
+    function showFromTray() {
+        if (!visible) {
+            if (trayVisibility === Window.Maximized) showMaximized()
+            else if (trayVisibility === Window.FullScreen && viewing) showFullScreen()
+            else showNormal()
+        } else if (visibility === Window.Minimized) showNormal()
+        raise()
+        requestActivate()
+    }
+    function hideToTray() {
+        if (!trayAvailable || !visible || session.transfer.pickerOpen()) return
+        session.cancelExit()
+        trayVisibility = visibility
+        if (viewing) desktop.resetInput()
+        hide()
+    }
     property Updater updater: null
     property string captureBackend: ""
     property bool paused: false
+    function showUpdates() { updatePanel.open() }
     property bool wasMaximized: false
     readonly property bool viewing: session.state === Session.Viewing
     readonly property bool full: visibility === Window.FullScreen
@@ -34,8 +55,9 @@ ApplicationWindow {
     }
     readonly property string frameLabel: desktop.frameSize.width > 0 ?
         desktop.frameSize.width + " × " + desktop.frameSize.height : "等待画面"
-    readonly property string rateLabel: session.fps + " fps    " +
-        (session.latency >= 0 ? session.latency + " ms" : "— ms")
+    readonly property string fpsLabel: session.fps + " fps"
+    readonly property string latencyLabel: session.latency >= 0 ? session.latency + " ms" : "— ms"
+    readonly property string rateLabel: fpsLabel + "    " + latencyLabel
     readonly property string bitrateLabel: (session.throughput / 1000).toFixed(1) + " Mbps"
     onFullChanged: if (!full) controls.close()
     function leaveFullScreen() {
@@ -46,9 +68,29 @@ ApplicationWindow {
         if (root.viewing && !controls.visible && !displayMenu.visible && !session.transfer.inputBlocked)
             desktop.forceActiveFocus()
     }
-    onClosing: function(close) {
+    function requestAppExit() {
+        if (quitting) return true
+        if (!session.requestExit()) {
+            root.showFromTray()
+            root.alert(15000)
+            return false
+        }
+        quitting = true
         session.stop()
+        hide()
         Qt.quit()
+        return true
+    }
+    onClosing: function(close) {
+        if (root.quitting) return
+        // A window close keeps the session alive. If the shell could not
+        // register an icon, never leave the user with an unreachable client.
+        if (root.trayAvailable) {
+            close.accepted = false
+            root.hideToTray()
+        } else {
+            close.accepted = root.requestAppExit()
+        }
     }
     Connections {
         target: session
@@ -59,12 +101,11 @@ ApplicationWindow {
             displayMenu.close()
             if (session.state === Session.Authorizing ||
                 (session.state === Session.Sharing && session.accountSession && session.trustedPeer)) {
-                if (root.visibility === Window.Minimized) root.showNormal()
-                root.raise()
-                root.requestActivate()
+                root.showFromTray()
                 root.alert(session.state === Session.Authorizing ? 30000 : 5000)
             }
             if (session.state === Session.Viewing) {
+                if (!root.visible) root.showFromTray()
                 root.paused = false
                 if (session.followDisplay && !session.canSwitchDisplay)
                     session.inform(session.controlAllowed ? "切换系统分辨率需要被控端升级至 v0.6.2。" :
@@ -84,6 +125,8 @@ ApplicationWindow {
         hotkeyActive: root.hotkeyActive
         captureBackend: root.captureBackend
         updater: root.updater
+        trayAvailable: root.trayAvailable
+        onTrayRequested: root.hideToTray()
         onUpdateRequested: updatePanel.open()
         onHelpRequested: help.open()
         onFilesRequested: files.open()
@@ -234,25 +277,31 @@ ApplicationWindow {
         }
         Rectangle {
             objectName: "streamStats"
-            visible: root.full
+            visible: root.viewing && root.full && session.showStreamStats
             enabled: false
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.margins: 16
-            width: stats.implicitWidth + 26
-            height: 32
-            radius: 9
-            color: "#99091426"
-            border.color: "#33ffffff"
+            anchors.rightMargin: 16
+            anchors.bottomMargin: Math.max(84, Math.round(parent.height * 0.09))
+            width: Math.max(100, stats.implicitWidth + 24)
+            height: stats.implicitHeight + 16
+            radius: 8
+            color: "#60091426"
+            border.width: 1
+            border.color: "#70ffffff"
             Text {
                 id: stats
                 objectName: "streamStatsText"
                 anchors.centerIn: parent
-                color: "#f4f7ff"
+                horizontalAlignment: Text.AlignHCenter
+                lineHeight: 1.16
+                color: "white"
+                style: Text.Outline
+                styleColor: "#90091426"
                 font.family: "Segoe UI"
                 font.pixelSize: 13
-                text: (session.accountSession ? session.routeLabel + "    " : "") +
-                      root.frameLabel + "    " + root.rateLabel + "    " + root.bitrateLabel
+                text: (session.accountSession ? session.routeLabel + "\n" : "") +
+                      [root.frameLabel, root.fpsLabel, root.latencyLabel, root.bitrateLabel].join("\n")
             }
         }
         Button {
@@ -407,6 +456,13 @@ ApplicationWindow {
                 text: "跟随被控端"
                 detail: "恢复并保留对方原来的系统分辨率。"
             }
+            CheckBox {
+                objectName: "liveStreamStats"
+                text: "全屏时显示性能信息"
+                checked: session.showStreamStats
+                font.pixelSize: 14; palette.highlight: "#305fee"
+                onToggled: session.showStreamStats = checked
+            }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
@@ -420,6 +476,11 @@ ApplicationWindow {
     FileTransferPanel {
         id: files
         onOpenedChanged: if (!opened) Qt.callLater(root.focusDesktop)
+    }
+    ExitConfirmation {
+        trayAvailable: root.trayAvailable
+        onHideRequested: root.hideToTray()
+        onExitConfirmed: root.requestAppExit()
     }
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
@@ -463,10 +524,10 @@ ApplicationWindow {
             Text { text: "远程连接指南"; font.pixelSize: 23; font.weight: Font.DemiBold; color: "#172541" }
             Repeater {
                 model: [
-                    "在「我的设备」填写账号服务器地址，核对服务器证书指纹，两台电脑登录同一账号后选择在线设备连接。",
-                    "首次连接由被控端确认。勾选信任并允许控制后，该设备今后可免确认控制本机。可在「受信任设备」撤销。",
-                    "局域网直连时，两台电脑需在同一子网。共享方选择本机地址，点击“开启共享”。默认端口为 TCP " + session.port + "。",
-                    "手动中继时，两端填写同一中继地址，共享方另填接入密钥。控制方需填写有效期 5 分钟的一次性连接码。",
+                    "在「我的设备」登录账号，选择在线设备。连接会依次尝试局域网、P2P 和服务器中继。",
+                    "同账号首次连接可勾选信任。管理员免确认需单独授权，随时可在「受信任设备」撤销。",
+                    "双方登录后，在「远程协助」开启接收，分享设备 ID 与临时验证码。伙伴连接时每次都需本机确认。",
+                    "没有账号服务器时，从「设置 → 高级连接」手动选择局域网或公网中继，使用 24 位连接码。也可在这里切换服务器。",
                     "共享方可在主窗口结束共享，快捷键可用时按 Ctrl + Alt + F8 断开。控制方全屏时点击悬浮按钮展开菜单。"
                 ]
                 delegate: Row {

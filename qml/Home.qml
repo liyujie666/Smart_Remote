@@ -5,27 +5,48 @@ import SmartRemote 1.0
 Item {
     id: page
     property bool hotkeyActive: false
+    property bool trayAvailable: false
+    signal trayRequested()
     property string captureBackend: ""
     signal helpRequested()
     property Updater updater: null
     signal updateRequested()
     signal filesRequested()
     property bool relayMode: false
-    property bool accountMode: false
-    Component.onCompleted: accountMode = session.account.pin.length > 0
+    property bool accountMode: true
+    property bool advanced: false
+    property bool serverMode: false
+    readonly property bool assistance: session.account.assistanceSession
+    readonly property bool showManual: !idle || (advanced && !serverMode)
+    function clearFields() {
+        codeInput.clear()
+        codeInput.revealed = false
+        relaySecret.clear()
+        relaySecret.revealed = false
+        session.clearNotice()
+    }
+    function home(devicesPage) {
+        clearFields()
+        advanced = false
+        serverMode = false
+        accountMode = devicesPage
+        accountPanel.trusts = false
+    }
+    function showServer() {
+        clearFields()
+        advanced = true
+        serverMode = true
+    }
     function joinPeer() {
         if (relayMode) session.joinRelay(remoteIp.text, codeInput.text)
         else session.join(remoteIp.text, codeInput.text)
     }
     function changeMode(viaRelay) {
-        if (!accountMode && relayMode === viaRelay) return
-        accountMode = false
+        clearFields()
+        advanced = true
+        serverMode = false
         relayMode = viaRelay
         remoteIp.clear()
-        codeInput.clear()
-        relaySecret.clear()
-        relaySecret.revealed = false
-        session.clearNotice()
     }
     readonly property bool idle: session.state === Session.Idle
     readonly property bool registering: session.state === Session.Registering
@@ -62,6 +83,8 @@ Item {
         target: session
         function onStateChanged() {
             if (session.state !== Session.Idle) {
+                menu.close()
+                preferences.close()
                 media.close()
                 admin.close()
                 devices.close()
@@ -74,10 +97,19 @@ Item {
                 allowAudio.checked = false
                 trustControl.checked = false
             }
-            if (session.accountSession) page.accountMode = true
+            if (session.accountSession) {
+                page.accountMode = !page.assistance
+                page.advanced = false
+            }
         }
     }
     AdminPanel { id: admin }
+    Preferences {
+        id: preferences
+        updater: page.updater
+        onAdminRequested: admin.open()
+        onTrustRequested: { page.home(true); accountPanel.trusts = true }
+    }
     StreamSettings { id: media }
     DeviceBook {
         id: devices
@@ -111,73 +143,139 @@ Item {
                 font.weight: Font.DemiBold
             }
         }
-        Row {
-            anchors.right: parent.right
-            anchors.rightMargin: 22
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: page.width < 950 ? 4 : 12
-            Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                width: 286; height: 40; radius: 12; color: "#eef2fa"
-                enabled: page.idle && !session.account.busy
-                Row {
-                    anchors.centerIn: parent
-                    RemoteButton {
-                        objectName: "accountMode"
-                        text: "我的设备"; width: 96; height: 34; font.pixelSize: 14
-                        kind: page.accountMode ? "primary" : "quiet"
-                        onClicked: {
-                            page.accountMode = true
-                            relaySecret.clear()
-                            codeInput.clear()
-                            session.clearNotice()
-                        }
-                        Rectangle {
-                            visible: session.account.online
-                            x: 7; y: 14; width: 6; height: 6; radius: 3
-                            color: page.accountMode ? "#62f5c3" : "#099b75"
-                        }
-                    }
-                    RemoteButton {
-                        objectName: "lanMode"
-                        text: "局域网"; width: 90; height: 34; font.pixelSize: 14
-                        kind: !page.accountMode && !page.relayMode ? "primary" : "quiet"
-                        onClicked: page.changeMode(false)
-                    }
-                    RemoteButton {
-                        objectName: "relayMode"
-                        text: "公网中继"; width: 94; height: 34; font.pixelSize: 14
-                        kind: !page.accountMode && page.relayMode ? "primary" : "quiet"
-                        onClicked: page.changeMode(true)
+        Rectangle {
+            visible: page.idle && !page.advanced
+            anchors.centerIn: parent
+            width: 292; height: 46; radius: 14; color: "#eef2fa"
+            enabled: !session.account.busy
+            Row {
+                anchors.centerIn: parent
+                spacing: 4
+                RemoteButton {
+                    objectName: "accountMode"
+                    text: "我的设备"; symbol: "monitor"; width: 140; height: 38; font.pixelSize: 15
+                    kind: page.accountMode ? "primary" : "quiet"
+                    onClicked: page.home(true)
+                }
+                RemoteButton {
+                    objectName: "assistMode"
+                    text: "远程协助"; symbol: "partner"; width: 140; height: 38; font.pixelSize: 15
+                    kind: !page.accountMode ? "primary" : "quiet"
+                    onClicked: page.home(false)
+                    Rectangle {
+                        visible: session.account.assistanceEnabled
+                        x: 124; y: 16; width: 6; height: 6; radius: 3
+                        color: page.accountMode ? "#099b75" : "#62f5c3"
                     }
                 }
             }
-            RemoteButton {
-                objectName: "deviceButton"
-                text: "地址簿"; kind: "quiet"
-                enabled: page.idle && !session.account.busy
-                anchors.verticalCenter: parent.verticalCenter
-                onClicked: devices.open()
-            }
-            RemoteButton {
-                objectName: "mediaButton"
-                text: "画面设置"; kind: "quiet"
-                enabled: page.idle
-                anchors.verticalCenter: parent.verticalCenter
-                onClicked: media.open()
-            }
+        }
+        Row {
+            visible: page.idle && !page.advanced
+            anchors.right: parent.right; anchors.rightMargin: 22
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
             Rectangle {
-                width: 1; height: 18; color: "#dce3ef"
+                width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter
+                color: session.account.online ? "#0ba67e" : "#acb9ce"
+            }
+            Text {
+                width: Math.min(implicitWidth, page.width < 925 ? 88 : 135)
                 anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight; textFormat: Text.PlainText
+                text: session.account.online ? session.account.user : session.account.busy ? "登录中…" : "未登录"
+                font.pixelSize: 14; color: "#465c7c"
             }
             RemoteButton {
-                objectName: "helpButton"
-                anchors.verticalCenter: parent.verticalCenter
-                symbol: "help"
-                text: "使用帮助"
-                kind: "quiet"
-                onClicked: page.helpRequested()
+                objectName: "settingsButton"
+                text: "设置"; symbol: "gear"; kind: "quiet"
+                enabled: !session.account.busy
+                onClicked: menu.open()
             }
+        }
+        Row {
+            visible: page.advanced && page.idle
+            anchors.centerIn: parent
+            spacing: 4
+            RemoteButton {
+                objectName: "lanMode"; text: "局域网直连"
+                kind: !page.serverMode && !page.relayMode ? "primary" : "quiet"
+                height: 38; font.pixelSize: 14; onClicked: page.changeMode(false)
+            }
+            RemoteButton {
+                objectName: "relayMode"; text: "公网中继"
+                kind: !page.serverMode && page.relayMode ? "primary" : "quiet"
+                height: 38; font.pixelSize: 14; onClicked: page.changeMode(true)
+            }
+            RemoteButton {
+                objectName: "serverMode"; text: "自定义服务器"
+                kind: page.serverMode ? "primary" : "quiet"
+                height: 38; font.pixelSize: 14; onClicked: page.showServer()
+            }
+        }
+        Row {
+            visible: page.advanced && page.idle
+            anchors.right: parent.right; anchors.rightMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+            RemoteButton {
+                objectName: "deviceButton"; visible: !page.serverMode
+                text: "地址簿"; kind: "quiet"; onClicked: devices.open()
+            }
+            RemoteButton {
+                objectName: "backHome"; text: "返回"; symbol: "back"; kind: "link"
+                onClicked: page.home(page.accountMode)
+            }
+        }
+        Popup {
+            id: menu; objectName: "settingsMenu"
+            x: bar.width - width - 22; y: bar.height - 6
+            width: 202; height: menuColumn.implicitHeight + 16
+            padding: 8; focus: true; modal: true
+            background: Rectangle { color: "white"; radius: 14; border.color: "#d6e2f5" }
+            Overlay.modal: Rectangle { color: "#19182c54" }
+            component Option: RemoteButton {
+                width: 186; height: 42; font.pixelSize: 15; kind: "quiet"
+            }
+            Column {
+                id: menuColumn; spacing: 2
+                Option {
+                    objectName: "generalButton"; text: "常规设置"
+                    onClicked: { menu.close(); preferences.show(text) }
+                }
+                Option {
+                    objectName: "mediaButton"; text: "画面设置"
+                    onClicked: { menu.close(); media.open() }
+                }
+                Option {
+                    objectName: "securityButton"; text: "安全设置"
+                    onClicked: { menu.close(); preferences.show(text) }
+                }
+                Option {
+                    objectName: "advancedButton"; text: "高级连接"
+                    onClicked: { menu.close(); page.changeMode(false) }
+                }
+                Rectangle { width: 186; height: 1; color: "#e1e8f4" }
+                Option {
+                    objectName: "updateButton"; text: "检查更新"; enabled: !!page.updater
+                    onClicked: { menu.close(); page.updateRequested() }
+                }
+                Option {
+                    objectName: "aboutButton"; text: "关于 Smart Remote"
+                    onClicked: { menu.close(); preferences.show(text) }
+                }
+                Option {
+                    objectName: "trayButton"; text: "收起到托盘"; visible: page.trayAvailable
+                    onClicked: { menu.close(); page.trayRequested() }
+                }
+            }
+        }
+        RemoteButton {
+            objectName: "sessionHelp"
+            visible: !page.idle
+            anchors.right: parent.right; anchors.rightMargin: 22
+            anchors.verticalCenter: parent.verticalCenter
+            symbol: "help"; text: "使用帮助"; kind: "quiet"
+            onClicked: page.helpRequested()
         }
     }
 
@@ -192,12 +290,23 @@ Item {
         AccountPanel {
             id: accountPanel
             anchors.fill: parent
-            visible: page.idle && page.accountMode
+            visible: page.idle && !page.advanced && page.accountMode
             pad: page.pad
+            onServerRequested: page.showServer()
+        }
+        AssistPanel {
+            anchors.fill: parent
+            visible: page.idle && !page.advanced && !page.accountMode
+            onLoginRequested: page.home(true)
+        }
+        ServerPanel {
+            anchors.fill: parent
+            visible: page.idle && page.advanced && page.serverMode
+            onSaved: { page.home(true); session.inform("已保存服务器设置") }
         }
         Rectangle {
             id: hostCard
-            visible: !accountPanel.visible
+            visible: page.showManual
             width: Math.round((parent.width - 24) * 0.48)
             height: parent.height
             radius: 21
@@ -227,7 +336,7 @@ Item {
                     text: page.pending && session.elevated ?
                           "管理员模式下，允许控制后对方可操作高权限窗口，临时切换主屏分辨率。仅查看不允许这些操作。" :
                           page.pending ? "允许控制后，对方可操作键鼠并临时切换主屏分辨率。仅查看不允许这些操作。" :
-                          page.sharing && session.trustedPeer && !session.elevated ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
+                          page.sharing && session.trustedPeer ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
                           page.listening ? "把右侧的地址和连接码发给可信任的人。" :
                           page.sharing ? (session.controlAllowed ? "对方可查看主屏幕并操作鼠标和键盘。" : "对方仅可查看主屏幕。") :
                           page.registering ? "注册成功后将生成本次邀请。" :
@@ -368,7 +477,7 @@ Item {
 
         Rectangle {
             id: rightCard
-            visible: !accountPanel.visible
+            visible: page.showManual
             anchors.left: hostCard.right
             anchors.leftMargin: 24
             anchors.right: parent.right
@@ -488,7 +597,8 @@ Item {
                     anchors.topMargin: 10
                     width: parent.width
                     wrapMode: Text.Wrap
-                    text: page.pending && session.accountSession ? "请核对同账号设备名称和 ID，陌生请求请拒绝。" :
+                    text: page.pending && page.assistance ? "临时验证码已使用，请核实协助者的设备 ID。本次授权仅对本次连接有效。" :
+                          page.pending && session.accountSession ? "请核对同账号设备名称和身份尾号，陌生请求请拒绝。" :
                           page.pending && session.viaRelay ? "下方为中继地址，请另行核实对方身份。" :
                           page.pending ? "请核对请求方的地址，陌生请求请直接拒绝。" :
                           page.sharing ? "你可以随时结束本次共享。" : "请保持窗口打开，也可以随时取消。"
@@ -529,18 +639,19 @@ Item {
                     CheckBox {
                         id: trustControl
                         objectName: "trustControl"
-                        visible: session.accountSession && !session.elevated
-                        text: "信任此设备，今后可免确认控制本机"
+                        visible: session.accountSession && !page.assistance
+                        text: session.elevated ? "信任此设备，今后免确认授予管理员控制" : "信任此设备，今后可免确认控制本机"
                         font.pixelSize: 14
                         palette.highlight: "#305fee"
                     }
                     RemoteButton {
                         objectName: "allowControl"
                         width: parent.width; symbol: "pointer"
-                        text: session.elevated ? "允许本次管理员控制" :
+                        text: session.elevated ? (trustControl.checked ? "授权管理员控制并信任" : "允许本次管理员控制") :
                               trustControl.checked ? "允许控制并信任此设备" : "允许查看和控制"
                         onClicked: session.approve(true, allowAudio.checked,
-                                                   session.accountSession && !session.elevated && trustControl.checked)
+                                                   trustControl.visible && !session.elevated && trustControl.checked,
+                                                   trustControl.visible && session.elevated && trustControl.checked)
                     }
                     RemoteButton {
                         objectName: "allowView"
@@ -623,8 +734,9 @@ Item {
             Note {
                 font.pixelSize: 13
                 text: session.accountSession ? session.routeLabel + "  ·  加密传输  ·  " +
-                          (session.trustedPeer && !session.elevated ? "已授权免确认控制" : "同账号连接") :
-                      page.idle && page.accountMode ? "自动连接  ·  局域网直连 → P2P 打洞 → 服务器中继" :
+                          (page.assistance ? "远程协助" : session.trustedPeer ? "已授权免确认控制" : "同账号连接") :
+                      page.idle && !page.advanced ? "自动连接  ·  局域网直连 → P2P 打洞 → 服务器中继" :
+                      page.idle && page.serverMode ? "高级连接  ·  服务器证书校验" :
                       (page.relayMode ? "自建中继" : "局域网直连") + "  ·  加密传输  ·  每次连接均需确认"
             }
         }
@@ -644,35 +756,29 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: 4
-            RemoteButton {
-                objectName: "adminButton"
-                visible: page.idle && !session.elevated
-                enabled: !session.account.busy
-                kind: "quiet"; text: "管理员模式"
-                font.pixelSize: 13; height: 32
-                onClicked: admin.open()
-            }
             Rectangle {
                 objectName: "adminBadge"
                 visible: session.elevated
-                width: badgeLabel.implicitWidth + 24; height: 32
-                radius: 10; color: "#ffedce"
+                width: 96; height: 30; radius: 10; color: "#ffedce"
+                anchors.verticalCenter: parent.verticalCenter
                 Note {
-                    id: badgeLabel
-                    anchors.centerIn: parent
-                    color: "#874406"; font.weight: Font.DemiBold; font.pixelSize: 13
-                    text: "管理员模式  ·  每次需确认"
+                    anchors.centerIn: parent; color: "#874406"
+                    font.weight: Font.DemiBold; font.pixelSize: 13; text: "管理员模式"
                 }
             }
             RemoteButton {
-                objectName: "updateButton"
-                visible: page.idle && !session.elevated && !!page.updater
-                readonly property bool available: !!page.updater && page.updater.phase === Updater.Available
-                kind: available ? "primary" : "link"
-                font.pixelSize: 13
-                height: 32
-                text: available ? "发现新版本  v" + page.updater.version : "检查更新"
+                objectName: "updateOffer"
+                visible: page.idle && !!page.updater && page.updater.phase === Updater.Available
+                kind: "link"; font.pixelSize: 13; height: 32
+                text: visible ? "新版本  v" + page.updater.version : ""
                 onClicked: page.updateRequested()
+            }
+            RemoteButton {
+                objectName: "helpButton"
+                visible: page.idle
+                symbol: "help"; text: "使用帮助"; kind: "quiet"
+                iconSize: 16; font.pixelSize: 13
+                onClicked: page.helpRequested()
             }
         }
     }
