@@ -15,6 +15,7 @@ constexpr int CodeLength = 24;
 const QByteArray Identity("SmartRemote/2");
 const QByteArray DisplayProtocol("smartremote-display/1");
 const QByteArray DesktopProtocol("smartremote-display/2");
+const QByteArray UpdateProtocol("smartremote-update/1");
 const QString Suite = QStringLiteral("ECDHE-PSK-CHACHA20-POLY1305");
 
 bool isPrivateV4(const QHostAddress &a)
@@ -97,7 +98,7 @@ bool configure(QSslSocket *socket, const QByteArray &key, bool server)
     config.setCiphers(QList<QSslCipher>{cipher});
     // Legacy peers reject unknown message types. Only use display requests
     // if both endpoints explicitly negotiated the extension during TLS.
-    config.setAllowedNextProtocols({DesktopProtocol, DisplayProtocol});
+    config.setAllowedNextProtocols({UpdateProtocol, DesktopProtocol, DisplayProtocol});
     config.setSslOption(QSsl::SslOptionDisableSessionTickets, true);
     config.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
     config.setSslOption(QSsl::SslOptionDisableSessionPersistence, true);
@@ -129,6 +130,11 @@ bool supportsDisplayLimit(const QSslSocket &socket)
 
 bool supportsDesktopMode(const QSslSocket &socket)
 {
-    return socket.sslConfiguration().nextNegotiatedProtocol() == DesktopProtocol;
+    return socket.sslConfiguration().nextNegotiatedProtocol() == DesktopProtocol || supportsPeerUpdate(socket);
+}
+
+bool supportsPeerUpdate(const QSslSocket &socket)
+{
+    return socket.sslConfiguration().nextNegotiatedProtocol() == UpdateProtocol;
 }
 }

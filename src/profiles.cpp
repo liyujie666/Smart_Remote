@@ -12,8 +12,7 @@
 #include <dpapi.h>
 #include <memory>
 
-namespace {
-QByteArray protect(QByteArray bytes, bool encrypt)
+QByteArray protectUserData(QByteArray bytes, bool encrypt)
 {
     DATA_BLOB input{DWORD(bytes.size()), reinterpret_cast<BYTE *>(bytes.data())}, output{};
     const auto ok = encrypt ?
@@ -26,6 +25,7 @@ QByteArray protect(QByteArray bytes, bool encrypt)
     return result;
 }
 
+namespace {
 using Key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
 Key keyFrom(const QByteArray &key, bool privateKey)
 {
@@ -49,7 +49,7 @@ bool Profiles::reload()
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 2 * 1024 * 1024) return false;
-    const auto obj = QJsonDocument::fromJson(protect(file.readAll(), false)).object();
+    const auto obj = QJsonDocument::fromJson(protectUserData(file.readAll(), false)).object();
     if (QByteArray::fromHex(obj["seed"].toString().toLatin1()).size() != 32) return false;
     if (!data.isEmpty() && obj["seed"] != data["seed"]) return false;
     data = obj;
@@ -59,7 +59,7 @@ bool Profiles::reload()
 bool Profiles::save(QJsonObject next)
 {
     QSaveFile file(path);
-    const auto bytes = protect(QJsonDocument(next).toJson(QJsonDocument::Compact), true);
+    const auto bytes = protectUserData(QJsonDocument(next).toJson(QJsonDocument::Compact), true);
     if (bytes.isEmpty() || bytes.size() > 2 * 1024 * 1024 || !file.open(QIODevice::WriteOnly) ||
         file.write(bytes) != bytes.size() || !file.commit()) return false;
     data = next;

@@ -76,15 +76,16 @@ int main(int argc, char *argv[])
     }
     const bool elevated = token.TokenIsElevated != 0;
     const bool adminWindow = app.arguments().contains("--admin-window");
+    bool resumeUpdate = app.arguments().contains("--resume-update") && !elevated;
     bool openUpdates = false, declined = false;
-    if (!check && !elevated && !adminWindow && !app.arguments().contains("--standard")
+    if (!check && !elevated && !adminWindow && !resumeUpdate && !app.arguments().contains("--standard")
         && Session::adminOnStart()) {
         HANDLE child = nullptr;
         if (launchAdministrator(nullptr, &child)) {
             if (!child) return 0;
             const auto release = qScopeGuard([child] { CloseHandle(child); });
             // Keep the original unelevated process idle, without a Session,
-            // listener or UI. Only a fixed exit code can request an update.
+            // listener or UI. Only fixed exit codes can request an update.
             QEventLoop wait;
             QWinEventNotifier notifier(child);
             QObject::connect(&notifier, &QWinEventNotifier::activated, &wait, [&] {
@@ -93,8 +94,12 @@ int main(int argc, char *argv[])
             });
             wait.exec();
             DWORD result = 0;
-            if (!GetExitCodeProcess(child, &result) || result != Updater::ReturnForUpdate) return 0;
-            openUpdates = true;
+            if (!GetExitCodeProcess(child, &result)) return 0;
+            if (result == Updater::ReturnForPeerUpdate) {
+                if (Updater::launchPrepared(GetProcessId(child))) return 0;
+                resumeUpdate = true; // retain the old client if the installer cannot start
+            } else if (result == Updater::ReturnForUpdate) openUpdates = true;
+            else return 0;
         } else declined = true;
     }
     Session session;
@@ -137,6 +142,10 @@ int main(int argc, char *argv[])
     Bridge bridge(session, *view, *window);
     app.setQuitOnLastWindowClosed(false);
     SystemTray tray(session, *window);
+    QObject::connect(session.peerUpdate(), &PeerUpdate::restartRequested, &updater, [&] {
+        if (!updater.commitRestart()) session.peerUpdate()->installationFailed();
+    }, Qt::QueuedConnection);
+    if (resumeUpdate) updater.resumeAfterUpdate();
     if (declined) session.inform(QStringLiteral("未获得管理员权限，本次以普通模式运行。"));
     if (openUpdates) QMetaObject::invokeMethod(window, "showUpdates", Qt::QueuedConnection);
     updater.startAutomaticChecks();

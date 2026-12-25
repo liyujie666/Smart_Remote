@@ -333,9 +333,12 @@ Item {
                     width: parent.width
                     wrapMode: Text.Wrap
                     color: page.pending && session.elevated ? "#934608" : page.muted
-                    text: page.pending && session.elevated ?
-                          "管理员模式下，允许控制后对方可操作高权限窗口，临时切换主屏分辨率。仅查看不允许这些操作。" :
-                          page.pending ? "允许控制后，对方可操作键鼠并临时切换主屏分辨率。仅查看不允许这些操作。" :
+                    readonly property bool updateAllowed: !!page.updater && page.updater.installed &&
+                                page.updater.allowPeerUpdates && (!session.elevated || page.updater.hasStandardLauncher)
+                    text: page.pending ? (session.elevated ?
+                          "管理员控制可操作高权限窗口并临时切换主屏分辨率。" :
+                          "允许控制后，对方可操作键鼠并临时切换主屏分辨率。") +
+                          (updateAllowed ? "对方还可发起官方更新并重连。" : "仅查看不允许这些操作。") :
                           page.sharing && session.trustedPeer ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
                           page.listening ? "把右侧的地址和连接码发给可信任的人。" :
                           page.sharing ? (session.controlAllowed ? "对方可查看主屏幕并操作鼠标和键盘。" : "对方仅可查看主屏幕。") :

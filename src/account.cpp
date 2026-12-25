@@ -160,6 +160,7 @@ void Account::close(const QString &reason)
     m_devices.clear();
     m_id.clear();
     m_number.clear();
+    m_updatePort = 0;
     m_manualBusy = m_accepting = false;
     resetCode();
     if (active()) m_session.finish(reason.isEmpty() ? tr("已退出登录") : reason);
@@ -197,6 +198,8 @@ void Account::handle(const QJsonObject &msg)
         m_number = msg["number"].toString();
         if (!m_number.isEmpty() && !validNumber(m_number)) return close(tr("服务器返回的设备号无效。"));
         m_id = msg["id"].toString();
+        const auto updatePort = msg["updatePort"].toInt();
+        m_updatePort = updatePort > 0 && updatePort <= 65535 ? quint16(updatePort) : 0;
         m_pulse.start(10000);
         m_timeout = QDeadlineTimer(31000);
         if (!m_profiles.remember({{"pin", m_pin}, {"server", m_server}, {"user", m_user}, {"name", m_name}}))
@@ -234,7 +237,9 @@ void Account::handle(const QJsonObject &msg)
     } else if (m_route && msg["sid"] == m_sid) {
         if (op == "end") {
             m_sid.clear();
-            m_session.finish(msg["message"].toString());
+            if (!m_session.m_peerUpdate.recover()) m_session.finish(msg["message"].toString());
+        } else if (op == "updateRoom") {
+            emit updateRoomReady(msg["accepted"].toBool());
         } else m_route->message(msg);
     }
 }
@@ -396,6 +401,20 @@ void Account::begin(const QJsonObject &msg)
 }
 
 QString Account::stage() const { return m_route ? m_route->stage() : QString(); }
+
+QString Account::updateRelay() const
+{
+    if (!m_socket || !m_updatePort) return {};
+    return m_socket->peerAddress().toString() + ':' + QString::number(m_updatePort);
+}
+
+bool Account::reserveUpdateRoom(const QByteArray &room, const QByteArray &key)
+{
+    if (!m_host || !m_route || updateRelay().isEmpty() || room.size() != 32 || key.size() != 32)
+        return false;
+    send({{"op", "updateRoom"}, {"sid", m_sid}, {"room", hex(room)}, {"key", hex(key)}});
+    return true;
+}
 
 void Account::end()
 {

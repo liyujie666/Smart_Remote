@@ -57,6 +57,14 @@ Popup {
                 font.pixelSize: 15; palette.highlight: "#305fee"
                 onToggled: dialog.updater.automatic = checked
             }
+            CheckBox {
+                objectName: "allowPeerUpdates"
+                visible: !!dialog.updater && dialog.updater.installed
+                text: "允许已获控制权限的对方发起官方更新并重连"
+                checked: !!dialog.updater && dialog.updater.allowPeerUpdates
+                font.pixelSize: 15; palette.highlight: "#305fee"
+                onToggled: dialog.updater.allowPeerUpdates = checked
+            }
             RemoteButton {
                 objectName: "adminButton"
                 visible: !session.elevated

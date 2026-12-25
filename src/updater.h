@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QFile>
+#include <QJsonObject>
 #include <QObject>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -24,6 +25,7 @@ struct Release {
 };
 
 bool trustedUrl(const QUrl &url);
+bool validVersion(const QString &version);
 bool newer(const QString &candidate, const QString &current);
 std::optional<Release> parseManifest(const QByteArray &signedData);
 }
@@ -40,6 +42,7 @@ class Updater final : public QObject {
     Q_PROPERTY(qint64 size READ size NOTIFY changed)
     Q_PROPERTY(qint64 received READ received NOTIFY changed)
     Q_PROPERTY(bool automatic READ automatic WRITE setAutomatic NOTIFY automaticChanged)
+    Q_PROPERTY(bool allowPeerUpdates READ allowPeerUpdates WRITE setAllowPeerUpdates NOTIFY automaticChanged)
 public:
     enum Phase { Idle, Checking, Current, Available, Downloading, Ready, Failed };
     Q_ENUM(Phase)
@@ -53,12 +56,18 @@ public:
     bool patch() const { return m_patch; }
     bool installed() const { return !m_runtime.isEmpty(); }
     static constexpr int ReturnForUpdate = 70;
+    static constexpr int ReturnForPeerUpdate = 71;
+    static bool launchPrepared(qint64 sourcePid);
+    bool commitRestart();
+    void resumeAfterUpdate();
     bool hasStandardLauncher() const { return m_launcher; }
     void setHasStandardLauncher(bool enabled) { m_launcher = enabled; }
     Q_INVOKABLE void returnForUpdate();
     qint64 size() const { return asset().size; }
     qint64 received() const { return m_received; }
     bool automatic() const { return m_automatic; }
+    bool allowPeerUpdates() const { return m_allowPeerUpdates; }
+    void setAllowPeerUpdates(bool enabled);
     void setAutomatic(bool enabled);
     void startAutomaticChecks();
     Q_INVOKABLE void check();
@@ -72,6 +81,12 @@ signals:
 
 private:
     friend class UpdateTests;
+    friend class PeerUpdateTests;
+    friend class UiTests;
+    friend class PeerUpdate;
+    void checkPeerVersion(const QString &target);
+    bool prepareRestart(const QJsonObject &resume);
+    void abandonPeerUpdate();
     const updates::Asset &asset() const { return m_patch ? m_release.patch : m_release.setup; }
     void setPhase(Phase phase);
     void fail(const QString &message);
@@ -90,6 +105,9 @@ private:
     Phase m_phase = Idle;
     bool m_automatic = true, m_patch = false;
     bool m_launcher = false;
+    bool m_allowPeerUpdates = true;
+    QString m_peerTarget;
+    bool m_prepared = false;
     qint64 m_received = 0;
     std::unique_ptr<QTemporaryDir> m_dir;
     QFile m_file;

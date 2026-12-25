@@ -9,6 +9,12 @@ bool validSize(Type type, quint32 size)
     switch (type) {
     case Type::Frame: return size > 0 && size <= MaxJpeg;
     case Type::Grant: return size == 1;
+    case Type::HostVersion: return size >= 6 && size <= 18; // availability + numeric version
+    case Type::RequestUpdate: return size >= 5 && size <= 17;
+    case Type::UpdateStatus: return size == 2;
+    case Type::Restart: return size == 24; // fresh single-use PSK, inside the existing TLS session
+    case Type::RestartAck:
+        return size == 0;
     case Type::DisplayLimit:
     case Type::DesktopMode: return size == 4;
     case Type::DesktopResult: return size == 9; // requested + actual dimensions + success

@@ -2,6 +2,9 @@
 #include <QJsonObject>
 #include <QVariantList>
 
+// Windows user-bound storage for the account profile and short-lived update handoff.
+QByteArray protectUserData(QByteArray bytes, bool encrypt);
+
 // One DPAPI-protected installation seed. Identities and grants are scoped to
 // the pinned server certificate and the canonical account name.
 class Profiles {

@@ -169,7 +169,7 @@ try {
         $env:QML_IMPORT_PATH = "$QtRoot\qml"
         $env:QT_QPA_FONTDIR = "$env:WINDIR\Fonts"
         $env:SR_TEST_RELEASE_DIR = $outRoot
-        & ctest --test-dir $build -R '^(update|ui)_tests$' --output-on-failure
+        & ctest --test-dir $build -R '^(update|peerupdate|ui)_tests$' --output-on-failure
         Assert-RemoteExit 'Signed release and update UI tests'
         & "$PSScriptRoot\release\Test-Installer.ps1" -OutputDir $outRoot
         $env:PATH = $savedEnv['PATH']

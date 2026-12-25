@@ -12,6 +12,8 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QLockFile>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QVersionNumber>
@@ -36,10 +38,19 @@ QString updateCache()
     return QDir::tempPath() + "/SmartRemote-Updates";
 }
 
-bool validVersion(const QString &version)
+QString handoffPath()
 {
-    static const QRegularExpression pattern(R"(\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}\z)");
-    return pattern.match(version).hasMatch();
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/session-update.dat";
+}
+
+QJsonObject pendingUpdate()
+{
+    QFile file(handoffPath());
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 65536) return {};
+    const auto data = QJsonDocument::fromJson(protectUserData(file.readAll(), false)).object();
+    const auto left = data["expires"].toInteger() - QDateTime::currentMSecsSinceEpoch();
+    if (left <= 0 || left > 120000 || data["format"] != "SmartRemote/session/1") return {};
+    return data;
 }
 
 QByteArray digest(const QString &text)
@@ -82,6 +93,12 @@ bool authentic(const QByteArray &payload, QByteArray signature)
     BCryptCloseAlgorithmProvider(algorithm, 0);
     return ok;
 }
+}
+
+bool updates::validVersion(const QString &version)
+{
+    static const QRegularExpression pattern(R"(\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}\z)");
+    return pattern.match(version).hasMatch();
 }
 
 bool updates::trustedUrl(const QUrl &url)
@@ -130,6 +147,8 @@ Updater::Updater(Session &session, QNetworkAccessManager *network)
       m_runtime(installedRuntime())
 {
     m_automatic = QSettings(updateSettings(), QSettings::IniFormat).value("automatic", true).toBool();
+    m_allowPeerUpdates = QSettings(updateSettings(), QSettings::IniFormat).value("allowPeerUpdates", true).toBool();
+    session.peerUpdate()->setUpdater(this);
     connect(&session, &Session::stateChanged, this, [this] {
         if (m_session.state() != Session::Idle) cancel();
     });
@@ -137,7 +156,24 @@ Updater::Updater(Session &session, QNetworkAccessManager *network)
 
 Updater::~Updater()
 {
+    m_session.peerUpdate()->setUpdater(nullptr);
+    abandonPeerUpdate();
     resetTransfer();
+}
+
+void Updater::setAllowPeerUpdates(bool enabled)
+{
+    if (m_session.state() != Session::Idle || enabled == m_allowPeerUpdates) return;
+    QSettings settings(updateSettings(), QSettings::IniFormat);
+    settings.setValue("allowPeerUpdates", enabled);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        m_session.inform(tr("无法保存更新偏好，请检查本机写入权限。"));
+        emit automaticChanged();
+        return;
+    }
+    m_allowPeerUpdates = enabled;
+    emit automaticChanged();
 }
 
 void Updater::setAutomatic(bool enabled)
@@ -150,6 +186,9 @@ void Updater::setAutomatic(bool enabled)
 
 void Updater::startAutomaticChecks()
 {
+    QLockFile lock(handoffPath() + ".lock");
+    if (!m_session.elevated() && lock.tryLock(0) && pendingUpdate().isEmpty())
+        QFile::remove(handoffPath());
     // A launched installer is locked until its wizard exits. Only clean our own old downloads.
     const QDir cache(updateCache());
     const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-1);
@@ -191,6 +230,7 @@ void Updater::resetTransfer()
 
 void Updater::cancel()
 {
+    if (!m_peerTarget.isEmpty()) return;
     if (m_phase != Checking && m_phase != Downloading && m_phase != Ready) return;
     resetTransfer();
     setPhase(m_phase == Checking ? Idle : Available);
@@ -222,8 +262,12 @@ void Updater::returnForUpdate()
 
 void Updater::download()
 {
-    if (m_session.elevated()) return fail(tr("请切换到普通模式下载和安装更新。"));
-    if (m_session.state() != Session::Idle || m_phase != Available) return;
+    if (m_peerTarget.isEmpty()) {
+        if (m_session.elevated()) return fail(tr("请切换到普通模式下载和安装更新。"));
+        if (m_session.state() != Session::Idle) return;
+    } else if (m_session.state() != Session::Sharing || !m_session.controlAllowed()
+               || (m_session.elevated() && !m_launcher) || !installed() || !m_allowPeerUpdates) return;
+    if (m_phase != Available) return;
     if (!QDir().mkpath(updateCache())) return fail(tr("无法创建更新缓存目录。"));
     m_dir = std::make_unique<QTemporaryDir>(updateCache() + "/package-XXXXXX");
     m_file.setFileName(m_dir->filePath(m_patch ? Patch : Setup));
@@ -294,10 +338,13 @@ void Updater::finish()
     m_reply = nullptr;
     if (m_phase == Checking) {
         const auto release = updates::parseManifest(m_manifest);
-        m_manifest.clear();
+        if (m_peerTarget.isEmpty()) m_manifest.clear();
         m_received = 0;
         if (!release) return fail(tr("更新清单格式或签名无效，已拒绝更新。"));
-        if (!updates::newer(release->version, QCoreApplication::applicationVersion()))
+        if (!m_peerTarget.isEmpty() && release->version != m_peerTarget)
+            return fail(tr("签名版本与请求的版本不一致。"));
+        if (!updates::newer(release->version, m_peerTarget.isEmpty() ? QCoreApplication::applicationVersion()
+                                                                    : m_session.peerUpdate()->localVersion()))
             return setPhase(Current);
         m_release = *release;
         m_patch = installed() && m_runtime == m_release.runtime;
@@ -310,6 +357,7 @@ void Updater::finish()
 
 void Updater::install()
 {
+    if (!m_peerTarget.isEmpty()) return;
     if (m_session.elevated()) return fail(tr("请切换到普通模式安装更新。"));
     if (m_phase != Ready || m_session.state() != Session::Idle) return;
     // Block replacement between the final on-disk check and process creation.
@@ -322,4 +370,118 @@ void Updater::install()
     if (!started) return fail(tr("校验或启动安装程序失败，当前版本可继续使用。"));
     m_dir->setAutoRemove(false);
     QCoreApplication::quit();
+}
+
+void Updater::checkPeerVersion(const QString &target)
+{
+    if (!installed() || !m_allowPeerUpdates || (m_session.elevated() && !m_launcher)
+        || m_session.state() != Session::Sharing || !m_session.controlAllowed()
+        || m_reply || !m_peerTarget.isEmpty()
+        || !updates::newer(target, m_session.peerUpdate()->localVersion())) return;
+    m_peerTarget = target;
+    m_phase = Checking;
+    m_error.clear();
+    m_patch = false;
+    m_release = {};
+    fetch(QUrl(Releases + "download/v" + target + "/SmartRemote-Windows-x64.json"));
+}
+
+void Updater::abandonPeerUpdate()
+{
+    if (m_peerTarget.isEmpty()) return;
+    if (m_prepared) QFile::remove(handoffPath());
+    m_prepared = false;
+    m_peerTarget.clear();
+    resetTransfer();
+    m_release = {};
+    setPhase(Idle);
+}
+
+bool Updater::prepareRestart(const QJsonObject &resume)
+{
+    if (m_phase != Ready || !m_dir || m_peerTarget.isEmpty() || m_prepared ||
+        m_session.state() != Session::Sharing || !m_session.controlAllowed()) return false;
+    if (!QDir().mkpath(QFileInfo(handoffPath()).absolutePath())) return false;
+    QLockFile lock(handoffPath() + ".lock");
+    if (!lock.tryLock(0) || !pendingUpdate().isEmpty()) return false;
+    // The installer receives only a fixed switch. No account passwords,
+    // invitation codes or file paths from the viewer enter a command line.
+    const QJsonObject job{{"format", "SmartRemote/session/1"}, {"resume", resume},
+        {"pid", QCoreApplication::applicationPid()}, {"target", m_peerTarget},
+        {"source", m_session.peerUpdate()->localVersion()},
+        {"expires", QDateTime::currentMSecsSinceEpoch() + 120000},
+        {"manifest", QString::fromLatin1(m_manifest.toBase64())},
+        {"package", QDir(m_dir->path()).dirName()}};
+    const auto bytes = protectUserData(QJsonDocument(job).toJson(QJsonDocument::Compact), true);
+    QSaveFile file(handoffPath());
+    m_prepared = !bytes.isEmpty() && file.open(QIODevice::WriteOnly)
+        && file.write(bytes) == bytes.size() && file.commit();
+    return m_prepared;
+}
+
+bool Updater::launchPrepared(qint64 sourcePid)
+{
+    // Reopen and verify the package in the unelevated process even when a
+    // privileged window did the download. Never run a peer-supplied path.
+    TOKEN_ELEVATION token{};
+    DWORD returned = 0;
+    if (!GetTokenInformation(GetCurrentProcessToken(), TokenElevation, &token, sizeof(token), &returned)
+        || token.TokenIsElevated) return false;
+    const auto job = pendingUpdate();
+    const auto runtime = installedRuntime();
+    const auto package = job["package"].toString();
+    static const QRegularExpression pattern(R"(\Apackage-[A-Za-z0-9]{6}\z)");
+    if (runtime.isEmpty() || sourcePid <= 0 || job["pid"].toInteger() != sourcePid ||
+        !pattern.match(package).hasMatch()) return false;
+    const auto release = updates::parseManifest(QByteArray::fromBase64(job["manifest"].toString().toLatin1()));
+    if (!release || release->version != job["target"].toString() ||
+        !updates::newer(release->version, QCoreApplication::applicationVersion())) return false;
+    const bool patch = runtime == release->runtime;
+    const auto &asset = patch ? release->patch : release->setup;
+    const QDir dir(updateCache() + '/' + package);
+    const auto fileName = dir.filePath(patch ? Patch : Setup);
+    const auto path = QDir::toNativeSeparators(fileName).toStdWString();
+    HANDLE lock = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (lock == INVALID_HANDLE_VALUE) return false;
+    QFile file(fileName);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const bool started = file.open(QIODevice::ReadOnly) && file.size() == asset.size &&
+        hash.addData(&file) && hash.result() == asset.sha256 &&
+        QProcess::startDetached(fileName, {"/S", "/RESUME"}, dir.path());
+    CloseHandle(lock);
+    return started;
+}
+
+bool Updater::commitRestart()
+{
+    if (!m_prepared || !m_dir || m_session.state() != Session::Sharing ||
+        !m_session.controlAllowed() || (m_session.elevated() && !m_launcher)) return false;
+    if (!m_session.elevated() && !launchPrepared(QCoreApplication::applicationPid())) return false;
+    m_dir->setAutoRemove(false);
+    m_prepared = false;
+    m_peerTarget.clear();
+    // This exit is already authorized by the update action. Do not open
+    // the tray's interactive confirmation while the installer waits.
+    QCoreApplication::exit(m_session.elevated() ? ReturnForPeerUpdate : 0);
+    return true;
+}
+
+void Updater::resumeAfterUpdate()
+{
+    QLockFile lock(handoffPath() + ".lock");
+    if (m_session.elevated() || !installed() || !lock.tryLock(100)) return;
+    const auto job = pendingUpdate();
+    const auto version = m_session.peerUpdate()->localVersion();
+    const auto release = updates::parseManifest(QByteArray::fromBase64(job["manifest"].toString().toLatin1()));
+    if (!QFile::remove(handoffPath()) || !m_allowPeerUpdates || !release ||
+        job["target"] != release->version || !updates::newer(release->version, job["source"].toString()) ||
+        (version != release->version && version != job["source"].toString())) {
+        m_session.inform(tr("更新重连已失效，请重新发起连接。"));
+        return;
+    }
+    const auto desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (desktop) CloseDesktop(desktop);
+    if (!desktop || !m_session.peerUpdate()->restore(job["resume"].toObject(), job["expires"].toInteger()))
+        m_session.inform(tr("暂时无法恢复更新前的连接，请重新发起连接。"));
 }

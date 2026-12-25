@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.7.3 LANGUAGES CXX)
+project(SmartRemote VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +59,7 @@ add_library(remote_core STATIC
     src/profiles.cpp src/profiles.h
     src/filetransfer.cpp src/filetransfer.h
     src/updater.cpp src/updater.h src/updatekey.h
+    src/peerupdate.cpp src/peerupdate.h
 )
 set(SMART_REMOTE_SERVER "10.85.251.230:45875" CACHE STRING "Hub hostname or IPv4, optionally with signal port")
 set(SMART_REMOTE_PIN "1dee7d9580829e39dc9f1c0cf0aabe00010493105f673e2b07bdcc5489fc4c82" CACHE STRING "Hub SHA-256 certificate fingerprint (hex)")
@@ -69,7 +70,8 @@ if(SMART_REMOTE_SERVER OR SMART_REMOTE_PIN)
         message(FATAL_ERROR "Set both SMART_REMOTE_SERVER and a 64-digit SMART_REMOTE_PIN")
     endif()
 endif()
-target_compile_definitions(remote_core PRIVATE SMART_REMOTE_SERVER="${SMART_REMOTE_SERVER}"
+target_compile_definitions(remote_core PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}"
+                                               SMART_REMOTE_SERVER="${SMART_REMOTE_SERVER}"
                                                SMART_REMOTE_PIN="${SMART_REMOTE_PIN}")
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
@@ -100,13 +102,14 @@ qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    foreach(suite remote video audio filetransfer feature punch account directory update)
+    foreach(suite remote video audio filetransfer feature punch account directory update peerupdate)
         qt_add_executable(${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(${suite}_tests PRIVATE remote_core Qt6::Test)
         add_test(NAME ${suite}_tests COMMAND ${suite}_tests)
     endforeach()
     target_link_libraries(feature_tests PRIVATE remote_relay)
     target_link_libraries(account_tests PRIVATE remote_relay)
+    target_link_libraries(peerupdate_tests PRIVATE remote_relay)
     target_link_libraries(directory_tests PRIVATE remote_relay Qt6::Sql)
 
     qt_add_executable(nativeinput_tests tests/nativeinput_tests.cpp)

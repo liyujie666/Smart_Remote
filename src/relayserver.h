@@ -12,6 +12,7 @@ public:
     explicit RelayServer(QByteArray adminKey);
     ~RelayServer() override;
     void allow(QByteArray room, QByteArray registrationKey);
+    bool reserveUpdate(const QByteArray &room, const QByteArray &registrationKey);
     void remove(QByteArray room);
 private:
     friend class RelayPeer;

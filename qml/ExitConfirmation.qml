@@ -51,7 +51,7 @@ Popup {
         }
         Text {
             width: parent.width; wrapMode: Text.Wrap
-            text: (session.controlAllowed ? "已暂停远程键鼠，" : "") +
+            text: (session.controlAllowed ? "远程控制仍可使用，" : "") +
                   session.exitRemaining + " 秒后自动取消退出。"
             font.pixelSize: 14; color: "#526582"
         }

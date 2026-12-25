@@ -17,4 +17,5 @@ bool configure(QSslSocket *socket, const QByteArray &key, bool server);
 bool verified(const QSslSocket &socket);
 bool supportsDisplayLimit(const QSslSocket &socket);
 bool supportsDesktopMode(const QSslSocket &socket);
+bool supportsPeerUpdate(const QSslSocket &socket);
 }

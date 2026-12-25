@@ -73,6 +73,7 @@ struct Call {
     QDeadlineTimer timeout{6000};
     QByteArray punchKey, room;
     bool announced = false, hostUp = false, viewerUp = false;
+    bool updateReserved = false;
 
     void both(const QJsonObject &msg) const
     {
@@ -304,7 +305,8 @@ struct Directory::Impl {
         p->expiry = QDeadlineTimer(HeartbeatMs);
         online.insert(user + '/' + p->id, p);
         if (!p->number.isEmpty()) byNumber.insert(p->number, p);
-        p->send({{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number}});
+        p->send({{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number},
+                 {"updatePort", int(relay.serverPort())}});
         broadcast(user);
         return true;
     }
@@ -450,13 +452,26 @@ struct Directory::Impl {
             if (!allow("call:" + p->user, 24)) return p->errorReply("请求过于频繁，请稍后重试。");
             return start(host, p, false);
         }
-        if (op != "end" && op != "lan" && op != "ready" && op != "next" && op != "connected")
+        if (op != "end" && op != "lan" && op != "ready" && op != "next" && op != "connected"
+            && op != "updateRoom")
             return p->fail("不支持的消息。");
         const auto sid = msg["sid"].toString();
         if (binary(sid).isEmpty()) return p->fail("无效的会话编号。");
         if (sid != p->sid) return; // late fallback / close of a previous attempt
         auto &call = calls.find(sid).value();
         if (op == "end") return end(sid, p, "对方已结束连接。");
+        if (op == "updateRoom") {
+            // A committed host may reserve one short-lived relay slot. It
+            // survives this call ending, never grants an account login and
+            // does not reveal the new desktop PSK to the directory.
+            const auto room = binary(msg["room"].toString());
+            const auto key = binary(msg["key"].toString());
+            const bool ok = call.stage == "committed" && call.host == p && !call.updateReserved
+                && !room.isEmpty() && !key.isEmpty() && allow("update:" + p->user, 6)
+                && relay.reserveUpdate(room, key);
+            if (ok) call.updateReserved = true;
+            return p->send({{"op", "updateRoom"}, {"sid", sid}, {"accepted", ok}});
+        }
         if (call.stage == "committed") return;
         if (op == "lan") {
             if (call.stage != "lan") return;

@@ -25,6 +25,7 @@ VIAddVersionKey "FileVersion" "${Version}"
 VIAddVersionKey "LegalCopyright" "Smart Remote contributors"
 
 Var StageOnly
+Var ResumeSession
 Var NewPath
 Var OldPath
 !ifndef Patch
@@ -58,6 +59,7 @@ Function .onInit
     SetRegView 64
     SetShellVarContext current
     StrCpy $StageOnly 0
+    StrCpy $ResumeSession 0
     ; Isolated package verification: no registry entries or shortcuts.
     ${GetParameters} $0
     ClearErrors
@@ -70,6 +72,15 @@ Function .onInit
         StrCpy $StageOnly 1
     ${Else}
         StrCpy $INSTDIR "${Root}"
+        ClearErrors
+        ${GetOptions} $0 "/RESUME" $1
+        ${IfNot} ${Errors}
+            IfSilent +2
+            Abort
+            IfFileExists "$INSTDIR\app\runtime.id" +2
+            Abort
+            StrCpy $ResumeSession 1
+        ${EndIf}
     ${EndIf}
 FunctionEnd
 
@@ -91,11 +102,23 @@ Section "Smart Remote"
         Goto failed
     ${EndIf}
     ${If} $StageOnly == 0
+        StrCpy $2 100
+    waitForClient:
         System::Call 'kernel32::OpenMutexW(i 0x100000,i0,w "Local\SmartRemote.Client.69D57CD1") p.r0'
         ${If} $0 != 0
             System::Call 'kernel32::CloseHandle(p r0)'
+            ${If} $ResumeSession == 1
+            ${AndIf} $2 > 0
+                IntOp $2 $2 - 1
+                Sleep 100
+                Goto waitForClient
+            ${EndIf}
             StrCpy $Reason "请先退出已安装的 Smart Remote 客户端，再重新安装。"
             Goto failed
+        ${EndIf}
+        ${If} $ResumeSession == 1
+            ; Allow the Qt process to finish unloading its runtime.
+            Sleep 500
         ${EndIf}
     ${EndIf}
     ${If} ${FileExists} "$INSTDIR\app\SmartRemote.exe"
@@ -205,9 +228,15 @@ discard:
 !endif
 failed:
     MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
+    ${If} $ResumeSession == 1
+        Exec '"$INSTDIR\app\SmartRemote.exe" --standard --resume-update'
+    ${EndIf}
     SetErrorLevel 2
     Abort
 done:
+    ${If} $ResumeSession == 1
+        Exec '"$INSTDIR\app\SmartRemote.exe" --standard --resume-update'
+    ${EndIf}
 SectionEnd
 
 !ifndef Patch

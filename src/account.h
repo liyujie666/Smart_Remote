@@ -41,6 +41,8 @@ public:
     QString deviceNumber() const { return m_number; }
     bool assistanceEnabled() const { return m_accepting; }
     bool assistanceSession() const { return m_assist; }
+    QString updateRelay() const;
+    bool reserveUpdateRoom(const QByteArray &room, const QByteArray &key);
     QString verificationCode() const { return m_codeDeadline.hasExpired() ? QString() : m_code; }
     int codeRemaining() const { return int((m_codeDeadline.remainingTime() + 999) / 1000); }
     bool coolingDown() const { return m_cooling; }
@@ -64,8 +66,10 @@ signals:
     void changed();
     void assistanceChanged();
     void countdownChanged();
+    void updateRoomReady(bool accepted);
 private:
     friend class Session;
+    friend class PeerUpdate;
     void close(const QString &reason);
     void problem(const QString &reason);
     void resetCode();
@@ -90,6 +94,7 @@ private:
     QVariantList m_devices;
     CallRoute *m_route = nullptr;
     QString m_sid, m_peerId, m_peerName;
+    quint16 m_updatePort = 0;
     QByteArray m_peerKey;
     bool m_host = false;
     QString m_number, m_code, m_offer, m_target;

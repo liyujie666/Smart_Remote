@@ -28,7 +28,7 @@ QString preferencesPath()
 Session::Session() : Session(lan::interfaces(), wire::Port) { m_detectInterfaces = true; }
 
 Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &profile)
-    : m_endpoints(std::move(endpoints)), m_port(port), m_account(*this, profile)
+    : m_endpoints(std::move(endpoints)), m_port(port), m_account(*this, profile), m_peerUpdate(*this)
 {
     m_showStreamStats = QSettings(preferencesPath(), QSettings::IniFormat).value("showStreamStats", true).toBool();
     m_clock.start();
@@ -169,6 +169,7 @@ void Session::copy(const QString &text)
 void Session::transition(State next)
 {
     m_state = next;
+    if (next == Idle) m_peerUpdate.reset();
     cancelExit();
     m_since = m_clock.elapsed();
     m_lastPeer = m_sampleAt = m_since;
@@ -235,10 +236,11 @@ void Session::connectRelay(const QString &address, const QString &code, const QB
         return;
     }
     m_relay = endpoint->display();
-    if (host) m_code = code;
-    else m_peer = m_relay;
+    if (host) m_code = m_peerUpdate.restoring() ? QString{} : code;
+    else if (!m_peerUpdate.reconnecting()) m_peer = m_relay;
     m_route = Challenge;
     m_adminKey = key;
+    if (host) m_peerUpdate.m_registration = key;
     m_room = relay::room(secret);
     clearNotice();
     attach(socket);
@@ -340,8 +342,9 @@ void Session::incoming(qintptr fd)
 {
     auto *socket = new QSslSocket(this);
     if (!socket->setSocketDescriptor(fd) || m_state != Listening || m_socket
-        || !m_local.accepts(socket->peerAddress())
-        || !lan::configure(socket, lan::normalizeCode(m_code), true)) {
+        || (m_peerUpdate.restoring() ? socket->peerAddress().toString() != m_peerUpdate.m_expectedPeer
+                                     : !m_local.accepts(socket->peerAddress()))
+        || !lan::configure(socket, m_peerUpdate.restoring() ? m_peerUpdate.m_key : lan::normalizeCode(m_code), true)) {
         socket->abort();
         socket->deleteLater();
         return;
@@ -367,12 +370,21 @@ void Session::encrypted()
         return;
     }
     m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    if ((m_peerUpdate.restoring() || m_peerUpdate.reconnecting()) &&
+        (!lan::supportsPeerUpdate(*m_socket) || m_locked || m_peerUpdate.m_deadline.hasExpired()))
+        return finish(tr("更新重连已失效，请重新连接。"));
     if (m_state == Listening && remaining() > 0) {
         m_server.close();
         m_peer = viaRelay() ? m_relay : m_socket->peerAddress().toString();
         m_code.clear();
         clearNotice();
-        transition(Authorizing);
+        if (m_peerUpdate.restoring()) {
+            m_peerUpdate.m_restoring = false;
+            m_peerUpdate.m_key.clear();
+            grant(true, m_peerUpdate.m_audio);
+            emit m_peerUpdate.changed();
+            inform(tr("已恢复更新前的控制连接，本次以普通权限运行。"));
+        } else transition(Authorizing);
     } else if (m_state == Connecting) {
         transition(Waiting);
     } else {
@@ -398,6 +410,7 @@ void Session::grant(bool control, bool audio)
     m_control = control;
     m_audio = audio;
     transition(Sharing);
+    m_peerUpdate.announce();
 }
 
 void Session::reject()
@@ -426,6 +439,7 @@ void Session::dropSocket(bool graceful)
 void Session::lost()
 {
     if (!m_socket) return;
+    if (m_peerUpdate.recover()) return;
     if (viaRelay() && (m_state == Registering || m_state == Listening || m_state == Connecting)) {
         finish(m_state == Registering ? tr("中继注册失败，请核对地址、端口和接入密钥。") :
                tr("中继连接失败，请检查服务、邀请有效期和连接码。"));
@@ -452,6 +466,9 @@ bool Session::requestExit()
     }
     // Another close request must never accept or prolong a pending prompt.
     if (!m_exitRemaining) {
+        // Retire the file panel's input guard before showing the exit buttons.
+        // The native picker above still requires a local decision.
+        if (m_transfer.inputBlocked()) emit m_transfer.dismissRequested();
         m_exitRemaining = ExitSeconds;
         m_exitDeadline = m_clock.elapsed() + ExitSeconds * 1000;
         emit releaseRequested();
@@ -553,6 +570,12 @@ bool Session::handle(const wire::Message &msg)
             return true;
         }
         if (msg.type != Type::Grant || quint8(msg.payload[0]) > 3) return false;
+        if (m_peerUpdate.reconnecting()) {
+            if (!(msg.payload[0] & 1)) return false;
+            m_peerUpdate.m_phase = PeerUpdate::Verifying;
+            m_peerUpdate.m_version.clear();
+            emit m_peerUpdate.changed();
+        }
         m_control = msg.payload[0] & 1;
         m_audio = msg.payload[0] & 2;
         transition(Viewing);
@@ -560,6 +583,8 @@ bool Session::handle(const wire::Message &msg)
     }
     if ((m_state == Viewing || m_state == Sharing) && msg.type == Type::File)
         return m_transfer.receive(msg.payload);
+    if (msg.type >= Type::HostVersion && msg.type <= Type::RestartAck)
+        return m_control && m_socket && lan::supportsPeerUpdate(*m_socket) && m_peerUpdate.receive(msg);
     if (m_state == Sharing) {
         if (msg.type == Type::Ping) {
             m_lastPeer = now;
@@ -594,9 +619,7 @@ bool Session::handle(const wire::Message &msg)
         if (msg.type == Type::Input) {
             const auto event = wire::Input::decode(msg.payload);
             if (!event) return false;
-            // Only local input can respond to the exit prompt. Continue
-            // processing releases, frame acknowledgements and heartbeats.
-            if (m_exitRemaining) return true;
+            if (m_peerUpdate.busy()) return true;
             // A local file/folder chooser is private. The progress panel only
             // needs to protect the host's own file actions, not the desktop.
             if (!m_transfer.inputBlocked()) emit inputReceived(*event);
@@ -684,6 +707,7 @@ void Session::frameDecoded()
     if (m_state != Viewing || !m_stream.ack(m_clock.elapsed())) return;
     ++m_frames;
     send(Type::FrameAck);
+    m_peerUpdate.frameDecoded();
 }
 
 codec::VideoSettings Session::videoSettings() const
@@ -766,7 +790,8 @@ void Session::stopAudio()
 
 void Session::sendInput(const wire::Input &event)
 {
-    if (m_state == Viewing && m_control && !m_transfer.inputBlocked()) send(Type::Input, event.encode());
+    if (m_state == Viewing && m_control && !m_transfer.inputBlocked() && !m_peerUpdate.busy())
+        send(Type::Input, event.encode());
 }
 
 void Session::releaseInput()
@@ -784,6 +809,7 @@ void Session::inputBlocked()
 
 void Session::tick()
 {
+    if (m_peerUpdate.tick()) return;
     const auto now = m_clock.elapsed();
     if (m_exitRemaining) {
         const int left = int(qMax<qint64>(0, m_exitDeadline - now + 999) / 1000);

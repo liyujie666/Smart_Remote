@@ -12,7 +12,8 @@ constexpr int HeaderSize = 8;
 
 enum class Type : quint8 {
     Grant = 1, Deny, Frame, FrameAck, Input, Release, Ping, Pong, InputBlocked,
-    Audio, File, AudioStopped, DisplayLimit, DesktopMode, DesktopResult
+    Audio, File, AudioStopped, DisplayLimit, DesktopMode, DesktopResult,
+    HostVersion, RequestUpdate, UpdateStatus, Restart, RestartAck
 };
 
 // Two physical pixel dimensions. A zero pair removes the viewer's limit.

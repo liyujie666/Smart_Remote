@@ -16,14 +16,14 @@ inline QByteArray releaseFile(const QString &name)
 class TestUpdateReply : public QNetworkReply {
 public:
     TestUpdateReply(const QNetworkRequest &request, QByteArray body, int status,
-                    const QUrl &redirect, QObject *parent)
+                    const QUrl &redirect, QObject *parent, int delay = 0)
         : QNetworkReply(parent), data(std::move(body))
     {
         setRequest(request);
         setUrl(request.url());
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
         open(ReadOnly | Unbuffered);
-        QTimer::singleShot(0, this, [this, redirect] {
+        QTimer::singleShot(delay, this, [this, redirect] {
             if (isFinished()) return;
             if (!redirect.isEmpty()) emit redirected(redirect);
             if (isFinished()) return;
@@ -58,11 +58,13 @@ public:
     QByteArray body;
     QUrl redirect;
     int status = 200;
+    int delay = 0;
+    QList<QByteArray> replies;
     QList<QUrl> requests;
 protected:
     QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
     {
         requests.append(request.url());
-        return new TestUpdateReply(request, body, status, redirect, this);
+        return new TestUpdateReply(request, replies.isEmpty() ? body : replies.takeFirst(), status, redirect, this, delay);
     }
 };

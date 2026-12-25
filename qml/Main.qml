@@ -42,7 +42,7 @@ ApplicationWindow {
     property bool paused: false
     function showUpdates() { updatePanel.open() }
     property bool wasMaximized: false
-    readonly property bool viewing: session.state === Session.Viewing
+    readonly property bool viewing: session.state === Session.Viewing || session.peerUpdate.reconnecting
     readonly property bool full: visibility === Window.FullScreen
     readonly property size screenPixels: viewing && root.screen ? desktop.physicalScreenSize(root.screen.name, Qt.size(
         Math.round(desktop.Screen.width * desktop.Screen.devicePixelRatio),
@@ -65,7 +65,7 @@ ApplicationWindow {
         else showNormal()
     }
     function focusDesktop() {
-        if (root.viewing && !controls.visible && !displayMenu.visible && !session.transfer.inputBlocked)
+        if (root.viewing && !session.peerUpdate.busy && !controls.visible && !displayMenu.visible && !session.transfer.inputBlocked)
             desktop.forceActiveFocus()
     }
     function requestAppExit() {
@@ -106,12 +106,12 @@ ApplicationWindow {
             }
             if (session.state === Session.Viewing) {
                 if (!root.visible) root.showFromTray()
-                root.paused = false
+                if (!session.peerUpdate.reconnecting) root.paused = false
                 if (session.followDisplay && !session.canSwitchDisplay)
                     session.inform(session.controlAllowed ? "切换系统分辨率需要被控端升级至 v0.6.2。" :
                                    "仅查看时保留被控端的系统分辨率。")
                 Qt.callLater(root.focusDesktop)
-            } else if (root.full) {
+            } else if (root.full && !root.viewing) {
                 root.leaveFullScreen()
             }
         }
@@ -265,10 +265,10 @@ ApplicationWindow {
             anchors.top: viewerBar.bottom
             anchors.bottom: parent.bottom
             width: parent.width
-            interactive: root.viewing && session.controlAllowed && !root.paused
+            interactive: root.viewing && session.controlAllowed && !root.paused && !session.peerUpdate.busy
                          && !session.transfer.inputBlocked && !controls.visible && !displayMenu.visible
             Text {
-                visible: desktop.frameSize.width < 1
+                visible: desktop.frameSize.width < 1 && !session.peerUpdate.busy
                 anchors.centerIn: parent
                 text: "正在等待第一帧画面…"
                 color: "#c6d6ed"
@@ -277,7 +277,7 @@ ApplicationWindow {
         }
         Rectangle {
             objectName: "streamStats"
-            visible: root.viewing && root.full && session.showStreamStats
+            visible: root.viewing && root.full && session.showStreamStats && !session.peerUpdate.busy
             enabled: false
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -286,9 +286,8 @@ ApplicationWindow {
             width: Math.max(100, stats.implicitWidth + 24)
             height: stats.implicitHeight + 16
             radius: 8
-            color: "#60091426"
-            border.width: 1
-            border.color: "#70ffffff"
+            color: "#88091426"
+            border.width: 0
             Text {
                 id: stats
                 objectName: "streamStatsText"
@@ -296,8 +295,6 @@ ApplicationWindow {
                 horizontalAlignment: Text.AlignHCenter
                 lineHeight: 1.16
                 color: "white"
-                style: Text.Outline
-                styleColor: "#90091426"
                 font.family: "Segoe UI"
                 font.pixelSize: 13
                 text: (session.accountSession ? session.routeLabel + "\n" : "") +
@@ -476,6 +473,17 @@ ApplicationWindow {
     FileTransferPanel {
         id: files
         onOpenedChanged: if (!opened) Qt.callLater(root.focusDesktop)
+    }
+    PeerUpdatePanel {
+        viewing: root.viewing
+        onRestoreFocus: Qt.callLater(root.focusDesktop)
+        onUpdatingChanged: {
+            if (updating) {
+                displayMenu.close()
+                controls.close()
+                if (!root.viewing) root.showFromTray()
+            } else Qt.callLater(root.focusDesktop)
+        }
     }
     ExitConfirmation {
         trayAvailable: root.trayAvailable

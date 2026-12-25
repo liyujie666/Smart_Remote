@@ -6,6 +6,7 @@
 #include "account.h"
 #include "filetransfer.h"
 #include "streamcontrol.h"
+#include "peerupdate.h"
 #include <QElapsedTimer>
 #include <QTcpServer>
 #include <QTimer>
@@ -47,6 +48,7 @@ class Session final : public QObject {
     Q_PROPERTY(bool audioAllowed READ audioAllowed NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY audioChanged)
     Q_PROPERTY(FileTransfer* transfer READ transfer CONSTANT)
+    Q_PROPERTY(PeerUpdate* peerUpdate READ peerUpdate CONSTANT)
     Q_PROPERTY(Devices* devices READ devices CONSTANT)
     Q_PROPERTY(int targetHeight READ targetHeight NOTIFY profileChanged)
     Q_PROPERTY(int targetFps READ targetFps NOTIFY profileChanged)
@@ -102,6 +104,7 @@ public:
     bool muted() const { return m_muted; }
     void setMuted(bool muted);
     FileTransfer *transfer() { return &m_transfer; }
+    PeerUpdate *peerUpdate() { return &m_peerUpdate; }
     Devices *devices() { return &m_devices; }
     codec::VideoSettings videoSettings() const;
     bool displayNegotiated() const { return m_displayNegotiated; }
@@ -169,6 +172,7 @@ signals:
 private:
     friend class Bridge;
     friend class Account;
+    friend class PeerUpdate;
     void syncAvailability() { m_account.syncAvailability(); }
     void grant(bool control, bool audio);
     void deliverEncoded(const QByteArray &frame);
@@ -213,6 +217,7 @@ private:
     FileTransfer m_transfer;
     Devices m_devices;
     Account m_account;
+    PeerUpdate m_peerUpdate;
     bool m_locked = false;
     QString m_relay, m_backend;
     QByteArray m_room, m_adminKey;

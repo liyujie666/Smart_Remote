@@ -15,6 +15,7 @@
 #include "updater.h"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlProperty>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QPainter>
@@ -359,6 +360,21 @@ private slots:
         QSignalSpy input(&host, &Session::inputReceived);
         viewer.sendInput({Input::Move, 0, 24, 18});
         QTRY_COMPARE(input.count(), 1);
+        // Like Windows SendInput, deliver the click after TLS dispatch.
+        // QTest mouse helpers pump events and can otherwise destroy a socket
+        // while its readyRead handler is still on the stack.
+        connect(&host, &Session::inputReceived, window, [window](const Input &event) {
+            const QPoint point(event.x, event.y);
+            if (event.action == Input::Down) QTest::mousePress(window, Qt::LeftButton, {}, point);
+            if (event.action == Input::Up) QTest::mouseRelease(window, Qt::LeftButton, {}, point);
+        }, Qt::QueuedConnection);
+        const auto remoteClick = [&](const char *name) {
+            auto *item = window->findChild<QQuickItem *>(name);
+            QVERIFY(item && item->isVisible());
+            const auto p = item->mapToScene(item->boundingRect().center()).toPoint();
+            viewer.sendInput({Input::Down, 1, quint16(p.x()), quint16(p.y())});
+            viewer.sendInput({Input::Up, 1, quint16(p.x()), quint16(p.y())});
+        };
         tray->exitRequested();
         QTRY_VERIFY(dialog->property("opened").toBool() && window->isVisible());
         QVERIFY(host.exitRemaining() > 0);
@@ -373,7 +389,7 @@ private slots:
         tray->exitRequested();
         QTRY_VERIFY(dialog->property("opened").toBool());
         waitForLayout(window);
-        click(window, "exitToTray");
+        remoteClick("exitToTray");
         QTRY_VERIFY(!window->isVisible());
         QCOMPARE(host.exitRemaining(), 0);
         QCOMPARE(host.state(), Session::Sharing);
@@ -381,13 +397,13 @@ private slots:
         QCoreApplication::sendEvent(QCoreApplication::instance(), &quitEvent);
         QTRY_VERIFY(window->isVisible() && dialog->property("opened").toBool());
         waitForLayout(window);
-        click(window, "cancelExit");
+        remoteClick("cancelExit");
         QTRY_COMPARE(host.exitRemaining(), 0);
         QCOMPARE(host.state(), Session::Sharing);
         tray->exitRequested();
         QTRY_VERIFY(dialog->property("opened").toBool());
         waitForLayout(window);
-        click(window, "confirmExit");
+        remoteClick("confirmExit");
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QCOMPARE(host.state(), Session::Idle);
         QCOMPARE(quit.count(), 1);
@@ -622,6 +638,131 @@ private slots:
         click(window, "closeUpdate");
         QCOMPARE(updater.phase(), Updater::Available);
         QCOMPARE(network.requests.size(), 2);
+    }
+
+    void peerUpdateFlow()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.peerUpdate()->m_localVersion = "0.8.0";
+        TestUpdateNetwork network;
+        network.delay = 5000;
+        Updater updater(host, &network);
+        updater.m_allowPeerUpdates = true;
+        updater.m_runtime = QByteArray(32, 'x');
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        viewer.peerUpdate()->m_localVersion = "0.8.1";
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &viewer);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto *desktop = window->findChild<DesktopView *>("desktopView");
+        auto *offer = window->findChild<QQuickItem *>("peerUpdateOffer");
+        auto *overlay = window->findChild<QQuickItem *>("peerUpdateOverlay");
+        QVERIFY(desktop && offer && overlay);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_VERIFY(offer->isVisible());
+        QVERIFY(!overlay->isVisible() && desktop->interactive());
+        QImage frame(1280, 720, QImage::Format_RGB32);
+        frame.fill(QColor("#35518d"));
+        desktop->present(frame);
+        waitForLayout(window);
+        preview(window, "peer-update-offer.png");
+        click(window, "deferPeerUpdate");
+        QTRY_VERIFY(!offer->isVisible());
+        click(window, "showPeerUpdate");
+        QTRY_VERIFY(offer->isVisible());
+        QVERIFY(network.requests.isEmpty());
+        click(window, "toggleFullscreen");
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        waitForLayout(window);
+        click(window, "updatePeer");
+        QTRY_VERIFY(overlay->isVisible() && !desktop->interactive());
+        QTRY_COMPARE(network.requests.size(), 1);
+        QCOMPARE(window->findChild<QObject *>("peerUpdateTitle")->property("text").toString(),
+                 QString("被控端版本更新中"));
+        QVERIFY(!window->findChild<QQuickItem *>("streamStats")->isVisible());
+        waitForLayout(window);
+        preview(window, "peer-updating.png");
+        host.peerUpdate()->cancel();
+        QTRY_VERIFY(!overlay->isVisible() && desktop->interactive());
+        QCOMPARE(viewer.state(), Session::Viewing);
+        QCOMPARE(window->visibility(), QWindow::FullScreen);
+        waitForLayout(window);
+        click(window, "updatePeer");
+        QTRY_VERIFY(overlay->isVisible());
+        waitForLayout(window);
+        click(window, "stopPeerUpdate");
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(!overlay->isVisible() && !offer->isVisible());
+    }
+
+    void fullscreenUpdateReconnect()
+    {
+        if (qEnvironmentVariableIsEmpty("SR_TEST_RELEASE_DIR")) QSKIP("Run with build.ps1 -Installer");
+        const auto manifest = releaseFile("SmartRemote-Windows-x64.json");
+        const auto release = updates::parseManifest(manifest);
+        QVERIFY(release);
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.peerUpdate()->m_localVersion = "0.0.1";
+        TestUpdateNetwork network;
+        network.replies = {manifest, releaseFile("SmartRemote-Update-x64.exe")};
+        Updater updater(host, &network);
+        updater.m_allowPeerUpdates = true;
+        updater.m_runtime = release->runtime;
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        viewer.peerUpdate()->m_localVersion = release->version;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &viewer);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto *desktop = window->findChild<DesktopView *>("desktopView");
+        auto *overlay = window->findChild<QQuickItem *>("peerUpdateOverlay");
+        QVERIFY(desktop && overlay);
+        Bridge bridge(viewer, *desktop, *window, [](QString &, bool, bool) { return QImage(); },
+                      [](const Input &) { return true; });
+        QSignalSpy restart(host.peerUpdate(), &PeerUpdate::restartRequested);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_VERIFY(viewer.peerUpdate()->available());
+        click(window, "toggleFullscreen");
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        waitForLayout(window);
+        click(window, "updatePeer");
+        QTRY_COMPARE(restart.count(), 1);
+        QVERIFY(overlay->isVisible() && !desktop->interactive());
+        QSignalSpy changes(overlay, &QQuickItem::visibleChanged);
+        updater.m_prepared = false;
+        host.stop();
+        QTRY_VERIFY(viewer.peerUpdate()->reconnecting());
+        QCOMPARE(window->visibility(), QWindow::FullScreen);
+        QVERIFY(overlay->isVisible() && !desktop->interactive());
+        Session next(loop, 0);
+        next.peerUpdate()->m_localVersion = release->version;
+        Updater replacement(next, &network);
+        replacement.m_runtime = release->runtime;
+        replacement.m_allowPeerUpdates = true;
+        replacement.resumeAfterUpdate();
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QCOMPARE(window->visibility(), QWindow::FullScreen);
+        QVERIFY(overlay->isVisible() && !desktop->interactive());
+        QVERIFY(changes.isEmpty());
+        QImage image(320, 180, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        next.sendFrame(codec::encode(image));
+        QTRY_COMPARE(desktop->frameSize(), image.size());
+        QTRY_VERIFY(!overlay->isVisible() && desktop->interactive() && desktop->hasActiveFocus());
+        QCOMPARE(changes.count(), 1);
+        QCOMPARE(window->visibility(), QWindow::FullScreen);
+        viewer.stop();
     }
 
     void localApprovalFlow()
@@ -999,6 +1140,9 @@ private slots:
         QCOMPARE(stats->x() + stats->width(), window->width() - 16);
         QCOMPARE(text.split('\n').size(), 4);
         QVERIFY(stats->width() < 155);
+        QCOMPARE(QQmlProperty(stats, "border.width").read().toInt(), 0);
+        QCOMPARE(metrics->property("style").toInt(), 0); // Text.Normal
+        QVERIFY(!stats->isEnabled());
         QVERIFY(stats->property("color").value<QColor>().alpha() < 0x99);
         QVERIFY(stats->y() + stats->height() <= window->height() - 84);
         preview(window, "fullscreen.png");

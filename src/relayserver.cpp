@@ -142,6 +142,15 @@ void RelayServer::allow(QByteArray room, QByteArray registrationKey)
         tickets.insert(room, registrationKey);
 }
 
+bool RelayServer::reserveUpdate(const QByteArray &room, const QByteArray &registrationKey)
+{
+    if (!isListening() || room.size() != 32 || registrationKey.size() != 32 ||
+        tickets.size() >= 512 || tickets.contains(room) || waiting.contains(room)) return false;
+    allow(room, registrationKey);
+    QTimer::singleShot(120000, this, [this, room] { remove(room); });
+    return true;
+}
+
 void RelayServer::remove(QByteArray room)
 {
     tickets.remove(room);

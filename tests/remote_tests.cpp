@@ -48,24 +48,27 @@ private slots:
         QCOMPARE(host.exitRemaining(), 15);
         QVERIFY(!host.requestExit());
         QCOMPARE(releases.count(), 1);
-        viewer.sendInput({Input::Down, 1});
+        viewer.sendInput({Input::Move, 0, 125, 320});
+        viewer.sendInput({Input::Down, 1, 125, 320});
+        viewer.sendInput({Input::Up, 1, 125, 320});
         viewer.sendInput({Input::KeyDown, 13});
         viewer.releaseInput();
         QTRY_COMPARE(releases.count(), 2);
-        QCOMPARE(inputs.count(), 0);
+        QCOMPARE(inputs.count(), 4);
+        QVERIFY(host.exitRemaining() > 0);
         host.transfer()->setPanelOpen(true);
         QVERIFY(!host.requestExit());
         viewer.sendInput({Input::Down, 1});
         viewer.releaseInput();
         QTRY_COMPARE(releases.count(), 4);
-        QCOMPARE(panel.count(), 0);
+        QCOMPARE(panel.count(), 1);
         host.transfer()->setPanelOpen(false);
         QTRY_VERIFY(viewer.latency() >= 0);
         QTRY_COMPARE_WITH_TIMEOUT(host.exitRemaining(), 0, 17000);
         QVERIFY(!host.confirmExit());
         QCOMPARE(host.state(), Session::Sharing);
         viewer.sendInput({Input::Move, 0, 10, 20});
-        QTRY_COMPARE(inputs.count(), 1);
+        QTRY_COMPARE(inputs.count(), 5);
         QVERIFY(!host.requestExit());
         viewer.stop();
         QTRY_COMPARE(host.state(), Session::Idle);
@@ -214,6 +217,27 @@ private slots:
         QVERIFY(viewer.write(pack(Type::DesktopMode, encodeDisplayLimit({1280, 720}))) > 0);
         QTRY_COMPARE(host.state(), Session::Idle);
         QVERIFY(changes.isEmpty());
+    }
+
+    void version073KeepsDesktopWithoutUpdatePackets()
+    {
+        Session host(endpoints, 0);
+        host.host(loop);
+        QSslSocket viewer;
+        QVERIFY(lan::configure(&viewer, lan::normalizeCode(host.code()), false));
+        auto tls = viewer.sslConfiguration();
+        tls.setAllowedNextProtocols({"smartremote-display/2", "smartremote-display/1"});
+        viewer.setSslConfiguration(tls);
+        viewer.connectToHostEncrypted(loop, host.listeningPort());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QVERIFY(host.canSwitchDisplay());
+        QVERIFY(viewer.write(pack(Type::Ping)) > 0);
+        const auto expected = pack(Type::Grant, QByteArray(1, 1)) + pack(Type::Pong);
+        QTRY_VERIFY(viewer.bytesAvailable() >= expected.size());
+        QCOMPARE(viewer.readAll(), expected);
+        QVERIFY(viewer.write(pack(Type::RequestUpdate, "1.0.0")) > 0);
+        QTRY_COMPARE(host.state(), Session::Idle);
     }
 
     void readOnlyCannotChangeDesktop()
