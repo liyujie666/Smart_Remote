@@ -8,14 +8,12 @@
 class DesktopView : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(bool interactive READ interactive WRITE setInteractive NOTIFY interactiveChanged)
-    Q_PROPERTY(bool stretch READ stretch WRITE setStretch NOTIFY stretchChanged)
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameSizeChanged)
 public:
     explicit DesktopView(QQuickItem *parent = nullptr);
     bool interactive() const { return m_interactive; }
     void setInteractive(bool on);
-    bool stretch() const { return m_stretch; }
-    void setStretch(bool stretch);
+    Q_INVOKABLE QSize physicalScreenSize(const QString &deviceName, QSize estimate) const;
     QSize frameSize() const { return m_image.size(); }
     void present(const QImage &frame);
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
@@ -24,7 +22,6 @@ public:
     Q_INVOKABLE void resetInput();
 signals:
     void interactiveChanged();
-    void stretchChanged();
     void frameSizeChanged();
     void userInput(const wire::Input &event);
     void releaseRequested();
@@ -46,7 +43,6 @@ private:
     void button(QMouseEvent *e, bool down);
     void key(QKeyEvent *e, bool down);
     bool m_interactive = false;
-    bool m_stretch = false;
     QImage m_image;
     Qt::MouseButtons m_buttons;
     QTimer m_moveTimer;

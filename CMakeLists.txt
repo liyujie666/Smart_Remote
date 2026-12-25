@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.6.1 LANGUAGES CXX)
+project(SmartRemote VERSION 0.6.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,18 +60,19 @@ target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
 
 add_library(remote_desktop STATIC
     src/capture.cpp src/capture.h
+    src/displaymode.cpp src/displaymode.h
     src/nativeinput.cpp src/nativeinput.h
     src/desktopview.cpp src/desktopview.h
     src/bridge.cpp src/bridge.h
 )
 target_link_libraries(remote_desktop PUBLIC remote_core Qt6::Quick Qt6::QuickControls2
-    PRIVATE d3d11 dxgi gdi32 user32 wtsapi32)
+    PRIVATE d3d11 dxgi gdi32 user32 wtsapi32 dwmapi)
 
 configure_file(src/remote.rc.in remote.rc @ONLY)
 qt_add_executable(SmartRemote WIN32 src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/remote.rc")
 target_compile_definitions(SmartRemote PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/version.txt" CONTENT "${PROJECT_VERSION}\n")
-target_link_libraries(SmartRemote PRIVATE remote_desktop)
+target_link_libraries(SmartRemote PRIVATE remote_desktop shell32 advapi32)
 file(GLOB UI_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.svg")
 qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 
@@ -90,6 +91,10 @@ if(BUILD_TESTING)
     qt_add_executable(nativeinput_tests tests/nativeinput_tests.cpp)
     target_link_libraries(nativeinput_tests PRIVATE remote_desktop Qt6::Test)
     add_test(NAME nativeinput_tests COMMAND nativeinput_tests)
+
+    qt_add_executable(displaymode_tests tests/displaymode_tests.cpp)
+    target_link_libraries(displaymode_tests PRIVATE remote_desktop Qt6::Test)
+    add_test(NAME displaymode_tests COMMAND displaymode_tests)
 
     qt_add_executable(ui_tests tests/ui_tests.cpp)
     target_compile_definitions(ui_tests PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")

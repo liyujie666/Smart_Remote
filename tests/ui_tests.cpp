@@ -21,6 +21,7 @@
 #include <QStandardPaths>
 #include <QtTest>
 #include <atomic>
+#include <windows.h>
 
 using wire::Input;
 class UiTests final : public QObject {
@@ -88,12 +89,12 @@ private slots:
         QCOMPARE(*view.toDesktop({0, 100}), QPoint(0, 0));
         QCOMPARE(*view.toDesktop({999, 599}), QPoint(65535, 65535));
         QCOMPARE(*view.toDesktop({1100, 0}, true), QPoint(65535, 0));
-        view.setStretch(true);
+        view.setSize({1000, 500});
         QCOMPARE(view.imageRect(), view.boundingRect());
         QCOMPARE(*view.toDesktop({0, 0}), QPoint(0, 0));
-        QCOMPARE(*view.toDesktop({999, 699}), QPoint(65535, 65535));
-        QCOMPARE(*view.toDesktop({499.5, 349.5}), QPoint(32768, 32768));
-        view.setStretch(false);
+        QCOMPARE(*view.toDesktop({999, 499}), QPoint(65535, 65535));
+        QCOMPARE(*view.toDesktop({499.5, 249.5}), QPoint(32768, 32768));
+        view.setSize({1000, 700});
         QVERIFY(!view.toDesktop({0, 0}));
     }
 
@@ -104,6 +105,56 @@ private slots:
         QVERIFY(source.backend() != DesktopCapture::Backend::Unavailable);
         qInfo() << "Native capture initialized:"
                 << (source.backend() == DesktopCapture::Backend::Dxgi ? "DXGI" : "GDI");
+    }
+
+    void windowsClientCaption()
+    {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the native Qt Windows plugin");
+        Session host({{QHostAddress::LocalHost, 8}}, 0);
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"visible", false}});
+        engine.rootContext()->setContextProperty("session", &host);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        const auto hwnd = reinterpret_cast<HWND>(window->winId());
+        QVERIFY(!IsWindowVisible(hwnd));
+        const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
+        const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
+        // Use the actual Qt frame with no user input and no visible window.
+        QVERIFY(SetWindowPos(hwnd, nullptr, 0, 40, screenWidth, 500, SWP_NOZORDER | SWP_NOACTIVATE));
+        RECT frame{};
+        POINT client{};
+        QVERIFY(GetWindowRect(hwnd, &frame) && ClientToScreen(hwnd, &client));
+        const int y = (frame.top + client.y) / 2;
+        QMap<int, QList<int>> regions;
+        for (int x = frame.left; x < frame.right; ++x)
+            regions[int(DefWindowProcW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(x, y)))].append(x);
+        QList<int> actions;
+        NativeInput input([](const Input &) { return false; },
+                          [&](int, int) { return quintptr(hwnd); },
+                          [&](quintptr id, int action) {
+                              actions.append(action);
+                              return id == quintptr(hwnd);
+                          });
+        for (int hit : {HTMINBUTTON, HTMAXBUTTON, HTCLOSE, HTCAPTION}) {
+            const auto xs = regions.value(hit);
+            QVERIFY(!xs.isEmpty());
+            const int x = xs.at(xs.size() / 2);
+            const auto axis = [](int n, int size) { return quint16((qint64(n) * 65536 + size - 1) / size); };
+            QVERIFY(input.apply({Input::Down, 1, axis(x, screenWidth), axis(y, screenHeight)}));
+            const auto upY = axis(y + (hit == HTCAPTION ? 25 : 0), screenHeight);
+            QVERIFY(input.apply({Input::Up, 1, axis(x, screenWidth), upY}));
+        }
+        QCOMPARE(actions, (QList<int>{SW_MINIMIZE, SW_MAXIMIZE}));
+        RECT after{};
+        QVERIFY(GetWindowRect(hwnd, &after));
+        QCOMPARE(after.top, frame.top + 25);
+        QVERIFY(!IsWindowVisible(hwnd));
+        auto *view = window->findChild<DesktopView *>("desktopView");
+        QVERIFY(view && view->window() == window);
+        QCOMPARE(view->physicalScreenSize(window->screen()->name(), {}), QSize(screenWidth, screenHeight));
+        QCOMPARE(DisplayMode().currentPixels(), QSize(screenWidth, screenHeight));
     }
 
     void pointerPolicy()
@@ -188,6 +239,50 @@ private slots:
         click(window, "helpButton");
         QTRY_VERIFY(window->findChild<QObject *>("help")->property("visible").toBool());
         preview(window, "help.png");
+    }
+
+    void adminModeRequiresLocalConfirmation()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session session(loop, 0);
+        TestUpdateNetwork network;
+        Updater updater(session, &network);
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"updater", QVariant::fromValue(&updater)}});
+        engine.rootContext()->setContextProperty("session", &session);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(window->minimumSize());
+        QTRY_VERIFY(window->isExposed());
+        QSignalSpy requests(&session, &Session::adminRestartRequested); // No OS launcher in tests.
+        auto *panel = window->findChild<QObject *>("adminPanel");
+        QVERIFY(panel);
+        click(window, "adminButton");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        preview(window, "admin-mode.png");
+        click(window, "cancelAdmin");
+        QCOMPARE(requests.size(), 0);
+        click(window, "adminButton");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        click(window, "confirmAdmin");
+        QCOMPARE(requests.size(), 1);
+        session.setElevated(true);
+        session.requestAdminRestart();
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(window->findChild<QQuickItem *>("adminBadge")->isVisible());
+        QVERIFY(!window->findChild<QQuickItem *>("updateButton")->isVisible());
+        QVERIFY(!window->findChild<QQuickItem *>("adminButton")->isVisible());
+        session.host("127.0.0.1");
+        Session viewer(loop, session.listeningPort());
+        viewer.join("127.0.0.1", session.code());
+        QTRY_COMPARE(session.state(), Session::Authorizing);
+        QVERIFY(window->findChild<QQuickItem *>("authorizationHint")->property("text").toString().contains("管理员"));
+        preview(window, "admin-consent.png");
+        click(window, "allowControl");
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        viewer.stop();
+        QTRY_COMPARE(session.state(), Session::Idle);
     }
 
     void confirmUpdates()
@@ -392,6 +487,7 @@ private slots:
         QVERIFY(view);
         Bridge bridge(viewer, *view, *window);
         viewer.setProperty("followDisplay", true);
+        QSignalSpy requested(&host, &Session::desktopModeRequested);
         QTest::qWait(100);
         window->findChild<QObject *>("remoteIp")->setProperty("text", "127.0.0.1");
         window->findChild<QObject *>("codeInput")->setProperty("text", host.code());
@@ -404,7 +500,9 @@ private slots:
         frame.fill(QColor("#4477cc"));
         host.sendFrame(codec::encode(frame));
         QTRY_COMPARE(view->frameSize(), frame.size());
-        QTRY_COMPARE(host.videoSettings().displayLimit, window->screen()->size() * window->screen()->devicePixelRatio());
+        QTRY_COMPARE(requested.size(), 1);
+        QCOMPARE(requested.first().first().toSize(), window->screen()->size() * window->screen()->devicePixelRatio());
+        QVERIFY(host.videoSettings().displayLimit.isEmpty());
         QTRY_VERIFY(host.canSendFrame());
         QVERIFY(view->interactive());
         preview(window, "viewer.png");
@@ -463,12 +561,16 @@ private slots:
         auto *stats = window->findChild<QQuickItem *>("streamStats");
         auto *metrics = window->findChild<QQuickItem *>("streamStatsText");
         QVERIFY(view && bar && handle && menu && stats && metrics);
+        QSignalSpy requested(&host, &Session::desktopModeRequested);
         Bridge bridge(viewer, *view, *window, [](QString &, bool, bool) { return QImage(); },
                       [](const Input &) { return true; });
         viewer.join("127.0.0.1", host.code());
         QTRY_COMPARE(host.state(), Session::Authorizing);
         host.approve(true);
         QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(viewer.canSwitchDisplay());
+        host.reportDesktopMode({}, {1920, 1080}, true);
+        QTRY_COMPARE(viewer.desktopPixels(), QSize(1920, 1080));
         QImage image(1024, 576, QImage::Format_RGB32);
         image.fill(QColor("#4477cc"));
         host.sendFrame(codec::encode(image));
@@ -484,14 +586,15 @@ private slots:
         QTRY_VERIFY(view->interactive());
         const auto screen = window->screen();
         const auto pixels = screen->size() * screen->devicePixelRatio();
-        QTRY_COMPARE(host.videoSettings().displayLimit, pixels);
-        QVERIFY(!view->stretch());
+        QTRY_COMPARE(requested.size(), 1);
+        QCOMPARE(requested.first().first().toSize(), pixels);
+        QVERIFY(host.videoSettings().displayLimit.isEmpty());
         click(window, "toggleFullscreen");
         QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
-        QTRY_VERIFY(view->stretch() && handle->isVisible() && stats->isVisible());
+        QTRY_VERIFY(handle->isVisible() && stats->isVisible());
         QVERIFY(!bar->isVisible());
         QCOMPARE(view->mapToScene(QPointF()), QPointF());
-        QCOMPARE(view->imageRect(), QRectF(QPointF(), window->size()));
+        QCOMPARE(view->imageRect().size(), QSizeF(image.size()).scaled(view->size(), Qt::KeepAspectRatio));
         const auto text = metrics->property("text").toString();
         QVERIFY(text.contains("1024 × 576") && text.contains("fps")
                 && text.contains("ms") && text.contains("Mbps"));
@@ -499,6 +602,15 @@ private slots:
         QCOMPARE(stats->y() + stats->height(), window->height() - 16);
         preview(window, "fullscreen.png");
 
+        // Once the host has really switched, a matching frame fills the screen.
+        host.reportDesktopMode(pixels, pixels, true);
+        QTRY_COMPARE(viewer.desktopPixels(), pixels);
+        QImage matching(window->size(), QImage::Format_RGB32);
+        matching.fill(QColor("#4477cc"));
+        QTRY_VERIFY(host.canSendFrame());
+        host.sendFrame(codec::encode(matching));
+        QTRY_COMPARE(view->frameSize(), matching.size());
+        QTRY_COMPARE(view->imageRect(), QRectF(QPointF(), window->size()));
         // Overlay metrics must never steal clicks from the underlying desktop.
         QSignalSpy inputs(&host, &Session::inputReceived);
         const auto pos = stats->mapToScene(stats->boundingRect().center()).toPoint();
@@ -514,8 +626,13 @@ private slots:
         click(window, "viewerResolution");
         QTRY_VERIFY(displayMenu->property("opened").toBool() && !view->interactive());
         click(window, "followHost");
-        QTRY_VERIFY(view->interactive() && !view->stretch());
-        QTRY_VERIFY(host.videoSettings().displayLimit.isEmpty());
+        QTRY_VERIFY(view->interactive());
+        QTRY_COMPARE(requested.size(), 2);
+        QVERIFY(requested.last().first().toSize().isEmpty());
+        host.reportDesktopMode({}, {1920, 1080}, true);
+        QTRY_VERIFY(host.canSendFrame());
+        host.sendFrame(codec::encode(image));
+        QTRY_COMPARE(view->frameSize(), image.size());
         QVERIFY(view->imageRect().size() == QSizeF(image.size()).scaled(view->size(), Qt::KeepAspectRatio));
         click(window, "controlHandle");
         QTRY_VERIFY(menu->property("opened").toBool());
@@ -547,7 +664,7 @@ private slots:
         click(window, "toggleFullscreen");
         QTRY_COMPARE(window->visibility(), QWindow::Windowed);
         QTRY_VERIFY(bar->isVisible() && !handle->isVisible() && !stats->isVisible());
-        QVERIFY(!view->stretch() && view->y() > 0);
+        QVERIFY(view->y() > 0);
         click(window, "toggleFullscreen");
         click(window, "controlHandle");
         click(window, "disconnect");
@@ -631,6 +748,92 @@ private slots:
         QTRY_VERIFY(help->property("visible").toBool());
         viewer.stop();
         QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void systemResolutionLifecycle()
+    {
+        // Keep Windows untouched. Use a real session, worker, and frame ACKs
+        // with a simulated display driver that can lose one frame on a switch.
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.configureVideo(720, 30, 8, 2, false);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow a, b;
+        DesktopView local, remote;
+        const QSize original(1920, 1080);
+        const QList<QSize> modes{original, {1280, 960}, {1280, 720}};
+        std::atomic<int> current{0};
+        std::atomic<bool> unavailable{false};
+        bool rejectFirstRestore = true;
+        QList<Input> injected;
+        QList<QSize> switches;
+        auto driver = std::make_unique<DisplayMode>(DisplayMode::Backend{
+            [] { return QStringLiteral("simulated"); },
+            [&](const QString &, quint32 index, DEVMODEW &out) {
+                if (index == ENUM_CURRENT_SETTINGS) index = current.load();
+                if (index >= quint32(modes.size())) return false;
+                out.dmPelsWidth = modes[index].width();
+                out.dmPelsHeight = modes[index].height();
+                out.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+                return true;
+            },
+            [&](const QString &, DEVMODEW &mode, quint32 flags) -> LONG {
+                const QSize size(int(mode.dmPelsWidth), int(mode.dmPelsHeight));
+                if (!modes.contains(size)) return DISP_CHANGE_BADMODE;
+                if (flags == CDS_TEST) return DISP_CHANGE_SUCCESSFUL;
+                if (flags != 0) return DISP_CHANGE_BADFLAGS;
+                if (size == original && rejectFirstRestore) {
+                    rejectFirstRestore = false;
+                    return DISP_CHANGE_FAILED;
+                }
+                current = int(modes.indexOf(size));
+                switches.append(size);
+                unavailable = true;
+                return DISP_CHANGE_SUCCESSFUL;
+            }});
+        Bridge sender(host, local, a, [&](QString &error, bool, bool refresh) {
+            if (unavailable.exchange(false)) {
+                error = "temporary transition";
+                return QImage();
+            }
+            if (!refresh) return QImage();
+            QImage image(modes.at(current.load()), QImage::Format_RGB32);
+            image.fill(Qt::darkBlue);
+            return image;
+        }, [&](const Input &in) { injected.append(in); return true; }, std::move(driver));
+        Bridge receiver(viewer, remote, b, [](QString &, bool, bool) { return QImage(); },
+                          [](const Input &) { return false; });
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(viewer.desktopPixels(), original);
+        QTRY_COMPARE(remote.frameSize(), QSize(1280, 720));
+        connect(&viewer, &Session::desktopPixelsChanged, &viewer, [&] {
+            if (viewer.desktopPixels() == QSize(1280, 960)) {
+                viewer.sendInput({Input::Down, 1, 50, 60});
+                viewer.sendInput({Input::Up, 1, 50, 60});
+            }
+        });
+        viewer.requestDesktopMode({1280, 960});
+        QTRY_COMPARE(viewer.desktopPixels(), QSize(1280, 960));
+        QTRY_COMPARE(remote.frameSize(), QSize(960, 720));
+        QCOMPARE(host.state(), Session::Sharing);
+        viewer.sendInput({Input::KeyDown, 65});
+        viewer.sendInput({Input::KeyUp, 65});
+        QTRY_COMPARE(injected.size(), 2);
+        QCOMPARE(injected.first().action, Input::KeyDown);
+        viewer.requestDesktopMode({});
+        QTRY_COMPARE(viewer.desktopPixels(), original);
+        QVERIFY(!rejectFirstRestore);
+        QVERIFY(!viewer.notice().contains("未能恢复"));
+        QTRY_COMPARE(remote.frameSize(), QSize(1280, 720));
+        viewer.requestDesktopMode({1280, 720});
+        QTRY_COMPARE(viewer.desktopPixels(), QSize(1280, 720));
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(current.load(), 0);
+        QCOMPARE(switches, (QList<QSize>{{1280, 960}, original, {1280, 720}, original}));
     }
 
     void staticDesktopResolution()

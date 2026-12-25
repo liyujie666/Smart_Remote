@@ -32,7 +32,7 @@ Popup {
         Text { text: "画面设置"; font.pixelSize: 23; font.weight: Font.DemiBold; color: "#172541" }
         Row {
             spacing: 16
-            LabelText { anchors.verticalCenter: parent.verticalCenter; text: "主控端显示分辨率" }
+            LabelText { anchors.verticalCenter: parent.verticalCenter; text: "远控时系统分辨率" }
             ChoiceBox {
                 id: displayMode
                 objectName: "displayMode"
@@ -45,7 +45,7 @@ Popup {
             spacing: 16
             Column {
                 spacing: 7
-                LabelText { text: "共享时的分辨率上限" }
+                LabelText { text: "共享时的视频分辨率上限" }
                 ChoiceBox {
                     id: resolution
                     objectName: "resolution"
@@ -93,7 +93,11 @@ Popup {
             text: "弱网时自动降低码率、帧率和分辨率"
             font.pixelSize: 14
         }
-        LabelText { text: "设置在本次运行期间有效。连接后可在工具栏切换显示分辨率。"; color: "#62779a"; font.pixelSize: 13 }
+        LabelText {
+            text: displayMode.currentIndex === 1 ? "获准控制后将临时调整被控端主屏的系统分辨率，断开时恢复。" :
+                "保留对方的系统分辨率。连接后可在工具栏切换。"
+            color: "#62779a"; font.pixelSize: 13
+        }
     }
     Row {
         spacing: 12

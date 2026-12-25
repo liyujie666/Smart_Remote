@@ -23,13 +23,13 @@ public:
 };
 
 Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window)
-    : Bridge(session, view, window, {}, {})
+    : Bridge(session, view, window, {}, {}, std::make_unique<DisplayMode>())
 {}
 
 Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
-               Grab grab, NativeInput::Send send)
+               Grab grab, NativeInput::Send send, std::unique_ptr<DisplayMode> display)
     : m_session(session), m_view(view), m_window(window), m_input(std::move(send)),
-      m_worker(new MediaWorker)
+      m_display(std::move(display)), m_worker(new MediaWorker)
 {
     m_worker->grab = std::move(grab);
     m_worker->moveToThread(&m_thread);
@@ -45,12 +45,14 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         connect(&m_precision, &QWinEventNotifier::activated, this, &Bridge::capture);
     }
     connect(&session, &Session::frameAcknowledged, this, [this] {
+        if (m_resumeAfterAcks > 0) --m_resumeAfterAcks;
         if (m_waitingForSlot && m_session.canSendFrame()) {
             m_schedule.stop();
             capture();
         }
     });
     connect(&session, &Session::stateChanged, this, &Bridge::changed);
+    connect(&session, &Session::desktopModeRequested, this, [this](QSize pixels) { switchDesktop(pixels); });
     connect(&session, &Session::frameReceived, this, &Bridge::decode);
     connect(&session, &Session::audioChanged, this, [this] {
         const auto mode = !m_session.audioAllowed() ? AudioEngine::Off :
@@ -69,7 +71,7 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     connect(&view, &DesktopView::releaseRequested, &session, &Session::releaseInput);
     connect(&session, &Session::inputReceived, this, [this](const wire::Input &event) {
         // Session checks control permission and pauses input for local file dialogs.
-        if (!m_input.apply(event)) m_session.inputBlocked();
+        if (!m_switching && !m_resumeAfterAcks && !m_input.apply(event)) m_session.inputBlocked();
     });
     connect(&session, &Session::releaseRequested, this, [this] { m_input.release(); });
     connect(&window, &QWindow::activeChanged, this, [this] {
@@ -108,7 +110,10 @@ bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *resul
         return true;
     }
     if (msg->message == WM_WTSSESSION_CHANGE) {
-        if (msg->wParam == WTS_SESSION_UNLOCK) m_session.m_locked = false;
+        if (msg->wParam == WTS_SESSION_UNLOCK) {
+            m_session.m_locked = false;
+            if (m_session.state() == Session::Idle) restoreDesktop(3);
+        }
         if (msg->wParam == WTS_SESSION_LOCK || msg->wParam == WTS_CONSOLE_DISCONNECT
             || msg->wParam == WTS_REMOTE_DISCONNECT) {
             m_session.m_locked = true;
@@ -124,6 +129,9 @@ void Bridge::changed()
 {
     // Work completing after disconnect must never enter a new session.
     ++m_generation;
+    m_switching = false;
+    m_resumeAfterAcks = 0;
+    m_captureGraceUntil = 0;
     m_waitingForSlot = m_busy = false;
     m_schedule.stop();
     if (auto timer = m_precision.handle()) {
@@ -131,6 +139,9 @@ void Bridge::changed()
         CancelWaitableTimer(timer);
     }
     m_input.release();
+    // A failed restoration from the last connection must also be retried
+    // when a new connection arrives before the retry timer has fired.
+    restoreDesktop(3);
     m_view.present({});
     m_window.setProperty("captureBackend", QString());
     QMetaObject::invokeMethod(m_worker, [worker = m_worker] {
@@ -144,6 +155,10 @@ void Bridge::changed()
     if (m_hotkey) UnregisterHotKey(hwnd, StopId);
     m_hotkey = false;
     if (m_session.state() == Session::Sharing) {
+        if (m_display && m_session.canSwitchDisplay()) {
+            m_session.reportDesktopMode({}, m_display->currentPixels(), true);
+            if (m_session.state() != Session::Sharing) return;
+        }
         if (!m_worker->grab)
             m_hotkey = RegisterHotKey(hwnd, StopId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
         m_clock.start();
@@ -153,8 +168,73 @@ void Bridge::changed()
     m_window.setProperty("hotkeyActive", m_hotkey);
 }
 
+void Bridge::restoreDesktop(int attempts)
+{
+    if (!m_display || !m_display->active()) return;
+    QString error;
+    if (m_display->restore(error)) return;
+    // A locked desktop or a driver in transition can temporarily reject the restore.
+    QTimer::singleShot(1000, this, [this, generation = m_generation, revision = m_modeRevision, attempts, error] {
+        if (generation != m_generation || revision != m_modeRevision || !m_display->active()) return;
+        if (attempts > 0 && m_session.state() == Session::Sharing && m_session.canSwitchDisplay())
+            switchDesktop({}, attempts - 1);
+        else if (attempts > 0) restoreDesktop(attempts - 1);
+        else m_session.inform(error);
+    });
+}
+
+void Bridge::switchDesktop(QSize pixels, int retries)
+{
+    if (m_session.state() != Session::Sharing || !m_session.canSwitchDisplay()) return;
+    if (!m_display) return m_session.reportDesktopMode(pixels, {}, false);
+    if (m_switching) {
+        // The timer always uses the most recent monitor request.
+        m_session.m_modeTimer.start(250);
+        return;
+    }
+    ++m_modeRevision;
+    m_switching = true;
+    m_input.release();
+    m_schedule.stop();
+    m_waitingForSlot = false;
+    // Drain any in-flight encode before releasing DXGI. A late completion must
+    // never change the display after disconnect or in another session.
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, pixels, retries] {
+        m_worker->source.reset();
+        m_worker->lastHeight = 0;
+        m_worker->encoder.reset();
+        QMetaObject::invokeMethod(this, [this, generation, pixels, retries] {
+            if (generation != m_generation) return;
+            QString error;
+            const bool ok = m_display->apply(pixels, error);
+            if (generation != m_generation) {
+                restoreDesktop(3);
+                return;
+            }
+            const bool retryRestore = !ok && m_display->active() && retries > 0;
+            if (retryRestore) {
+                QTimer::singleShot(1000, this, [this, generation, revision = m_modeRevision, retries] {
+                    if (generation == m_generation && revision == m_modeRevision && m_display->active())
+                        switchDesktop({}, retries - 1);
+                });
+            }
+            if (!ok && (!pixels.isEmpty() || !retryRestore)) m_session.inform(error);
+            // The peer can still be looking at an old layout. ACKs are ordered,
+            // so wait for all previous frames plus the first updated desktop.
+            m_resumeAfterAcks = m_session.m_stream.pendingCount() + 1;
+            m_switching = false;
+            m_captureGraceUntil = m_clock.elapsed() + 3000;
+            m_deadline = m_clock.nsecsElapsed();
+            if (!pixels.isEmpty() || !retryRestore)
+                m_session.reportDesktopMode(pixels, m_display->currentPixels(), ok);
+            if (generation == m_generation) m_schedule.start(60);
+        });
+    });
+}
+
 void Bridge::scheduleCapture()
 {
+    if (m_switching) return;
     const auto remaining = m_deadline - m_clock.nsecsElapsed();
     if (remaining <= 0) return capture();
     if (auto timer = m_precision.handle()) {
@@ -170,7 +250,7 @@ void Bridge::scheduleCapture()
 
 void Bridge::capture()
 {
-    if (m_busy || m_session.state() != Session::Sharing) return;
+    if (m_busy || m_switching || m_session.state() != Session::Sharing) return;
     if (!m_session.canSendFrame()) {
         m_waitingForSlot = true;
         m_schedule.start(8);
@@ -214,8 +294,21 @@ void Bridge::capture()
             m_busy = false;
             if (!backend.isEmpty() && m_window.property("captureBackend").toString() != backend)
                 m_window.setProperty("captureBackend", backend);
-            if (!error.isEmpty()) return m_session.finish(error);
+            if (!error.isEmpty()) {
+                if (m_switching) return;
+                if (m_clock.elapsed() < m_captureGraceUntil) {
+                    QMetaObject::invokeMethod(m_worker, [worker = m_worker] {
+                        worker->source.reset();
+                        worker->encoder.reset();
+                        worker->lastHeight = 0;
+                    });
+                    m_schedule.start(150);
+                    return;
+                }
+                return m_session.finish(error);
+            }
             if (!packet.isEmpty()) {
+                m_captureGraceUntil = 0;
                 m_session.setBackend(codec);
                 m_session.deliverEncoded(packet);
             }

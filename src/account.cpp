@@ -209,7 +209,7 @@ void Account::begin(const QJsonObject &msg)
     const auto peer = msg["id"].toString();
     const bool host = msg["host"].toBool();
     if (m_route || peer == m_id ||
-        (host ? m_session.state() != Session::Idle || m_session.m_locked :
+        (host ? m_session.state() != Session::Idle || m_session.m_locked || m_session.m_adminPending :
                 m_session.state() != Session::Connecting || peer != m_peerId))
         return send({{"op", "end"}, {"sid", sid}});
     m_peerId = peer;
@@ -239,7 +239,7 @@ void Account::begin(const QJsonObject &msg)
         m_session.attach(s);
         if (m_host) {
             if (m_session.m_locked || !m_profiles.reload()) return m_session.finish(tr("本机暂时无法接收控制请求。"));
-            if (trusted()) m_session.grant(true, false);
+            if (m_session.trustedPeer()) m_session.grant(true, false);
             else m_session.transition(Session::Authorizing);
         } else m_session.transition(Session::Waiting);
         // Grant can arrive on the desktop socket before the signal-channel commit.

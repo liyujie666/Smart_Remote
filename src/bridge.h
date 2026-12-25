@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nativeinput.h"
+#include "displaymode.h"
 #include "audio.h"
 #include <QElapsedTimer>
 #include <QAbstractNativeEventFilter>
@@ -19,11 +20,14 @@ class Bridge final : public QObject, public QAbstractNativeEventFilter {
 public:
     using Grab = std::function<QImage(QString &, bool includePointer, bool refresh)>;
     Bridge(Session &session, DesktopView &view, QQuickWindow &window);
-    Bridge(Session &session, DesktopView &view, QQuickWindow &window, Grab grab, NativeInput::Send send);
+    Bridge(Session &session, DesktopView &view, QQuickWindow &window, Grab grab, NativeInput::Send send,
+           std::unique_ptr<DisplayMode> display = {});
     ~Bridge() override;
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
 private:
     void changed();
+    void switchDesktop(QSize pixels, int retries = 3);
+    void restoreDesktop(int attempts);
     void capture();
     void scheduleCapture();
     void decode(const QByteArray &packet);
@@ -31,6 +35,7 @@ private:
     DesktopView &m_view;
     QQuickWindow &m_window;
     NativeInput m_input;
+    std::unique_ptr<DisplayMode> m_display;
     AudioEngine m_audio;
     QTimer m_schedule;
     QWinEventNotifier m_precision;
@@ -39,6 +44,10 @@ private:
     QThread m_thread;
     MediaWorker *m_worker;
     quint64 m_generation = 0;
+    quint64 m_modeRevision = 0;
+    bool m_switching = false;
+    int m_resumeAfterAcks = 0;
+    qint64 m_captureGraceUntil = 0;
     bool m_busy = false;
     bool m_waitingForSlot = false;
     bool m_hotkey = false;

@@ -1,9 +1,11 @@
 #include "desktopview.h"
 #include <QHoverEvent>
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QSGImageNode>
 #include <QQuickWindow>
 #include <algorithm>
+#include <windows.h>
 
 using wire::Input;
 
@@ -28,12 +30,31 @@ void DesktopView::setInteractive(bool on)
     emit interactiveChanged();
 }
 
-void DesktopView::setStretch(bool stretch)
+QSize DesktopView::physicalScreenSize(const QString &deviceName, QSize estimate) const
 {
-    if (m_stretch == stretch) return;
-    m_stretch = stretch;
-    update();
-    emit stretchChanged();
+    // DPI-rounded logical screen sizes can be one pixel off at e.g. 150%.
+    // Windows needs the exact physical mode of the monitor containing the window.
+    if (window() && window()->handle() && QGuiApplication::platformName() == "windows") {
+        // Qt can expose a friendly monitor name instead of a Windows device path.
+        const auto hwnd = reinterpret_cast<HWND>(window()->winId());
+        const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (monitor && GetMonitorInfoW(monitor, &info)) {
+            DEVMODEW current{};
+            current.dmSize = sizeof(current);
+            if (EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &current, 0))
+                return {int(current.dmPelsWidth), int(current.dmPelsHeight)};
+            return {int(info.rcMonitor.right - info.rcMonitor.left),
+                    int(info.rcMonitor.bottom - info.rcMonitor.top)};
+        }
+    }
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!deviceName.isEmpty() && EnumDisplaySettingsW(deviceName.toStdWString().c_str(),
+                                                     ENUM_CURRENT_SETTINGS, &mode))
+        return {int(mode.dmPelsWidth), int(mode.dmPelsHeight)};
+    return estimate;
 }
 
 void DesktopView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
@@ -54,7 +75,6 @@ void DesktopView::present(const QImage &frame)
 QRectF DesktopView::imageRect() const
 {
     if (m_image.isNull() || width() <= 0 || height() <= 0) return {};
-    if (m_stretch) return boundingRect();
     QSizeF target = QSizeF(m_image.size()).scaled(width(), height(), Qt::KeepAspectRatio);
     return {(width() - target.width()) / 2, (height() - target.height()) / 2,
             target.width(), target.height()};

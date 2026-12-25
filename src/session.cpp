@@ -4,6 +4,7 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QNetworkProxy>
+#include <QScopedValueRollback>
 #include <QSysInfo>
 #include <algorithm>
 #include <utility>
@@ -50,6 +51,26 @@ Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &pr
     connect(&m_displayTimer, &QTimer::timeout, this, [this] {
         if (m_state == Sharing) m_displayLimit = m_pendingDisplay;
     });
+    m_modeTimer.setSingleShot(true);
+    connect(&m_modeTimer, &QTimer::timeout, this, [this] {
+        if (m_state != Sharing || !canSwitchDisplay()) return;
+        m_nextModeAt = m_clock.elapsed() + 1200;
+        emit desktopModeRequested(m_desktopRequest);
+    });
+}
+
+void Session::setElevated(bool elevated)
+{
+    if (m_state != Idle || m_elevated == elevated) return;
+    m_elevated = elevated;
+    emit elevationChanged();
+}
+
+void Session::requestAdminRestart()
+{
+    if (m_state != Idle || m_elevated || m_account.busy() || m_adminPending) return;
+    QScopedValueRollback<bool> guard(m_adminPending, true);
+    emit adminRestartRequested();
 }
 
 Session::~Session()
@@ -124,12 +145,17 @@ void Session::transition(State next)
     m_displayLimit = m_pendingDisplay = {};
     m_displayNegotiated = (next == Sharing || next == Viewing) && m_socket
         && lan::supportsDisplayLimit(*m_socket);
+    m_modeTimer.stop();
+    m_nextModeAt = 0;
+    m_desktopRequest = m_desktopPixels = {};
+    m_desktopNegotiated = m_displayNegotiated && lan::supportsDesktopMode(*m_socket);
     m_stream.reset(m_stream.target(), adaptive());
     m_backend.clear();
     m_transfer.setActive(next == Sharing || next == Viewing);
     if (next == Idle) m_tick.stop();
     else m_tick.start();
     emit stateChanged();
+    emit desktopPixelsChanged();
     emit audioChanged();
     emit statsChanged();
 }
@@ -320,7 +346,7 @@ void Session::approve(bool control, bool audio, bool trust)
 {
     if (m_state != Authorizing) return;
     if (!remaining()) { reject(); return; }
-    if (trust && (!control || !accountSession() || !m_account.grant())) {
+    if (trust && (m_elevated || !control || !accountSession() || !m_account.grant())) {
         inform(tr("无法保存免确认授权，请取消勾选后重试。"));
         return;
     }
@@ -478,6 +504,15 @@ bool Session::handle(const wire::Message &msg)
             return true;
         }
         if (!m_control) return false;
+        // Never interpret a v0.6.1 video limit as permission to change Windows.
+        if (msg.type == Type::DesktopMode && m_desktopNegotiated) {
+            const auto requested = wire::decodeDisplayLimit(msg.payload);
+            if (!requested) return false;
+            m_desktopRequest = *requested;
+            if (!m_modeTimer.isActive())
+                m_modeTimer.start(int(std::max<qint64>(250, m_nextModeAt - now)));
+            return true;
+        }
         if (msg.type == Type::Release) {
             emit releaseRequested();
             return true;
@@ -490,6 +525,29 @@ bool Session::handle(const wire::Message &msg)
         }
     }
     if (m_state == Viewing) {
+        if (msg.type == Type::DesktopResult && canSwitchDisplay()) {
+            const auto bytes = QByteArrayView(msg.payload);
+            const auto requested = wire::decodeDisplayLimit(bytes.first(4));
+            const auto actual = wire::decodeDisplayLimit(bytes.sliced(4, 4));
+            if (!requested || !actual || quint8(bytes[8]) > 1) return false;
+            m_desktopPixels = *actual;
+            emit desktopPixelsChanged();
+            if (*requested != m_desktopRequest) return true;
+            if (!bytes[8] || (!requested->isEmpty() && *actual != *requested)) {
+                if (requested->isEmpty()) {
+                    inform(tr("被控端未能恢复原分辨率，请在被控端检查显示设置。"));
+                } else {
+                    m_desktopRequest = {};
+                    m_followDisplay = false;
+                    emit displayPreferenceChanged();
+                    inform(tr("被控端无法切换到 %1 × %2，请检查其支持的显示模式。")
+                           .arg(requested->width()).arg(requested->height()));
+                }
+            } else if (!requested->isEmpty()) {
+                inform(tr("被控端系统分辨率已设为 %1 × %2。").arg(actual->width()).arg(actual->height()));
+            }
+            return true;
+        }
         if (msg.type == Type::Pong && m_pingPending) {
             m_lastPeer = now;
             m_latency = int(now - m_pingAt);
@@ -511,7 +569,7 @@ bool Session::handle(const wire::Message &msg)
             return true;
         }
         if (msg.type == Type::InputBlocked && m_control) {
-            inform(tr("系统未接受输入，请让对方检查当前窗口权限。"));
+            inform(tr("Windows 未接受输入。请切回普通窗口。如需操作提升权限的任务管理器，请被控端在首页开启管理员模式后重新连接。"));
             return true;
         }
     }
@@ -561,6 +619,24 @@ void Session::requestDisplay(QSize limit)
     if (m_state != Viewing || !m_displayNegotiated || m_displayLimit == limit) return;
     const auto bytes = wire::encodeDisplayLimit(limit);
     if (!bytes.isEmpty() && send(Type::DisplayLimit, bytes)) m_displayLimit = limit;
+}
+
+void Session::requestDesktopMode(QSize pixels)
+{
+    if (pixels.isNull()) pixels = {};
+    if (m_state != Viewing || !canSwitchDisplay() || m_desktopRequest == pixels) return;
+    const auto bytes = wire::encodeDisplayLimit(pixels);
+    if (!bytes.isEmpty() && send(Type::DesktopMode, bytes)) m_desktopRequest = pixels;
+}
+
+void Session::reportDesktopMode(QSize requested, QSize actual, bool success)
+{
+    if (m_state != Sharing || !canSwitchDisplay()) return;
+    auto bytes = wire::encodeDisplayLimit(requested);
+    if (bytes.isEmpty()) return;
+    auto dimensions = wire::encodeDisplayLimit(actual);
+    if (dimensions.isEmpty()) dimensions = QByteArray(4, '\0');
+    send(Type::DesktopResult, bytes + dimensions + char(success));
 }
 
 void Session::configureVideo(int height, int fps, int mbps, int mode, bool adaptive)

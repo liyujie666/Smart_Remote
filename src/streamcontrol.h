@@ -15,6 +15,7 @@ public:
     int level() const { return m_level; }
     int delay() const { return m_delay; }
     int window() const;
+    int pendingCount() const { return int(m_pending.size()); }
     bool ready(qint64 now, qint64 queued) const;
     bool stalled(qint64 now) const;
     bool push(qint64 now, int bytes, bool jpeg);

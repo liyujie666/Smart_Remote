@@ -23,13 +23,14 @@ ApplicationWindow {
     property bool wasMaximized: false
     readonly property bool viewing: session.state === Session.Viewing
     readonly property bool full: visibility === Window.FullScreen
-    readonly property size screenPixels: Qt.size(
+    readonly property size screenPixels: viewing && root.screen ? desktop.physicalScreenSize(root.screen.name, Qt.size(
         Math.round(desktop.Screen.width * desktop.Screen.devicePixelRatio),
-        Math.round(desktop.Screen.height * desktop.Screen.devicePixelRatio))
-    readonly property size displayRequest: viewing && session.followDisplay ? screenPixels : Qt.size(0, 0)
+        Math.round(desktop.Screen.height * desktop.Screen.devicePixelRatio))) : Qt.size(0, 0)
+    readonly property size displayRequest: viewing && session.canSwitchDisplay && session.followDisplay ?
+                                           screenPixels : Qt.size(0, 0)
     onDisplayRequestChanged: Qt.callLater(syncDisplay)
     function syncDisplay() {
-        if (viewing) session.requestDisplay(displayRequest)
+        if (viewing && session.canSwitchDisplay) session.requestDesktopMode(displayRequest)
     }
     readonly property string frameLabel: desktop.frameSize.width > 0 ?
         desktop.frameSize.width + " × " + desktop.frameSize.height : "等待画面"
@@ -65,6 +66,9 @@ ApplicationWindow {
             }
             if (session.state === Session.Viewing) {
                 root.paused = false
+                if (session.followDisplay && !session.canSwitchDisplay)
+                    session.inform(session.controlAllowed ? "切换系统分辨率需要被控端升级至 v0.6.2。" :
+                                   "仅查看时保留被控端的系统分辨率。")
                 Qt.callLater(root.focusDesktop)
             } else if (root.full) {
                 root.leaveFullScreen()
@@ -218,7 +222,6 @@ ApplicationWindow {
             anchors.top: viewerBar.bottom
             anchors.bottom: parent.bottom
             width: parent.width
-            stretch: root.full && session.followDisplay
             interactive: root.viewing && session.controlAllowed && !root.paused
                          && !session.transfer.inputBlocked && !controls.visible && !displayMenu.visible
             Text {
@@ -356,14 +359,17 @@ ApplicationWindow {
                 }
             }
             Text {
-                text: "当前视频  " + root.frameLabel
+                text: (session.desktopPixels.width > 0 ? "被控端系统  " + session.desktopPixels.width +
+                       " × " + session.desktopPixels.height + "     " : "") + "视频  " + root.frameLabel
                 font.pixelSize: 14; color: "#536886"
             }
             component DisplayOption: Button {
                 id: option
                 required property bool local
                 required property string detail
-                readonly property bool selected: session.followDisplay === local
+                readonly property bool selected: (session.canSwitchDisplay && session.followDisplay) === local
+                enabled: !local || session.canSwitchDisplay
+                opacity: enabled ? 1 : 0.55
                 width: displayOptions.width
                 height: 70
                 padding: 14
@@ -393,20 +399,20 @@ ApplicationWindow {
                 objectName: "followLocal"
                 local: true
                 text: "跟随当前显示屏   " + root.screenPixels.width + " × " + root.screenPixels.height
-                detail: "窗口移到另一块屏幕时自动调整。全屏时拉伸铺满。"
+                detail: "临时调整对方主屏的系统分辨率，换屏时自动更新。"
             }
             DisplayOption {
                 objectName: "followHost"
                 local: false
                 text: "跟随被控端"
-                detail: "保留远端桌面比例，屏幕比例不同时留黑边。"
+                detail: "恢复并保留对方原来的系统分辨率。"
             }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: session.displayNegotiated ?
-                    "视频分辨率受共享方画质上限和网络状况限制。\n切换时不会更改双方的 Windows 显示设置。" :
-                    "对方版本仅支持本地缩放。双方升级后可同步调整视频分辨率。"
+                text: !session.controlAllowed ? "仅查看时不能修改对方的系统分辨率。" :
+                      !session.canSwitchDisplay ? "请将被控端升级至 v0.6.2 或更高版本。" :
+                      "断开后自动恢复原分辨率。仅使用对方支持的显示模式。\n视频画质仍受共享上限和网络限制，画面始终等比显示。"
                 color: "#536886"; font.pixelSize: 13
             }
         }

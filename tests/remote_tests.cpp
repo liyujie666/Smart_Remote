@@ -73,6 +73,9 @@ private slots:
         QVERIFY(!decodeDisplayLimit(QByteArray::fromHex("ffff0438")));
         QVERIFY(encodeDisplayLimit({1, 1}).isEmpty());
         QVERIFY(pack(Type::DisplayLimit, "short").isEmpty());
+        QVERIFY(pack(Type::DesktopMode, "bad").isEmpty());
+        QVERIFY(pack(Type::DesktopResult, QByteArray(8, 0)).isEmpty());
+        QVERIFY(pack(Type::DesktopResult, QByteArray(10, 0)).isEmpty());
     }
 
     void legacyHost()
@@ -95,6 +98,8 @@ private slots:
         QVERIFY(server.write(pack(Type::Grant, QByteArray(1, 1))) > 0);
         QTRY_COMPARE(viewer.state(), Session::Viewing);
         QVERIFY(!viewer.displayNegotiated());
+        QVERIFY(!viewer.canSwitchDisplay());
+        viewer.requestDesktopMode({1920, 1080});
         viewer.requestDisplay({1280, 720});
         viewer.releaseInput();
         QTRY_VERIFY(server.bytesAvailable() >= HeaderSize);
@@ -127,6 +132,77 @@ private slots:
         // Without negotiated support the new message must still be rejected.
         QVERIFY(viewer.write(pack(Type::DisplayLimit, encodeDisplayLimit({800, 600}))) > 0);
         QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void version061OnlyNegotiatesVideo()
+    {
+        Session host(endpoints, 0);
+        host.host(loop);
+        QSslSocket viewer;
+        QVERIFY(lan::configure(&viewer, lan::normalizeCode(host.code()), false));
+        auto tls = viewer.sslConfiguration();
+        tls.setAllowedNextProtocols({"smartremote-display/1"});
+        viewer.setSslConfiguration(tls);
+        viewer.connectToHostEncrypted(loop, host.listeningPort());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QVERIFY(host.displayNegotiated() && !host.canSwitchDisplay());
+        QSignalSpy changes(&host, &Session::desktopModeRequested);
+        QVERIFY(viewer.write(pack(Type::DisplayLimit, encodeDisplayLimit({1280, 720}))) > 0);
+        QTRY_COMPARE(host.videoSettings().displayLimit, QSize(1280, 720));
+        QVERIFY(viewer.write(pack(Type::DesktopMode, encodeDisplayLimit({1280, 720}))) > 0);
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(changes.isEmpty());
+    }
+
+    void readOnlyCannotChangeDesktop()
+    {
+        Session host(endpoints, 0);
+        host.host(loop);
+        QSslSocket viewer;
+        QVERIFY(lan::configure(&viewer, lan::normalizeCode(host.code()), false));
+        viewer.connectToHostEncrypted(loop, host.listeningPort());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(false);
+        QVERIFY(!host.canSwitchDisplay());
+        QSignalSpy changes(&host, &Session::desktopModeRequested);
+        QVERIFY(viewer.write(pack(Type::DesktopMode, encodeDisplayLimit({1280, 720}))) > 0);
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(changes.isEmpty());
+    }
+
+    void desktopChangesAreCoalescedAndCancelled()
+    {
+        Session host(endpoints, 0);
+        host.host(loop);
+        Session viewer(endpoints, host.listeningPort());
+        QSignalSpy changes(&host, &Session::desktopModeRequested);
+        QSignalSpy admin(&host, &Session::adminRestartRequested);
+        viewer.join(loop, host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        host.requestAdminRestart();
+        QVERIFY(admin.isEmpty());
+        QVERIFY(viewer.canSwitchDisplay() && host.canSwitchDisplay());
+        viewer.requestDesktopMode({1024, 768});
+        viewer.requestDesktopMode({1920, 1080});
+        QTRY_COMPARE(changes.size(), 1);
+        QCOMPARE(changes.first().first().toSize(), QSize(1920, 1080));
+        viewer.setProperty("followDisplay", true);
+        host.reportDesktopMode({1920, 1080}, {1600, 900}, false);
+        QTRY_COMPARE(viewer.desktopPixels(), QSize(1600, 900));
+        QVERIFY(!viewer.property("followDisplay").toBool());
+        QVERIFY(viewer.notice().contains("1920"));
+        viewer.requestDesktopMode({1280, 720});
+        QSignalSpy sent(&host, &Session::releaseRequested);
+        viewer.releaseInput();
+        QTRY_COMPARE(sent.size(), 1);
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QTest::qWait(1300);
+        QCOMPARE(changes.size(), 1);
+        QVERIFY(viewer.desktopPixels().isEmpty());
     }
 
     void lanPolicy()

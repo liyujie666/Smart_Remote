@@ -63,6 +63,7 @@ Item {
         function onStateChanged() {
             if (session.state !== Session.Idle) {
                 media.close()
+                admin.close()
                 devices.close()
                 relaySecret.clear()
                 relaySecret.revealed = false
@@ -76,6 +77,7 @@ Item {
             if (session.accountSession) page.accountMode = true
         }
     }
+    AdminPanel { id: admin }
     StreamSettings { id: media }
     DeviceBook {
         id: devices
@@ -216,13 +218,17 @@ Item {
                 }
                 Note {
                     id: hostHint
+                    objectName: "authorizationHint"
                     anchors.top: hostTitle.bottom
                     anchors.topMargin: 9
                     width: parent.width
                     wrapMode: Text.Wrap
-                    text: page.sharing && session.trustedPeer ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
+                    color: page.pending && session.elevated ? "#934608" : page.muted
+                    text: page.pending && session.elevated ?
+                          "管理员模式下，允许控制后对方可操作高权限窗口，临时切换主屏分辨率。仅查看不允许这些操作。" :
+                          page.pending ? "允许控制后，对方可操作键鼠并临时切换主屏分辨率。仅查看不允许这些操作。" :
+                          page.sharing && session.trustedPeer && !session.elevated ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
                           page.listening ? "把右侧的地址和连接码发给可信任的人。" :
-                          page.pending ? "在你确认前，对方无法看到或操作桌面。" :
                           page.sharing ? (session.controlAllowed ? "对方可查看主屏幕并操作鼠标和键盘。" : "对方仅可查看主屏幕。") :
                           page.registering ? "注册成功后将生成本次邀请。" :
                           page.joining && session.accountSession ? "优先局域网直连，再尝试 P2P 打洞和服务器中继。" :
@@ -523,7 +529,7 @@ Item {
                     CheckBox {
                         id: trustControl
                         objectName: "trustControl"
-                        visible: session.accountSession
+                        visible: session.accountSession && !session.elevated
                         text: "信任此设备，今后可免确认控制本机"
                         font.pixelSize: 14
                         palette.highlight: "#305fee"
@@ -531,9 +537,10 @@ Item {
                     RemoteButton {
                         objectName: "allowControl"
                         width: parent.width; symbol: "pointer"
-                        text: trustControl.checked ? "允许控制并信任此设备" : "允许查看和控制"
+                        text: session.elevated ? "允许本次管理员控制" :
+                              trustControl.checked ? "允许控制并信任此设备" : "允许查看和控制"
                         onClicked: session.approve(true, allowAudio.checked,
-                                                   session.accountSession && trustControl.checked)
+                                                   session.accountSession && !session.elevated && trustControl.checked)
                     }
                     RemoteButton {
                         objectName: "allowView"
@@ -616,7 +623,7 @@ Item {
             Note {
                 font.pixelSize: 13
                 text: session.accountSession ? session.routeLabel + "  ·  加密传输  ·  " +
-                          (session.trustedPeer ? "已授权免确认控制" : "同账号连接") :
+                          (session.trustedPeer && !session.elevated ? "已授权免确认控制" : "同账号连接") :
                       page.idle && page.accountMode ? "自动连接  ·  局域网直连 → P2P 打洞 → 服务器中继" :
                       (page.relayMode ? "自建中继" : "局域网直连") + "  ·  加密传输  ·  每次连接均需确认"
             }
@@ -624,7 +631,7 @@ Item {
         Note {
             anchors.left: connectionHint.right
             anchors.leftMargin: 16
-            anchors.right: updateButton.left
+            anchors.right: footerActions.left
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
@@ -632,18 +639,41 @@ Item {
             font.pixelSize: 13
             text: session.streamInfo + "    /    v" + Qt.application.version
         }
-        RemoteButton {
-            id: updateButton
-            objectName: "updateButton"
+        Row {
+            id: footerActions
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            visible: page.idle && !!page.updater
-            readonly property bool available: !!page.updater && page.updater.phase === Updater.Available
-            kind: available ? "primary" : "link"
-            font.pixelSize: 13
-            height: 32
-            text: available ? "发现新版本  v" + page.updater.version : "检查更新"
-            onClicked: page.updateRequested()
+            spacing: 4
+            RemoteButton {
+                objectName: "adminButton"
+                visible: page.idle && !session.elevated
+                enabled: !session.account.busy
+                kind: "quiet"; text: "管理员模式"
+                font.pixelSize: 13; height: 32
+                onClicked: admin.open()
+            }
+            Rectangle {
+                objectName: "adminBadge"
+                visible: session.elevated
+                width: badgeLabel.implicitWidth + 24; height: 32
+                radius: 10; color: "#ffedce"
+                Note {
+                    id: badgeLabel
+                    anchors.centerIn: parent
+                    color: "#874406"; font.weight: Font.DemiBold; font.pixelSize: 13
+                    text: "管理员模式  ·  每次需确认"
+                }
+            }
+            RemoteButton {
+                objectName: "updateButton"
+                visible: page.idle && !session.elevated && !!page.updater
+                readonly property bool available: !!page.updater && page.updater.phase === Updater.Available
+                kind: available ? "primary" : "link"
+                font.pixelSize: 13
+                height: 32
+                text: available ? "发现新版本  v" + page.updater.version : "检查更新"
+                onClicked: page.updateRequested()
+            }
         }
     }
 }

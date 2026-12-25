@@ -28,6 +28,7 @@ class Session final : public QObject {
     Q_PROPERTY(QString peer READ peer NOTIFY stateChanged)
     Q_PROPERTY(QString code READ code NOTIFY stateChanged)
     Q_PROPERTY(bool controlAllowed READ controlAllowed NOTIFY stateChanged)
+    Q_PROPERTY(bool elevated READ elevated NOTIFY elevationChanged)
     Q_PROPERTY(int remaining READ remaining NOTIFY statsChanged)
     Q_PROPERTY(int seconds READ seconds NOTIFY statsChanged)
     Q_PROPERTY(int fps READ fps NOTIFY statsChanged)
@@ -51,6 +52,8 @@ class Session final : public QObject {
     Q_PROPERTY(int codecMode READ codecMode NOTIFY profileChanged)
     Q_PROPERTY(bool followDisplay MEMBER m_followDisplay NOTIFY displayPreferenceChanged)
     Q_PROPERTY(bool displayNegotiated READ displayNegotiated NOTIFY stateChanged)
+    Q_PROPERTY(bool canSwitchDisplay READ canSwitchDisplay NOTIFY stateChanged)
+    Q_PROPERTY(QSize desktopPixels READ desktopPixels NOTIFY desktopPixelsChanged)
     Q_PROPERTY(QString streamInfo READ streamInfo NOTIFY statsChanged)
     Q_PROPERTY(QString backend READ backend NOTIFY statsChanged)
     Q_PROPERTY(int throughput READ throughput NOTIFY statsChanged)
@@ -67,6 +70,9 @@ public:
     QString peer() const { return m_peer; }
     QString code() const { return m_code; }
     bool controlAllowed() const { return m_control; }
+    bool elevated() const { return m_elevated; }
+    void setElevated(bool elevated);
+    Q_INVOKABLE void requestAdminRestart();
     int remaining() const;
     int seconds() const { return int((m_clock.elapsed() - m_since) / 1000); }
     int fps() const { return m_fps; }
@@ -78,7 +84,7 @@ public:
     bool canSendFrame() const;
     Account *account() { return &m_account; }
     bool accountSession() const { return m_account.active(); }
-    bool trustedPeer() const { return m_account.trusted(); }
+    bool trustedPeer() const { return !m_elevated && m_account.trusted(); }
     bool viaRelay() const { return !m_relay.isEmpty() || m_account.stage() == "relay"; }
     QString routeLabel() const;
     bool audioAllowed() const { return m_audio; }
@@ -88,6 +94,8 @@ public:
     Devices *devices() { return &m_devices; }
     codec::VideoSettings videoSettings() const;
     bool displayNegotiated() const { return m_displayNegotiated; }
+    bool canSwitchDisplay() const { return m_desktopNegotiated && m_control; }
+    QSize desktopPixels() const { return m_desktopPixels; }
     int targetHeight() const { return m_stream.target().height; }
     int targetFps() const { return m_stream.target().fps; }
     int targetMbps() const { return m_stream.target().bitrateKbps / 1000; }
@@ -107,6 +115,8 @@ public:
     Q_INVOKABLE void revokePeer();
     Q_INVOKABLE void configureVideo(int height, int fps, int mbps, int mode, bool adaptive);
     Q_INVOKABLE void requestDisplay(QSize limit);
+    Q_INVOKABLE void requestDesktopMode(QSize pixels);
+    void reportDesktopMode(QSize requested, QSize actual, bool success);
     Q_INVOKABLE void stopAudio();
     Q_INVOKABLE void reject();
     Q_INVOKABLE void stop();
@@ -120,7 +130,7 @@ public:
     Q_INVOKABLE void releaseInput();
     void inputBlocked();
     void finish(const QString &reason);
-    void inform(const QString &text);
+    Q_INVOKABLE void inform(const QString &text);
 
 signals:
     void stateChanged();
@@ -134,6 +144,10 @@ signals:
     void audioChanged();
     void profileChanged();
     void displayPreferenceChanged();
+    void desktopModeRequested(QSize pixels);
+    void desktopPixelsChanged();
+    void elevationChanged();
+    void adminRestartRequested();
     void inputReceived(const wire::Input &input);
     void releaseRequested();
 
@@ -170,6 +184,10 @@ private:
     int m_throughput = 0;
     StreamControl m_stream;
     bool m_followDisplay = false, m_displayNegotiated = false;
+    bool m_elevated = false, m_adminPending = false, m_desktopNegotiated = false;
+    QSize m_desktopRequest, m_desktopPixels;
+    QTimer m_modeTimer;
+    qint64 m_nextModeAt = 0;
     QSize m_displayLimit, m_pendingDisplay;
     QTimer m_displayTimer;
     FileTransfer m_transfer;

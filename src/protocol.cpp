@@ -9,7 +9,9 @@ bool validSize(Type type, quint32 size)
     switch (type) {
     case Type::Frame: return size > 0 && size <= MaxJpeg;
     case Type::Grant: return size == 1;
-    case Type::DisplayLimit: return size == 4;
+    case Type::DisplayLimit:
+    case Type::DesktopMode: return size == 4;
+    case Type::DesktopResult: return size == 9; // requested + actual dimensions + success
     case Type::Audio: return size == audio::PacketBytes;
     case Type::File: return size >= 9 && size <= 16393;
     case Type::Input: return size == 8;
