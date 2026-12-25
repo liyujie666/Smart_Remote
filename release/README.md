@@ -16,6 +16,8 @@
 
 构建在 `dist` 写入三个 ZIP、两个 EXE 和签名清单。通过安装测试后，干净的 Git 工作区还会生成本地构建记录 `release-build.json`。预览与发布均核对当前提交和六个文件的 SHA-256。发布脚本另行核对远端 main、最新版本与标签，使用 [GitHub CLI](https://cli.github.com/manual/gh_release_create) 创建最新正式版。GitHub CLI 需要具备该仓库发布权限的登录，可用 `gh auth login` 配置。客户端无需 GitHub 账号或令牌。
 
+脚本先创建草稿，逐个上传并核对 GitHub 返回的 SHA-256，六个文件全部通过才公开。网络中断时保留已构建的文件，直接重跑 `.\release\Publish.ps1 -Publish`。脚本只续传同一提交、说明和文件散列均匹配的草稿，不覆盖已有文件。
+
 若选择手工发布，标签用 `v主版本.次版本.修订号`，将这六个文件一次性附在同一个正式版上，设为 Latest。不要提交或上传构建记录、暂存目录、私钥或任何用户资料。
 
 | 文件 | 用途 |

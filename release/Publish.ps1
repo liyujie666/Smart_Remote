@@ -11,7 +11,6 @@ $dir = (Resolve-Path -LiteralPath $PackageDir).Path
 $receipt = Join-Path $dir 'release-build.json'
 $names = @('SmartRemote-Setup-x64.exe','SmartRemote-Update-x64.exe','SmartRemote-Windows-x64.json',
            'SmartRemote-Windows-x64.zip','SmartRemoteRelay-Windows-x64.zip','SmartRemote-Source.zip')
-$assets = @($names | ForEach-Object { Join-Path $dir $_ })
 if ($Publish -and $RecordBuild) { throw 'Recording a build and publishing are separate steps.' }
 Push-Location "$PSScriptRoot\.."
 try {
@@ -66,6 +65,44 @@ try {
         Replace('{sha256}', $files['SmartRemote-Setup-x64.exe'])
     $notesPath = Join-Path $dir 'release-notes.md'
     [IO.File]::WriteAllText($notesPath, $notes, [Text.UTF8Encoding]::new($false))
-    gh release create $tag @assets --repo $repo --target $commit --latest --title "Smart Remote $tag" --notes-file $notesPath
-    if ($LASTEXITCODE -ne 0) { throw 'Publishing failed. Check GitHub for a draft before retrying.' }
+    function Get-RemoteDraft {
+        $list = gh api "repos/$repo/releases?per_page=100" | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read GitHub releases.' }
+        $matchesForTag = @($list | Where-Object { $_.tag_name -ceq $tag })
+        if (!$matchesForTag.Count) { return }
+        $item = $matchesForTag[0]
+        if ($matchesForTag.Count -ne 1 -or !$item.draft -or $item.prerelease -or
+            $item.target_commitish -cne $commit -or $item.name -cne "Smart Remote $tag" -or
+            $item.body.Replace("`r`n", "`n").Trim() -cne $notes.Replace("`r`n", "`n").Trim()) {
+            throw "Conflicting release or draft for $tag. Check GitHub before retrying."
+        }
+        foreach ($asset in $item.assets) {
+            if ($names -cnotcontains $asset.name -or $asset.state -ne 'uploaded' -or
+                    $asset.digest -ne ('sha256:' + $files[$asset.name])) {
+                throw "Unexpected or mismatched asset in draft: $($asset.name)"
+            }
+        }
+        return $item
+    }
+
+    $draft = Get-RemoteDraft
+    if (!$draft) {
+        gh release create $tag --repo $repo --target $commit --draft --title "Smart Remote $tag" --notes-file $notesPath
+        $draft = Get-RemoteDraft
+        if (!$draft) { throw "Cannot create draft for $tag." }
+    }
+    foreach ($name in $names) {
+        if ($draft.assets.name -ccontains $name) { continue }
+        # A lost success response can surface as a duplicate name on a retry.
+        # Trust only the server's uploaded state and digest, never overwrite an asset.
+        gh release upload $tag "$dir\$name" --repo $repo
+        $draft = Get-RemoteDraft
+        if (!$draft -or $draft.assets.name -cnotcontains $name) {
+            throw "Upload incomplete: $name. Retry -Publish with the same build."
+        }
+        Write-Host "Verified GitHub asset $name"
+    }
+    if ($draft.assets.Count -ne $names.Count) { throw 'Incomplete draft.' }
+    gh release edit $tag --repo $repo --target $commit --draft=false --latest
+    if ($LASTEXITCODE -ne 0) { throw 'Could not confirm publication. Check GitHub before retrying.' }
 } finally { Pop-Location }
