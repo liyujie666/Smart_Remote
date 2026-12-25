@@ -178,6 +178,89 @@ private slots:
         QCOMPARE(Session(loop, 0, file).account()->pin(), QString(64, 'b'));
     }
 
+    void automaticLogin()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        const auto file = hub.tmp.filePath("remember.dat");
+        QString id, number, firstTicket;
+        {
+            Session first(loop, 0, file);
+            auto *a = first.account();
+            a->autoLogin();
+            QVERIFY(!a->busy() && !a->canResume());
+            hub.login(first, "Desktop", true);
+            QTRY_VERIFY(a->online());
+            id = a->id();
+            number = a->deviceNumber();
+            firstTicket = Profiles(file).settings()["loginTicket"].toString();
+            QCOMPARE(firstTicket.size(), 64);
+            QFile local(file);
+            QVERIFY(local.open(QIODevice::ReadOnly));
+            const auto bytes = local.readAll();
+            QVERIFY(!bytes.contains(firstTicket.toLatin1()));
+            const auto data = protectUserData(bytes, false);
+            QVERIFY(data.contains(firstTicket.toLatin1()));
+            QVERIFY(!data.contains(password.toUtf8()));
+        }
+        Session viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        hub.login(viewer, "Laptop");
+        auto *b = viewer.account();
+        QTRY_COMPARE(b->devices().size(), 2);
+        b->renameDevice(id, "主机");
+        QTRY_COMPARE(b->devices().first().toMap()["name"].toString(), "主机");
+        Session second(loop, 0, file);
+        auto *a = second.account();
+        QVERIFY(a->canResume());
+        a->autoLogin();
+        QTRY_VERIFY(!a->busy());
+        QVERIFY2(a->online(), qPrintable(a->error()));
+        QCOMPARE(a->id(), id);
+        QCOMPARE(a->deviceNumber(), number);
+        QCOMPARE(a->name(), "主机");
+        QVERIFY(!a->assistanceEnabled() && a->trustedDevices().isEmpty());
+        const auto current = Profiles(file).settings()["loginTicket"].toString();
+        QCOMPARE(current.size(), 64);
+        QVERIFY(current != firstTicket);
+        Session duplicate(loop, 0, file);
+        duplicate.account()->autoLogin();
+        QTRY_VERIFY(!duplicate.account()->busy());
+        QVERIFY(!duplicate.account()->online() && duplicate.account()->canResume());
+        QVERIFY(a->online());
+        QVERIFY(Profiles(file).forgetLogin(firstTicket));
+        QCOMPARE(Profiles(file).settings()["loginTicket"].toString(), current);
+
+        // An interrupted connection must keep the grant available for retry.
+        a->disconnectForRestart();
+        QTRY_VERIFY(!b->devices().first().toMap()["online"].toBool());
+        const auto port = hub.directory.serverPort();
+        hub.directory.close();
+        a->autoLogin();
+        QTRY_VERIFY(!a->busy());
+        QVERIFY(!a->online() && a->canResume());
+        QVERIFY(hub.directory.listen(QHostAddress::LocalHost, port));
+        a->autoLogin();
+        QTRY_VERIFY(a->online());
+        QTRY_VERIFY(b->devices().first().toMap()["online"].toBool());
+        const auto backup = hub.tmp.filePath("previous.dat");
+        QVERIFY(QFile::copy(file, backup));
+        a->logout();
+        QVERIFY(!a->online() && !a->canResume());
+        QTRY_VERIFY(!b->devices().first().toMap()["online"].toBool());
+        QVERIFY2(!second.notice().contains("撤销"), qPrintable(second.notice()));
+        Session old(loop, 0, backup);
+        QSignalSpy required(old.account(), &Account::loginRequired);
+        old.account()->autoLogin();
+        QTRY_COMPARE(required.size(), 1);
+        QVERIFY(!old.account()->canResume() && !old.account()->online());
+        QVERIFY(!Profiles(backup).settings().contains("loginTicket"));
+
+        a->login(hub.server(), hub.identity.pin(), "campus", password, "主机", false, false);
+        QTRY_VERIFY(a->online());
+        a->disconnectForRestart();
+        QVERIFY(!Session(loop, 0, file).account()->canResume());
+    }
+
     void credentialsAndPin()
     {
         Hub hub;

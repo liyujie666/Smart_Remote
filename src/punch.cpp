@@ -130,7 +130,9 @@ struct Punch::Impl final : QObject {
     struct Segment {
         QByteArray bytes;
         qint64 first, last;
-        int retries = 0;
+        int timeouts = 0, laterAcks = 0;
+        bool fastRetry = false;
+        bool retried() const { return fastRetry || timeouts > 0; }
     };
     Punch &owner;
     QUdpSocket udp;
@@ -214,7 +216,14 @@ struct Punch::Impl final : QObject {
         int budget = 16;
         for (auto &segment : sending) {
             if (now - segment.first >= IdleMs) return fail();
-            if (now - segment.last < (timeout << std::min(3, segment.retries))) continue;
+            // Three distinct later ACKs suggest a gap in the ordered stream.
+            // Allow brief reordering and at most one early retry per segment.
+            // Tail loss and lost retransmissions still use the normal timer.
+            const bool early = !segment.retried() && segment.laterAcks >= 3 &&
+                               now - segment.first >= std::max(10, rtt / 2);
+            if (now - segment.last >= (timeout << std::min(3, segment.timeouts))) ++segment.timeouts;
+            else if (early) segment.fastRetry = true;
+            else continue;
             if (now - lastCut >= timeout) {
                 threshold = limit = std::max(4, limit / 2);
                 credits = 0;
@@ -222,7 +231,6 @@ struct Punch::Impl final : QObject {
             }
             udp.writeDatagram(segment.bytes, peer.ip, peer.port);
             segment.last = now;
-            ++segment.retries;
             if (!--budget) break;
         }
         transmit();
@@ -352,7 +360,11 @@ struct Punch::Impl final : QObject {
     {
         auto it = sending.find(seq);
         if (it == sending.end()) return;
-        if (!it->retries) rtt = int((7 * rtt + clock.elapsed() - it->first) / 8);
+        // Only count a newly acknowledged packet once. Replayed/duplicate
+        // ACKs don't trigger retries; the sequence span is bounded by Window.
+        for (auto gap = sending.begin(); gap != it; ++gap)
+            if (!gap->retried() && gap->laterAcks < 3) ++gap->laterAcks;
+        if (!it->retried()) rtt = int((7 * rtt + clock.elapsed() - it->first + 4) / 8);
         sending.erase(it);
         if (limit < Window && (limit < threshold || ++credits >= limit)) {
             ++limit;

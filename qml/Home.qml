@@ -200,6 +200,13 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             IconButton {
+                objectName: "deviceViewToggle"
+                visible: page.accountMode && accountPanel.online && accountPanel.deviceCount > 0
+                symbol: accountPanel.listMode ? "grid" : "list"
+                label: accountPanel.listMode ? "切换到卡片视图" : "切换到列表视图"
+                onClicked: accountPanel.listMode = !accountPanel.listMode
+            }
+            IconButton {
                 objectName: "helpButton"; symbol: "help"; label: "使用帮助"
                 onClicked: page.helpRequested()
             }
@@ -226,6 +233,7 @@ Item {
             id: accountMenu
             x: bar.width - width - (page.width < 950 ? 22 : 36); y: bar.height - 6
             onLoginRequested: { page.home(true); accountPanel.openLogin() }
+            onSelfRequested: { page.home(true); accountPanel.showSelf() }
             onTrustRequested: { page.home(true); accountPanel.showTrust() }
             onAddRequested: addDevice.open()
         }
@@ -367,7 +375,8 @@ Item {
 
     Item {
         id: cards
-        width: Math.min(1050, page.width - (page.width < 988 ? 52 : 80))
+        width: Math.min(accountPanel.visible && accountPanel.online ? 1640 : 1050,
+                        page.width - (page.width < 988 ? 52 : 80))
         height: Math.min(page.accountMode && page.idle && !page.advanced ? page.height : 526,
                          page.height - bar.height - 2 * anchors.topMargin)
         anchors.horizontalCenter: parent.horizontalCenter

@@ -67,6 +67,15 @@ Popup {
             value: !dialog.device ? "" : dialog.device.busy ? "忙碌" : dialog.offline ? "离线" : "在线"
         }
         Detail { title: "身份尾号"; value: dialog.identity.slice(-12) }
+        CheckBox {
+            objectName: "pinDevice"
+            visible: !dialog.self
+            enabled: !!dialog.device && !dialog.saving
+            text: "在相同状态的设备中置顶（仅本机）"
+            font.pixelSize: 14; palette.highlight: "#305fee"
+            checked: !!dialog.device && dialog.device.pinned
+            onClicked: dialog.account.setDevicePinned(dialog.identity, checked)
+        }
         Detail {
             visible: !!dialog.device && !!dialog.device.trusted
             title: "本机授予的权限"

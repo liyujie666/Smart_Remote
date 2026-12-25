@@ -108,21 +108,52 @@ private slots:
     {
         audio::PacketQueue queue;
         audio::PcmBlock pcm{};
-        QVERIFY(!queue.push("bad"));
+        QVERIFY(!queue.push("bad", 0));
         for (int i = 1; i <= 100; ++i) {
             pcm.fill(qint16(i));
-            QCOMPARE(queue.push(audio::encode(pcm)), i == 1);
+            QCOMPARE(queue.push(audio::encode(pcm), 10 * i), i == 1);
         }
         for (int i = 101 - audio::PacketQueue::Capacity; i <= 100; ++i) {
-            QVERIFY(audio::decode(queue.take(), pcm));
+            QVERIFY(audio::decode(queue.takeForPlayback(1000, false), pcm));
             QCOMPARE(pcm[0], i);
             QCOMPARE(pcm.back(), i);
         }
-        QVERIFY(queue.take().isEmpty());
-        QVERIFY(queue.push(audio::encode(pcm)));
-        QVERIFY(!queue.push(audio::encode(pcm)));
-        QCOMPARE(queue.drain().size(), 2);
-        QVERIFY(queue.drain().isEmpty());
+        QVERIFY(queue.takeForPlayback(1000, true).isEmpty());
+        QVERIFY(queue.push(audio::encode(pcm), 1010));
+        QVERIFY(!queue.push(audio::encode(pcm), 1020));
+        QCOMPARE(queue.drain(1020).size(), 2);
+        QVERIFY(queue.drain(1020).isEmpty());
+    }
+
+    void playoutJitterAndExpiry()
+    {
+        audio::PacketQueue queue;
+        const auto tone = audio::encode({});
+        QVERIFY(queue.push(tone, 0));
+        QVERIFY(queue.takeForPlayback(0, true).isEmpty());
+        QVERIFY(!queue.push(tone, 8));
+        QCOMPARE(queue.takeForPlayback(8, true), tone);
+        QCOMPARE(queue.takeForPlayback(8, false), tone);
+        QVERIFY(queue.takeForPlayback(12, false).isEmpty()); // buffered in the device
+        QVERIFY(queue.push(tone, 18));
+        QCOMPARE(queue.takeForPlayback(18, false), tone);
+        QVERIFY(queue.takeForPlayback(40, true).isEmpty()); // actual underrun
+        QVERIFY(queue.push(tone, 45));
+        QVERIFY(!queue.push(tone, 46));
+        QVERIFY(queue.takeForPlayback(48, true).isEmpty());
+        QVERIFY(!queue.push(tone, 52));
+        QCOMPARE(queue.takeForPlayback(52, true), tone);
+        QCOMPARE(queue.takeForPlayback(52, false), tone);
+        QCOMPARE(queue.takeForPlayback(62, false), tone);
+        QVERIFY(queue.takeForPlayback(82, true).isEmpty());
+        QVERIFY(queue.push(tone, 500)); // silence resets the prefill
+        QVERIFY(queue.takeForPlayback(500, true).isEmpty());
+        QCOMPARE(queue.takeForPlayback(510, true), tone); // lone sound still plays
+        QVERIFY(queue.push(tone, 600));
+        QVERIFY(queue.takeForPlayback(670, true).isEmpty()); // stale playback
+        QVERIFY(queue.push(tone, 710));
+        QVERIFY(!queue.push(tone, 780));
+        QCOMPARE(queue.drain(790).size(), 1); // stale capture
     }
 
     void disabledByDefault()

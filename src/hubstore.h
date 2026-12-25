@@ -19,7 +19,14 @@ public:
     bool open(const QString &legacyFile, OpenMode mode = OpenMode::CreateOrImport);
     const QMap<QString, AccountRecord> &accounts() const { return users; }
     bool enroll(const QString &user, const AccountRecord &record, const QString &id,
-                const QString &installation, QString &number);
+                const QString &installation, QString &number,
+                const QByteArray &loginDigest = {}, qint64 lifetimeMs = 0);
+    enum class LoginResult { Accepted, Invalid, Unavailable };
+    LoginResult rotateLogin(const QString &user, const QString &id, const QString &installation,
+                            const QByteArray &digest, const QByteArray &replacement, qint64 lifetimeMs,
+                            QString &number);
+    bool revokeLogin(const QString &user, const QString &id);
+    bool purgeLogins(qint64 lifetimeMs);
     bool remove(const QString &user, const QString &id);
     bool renameDevice(const QString &user, const QString &id, const QString &name);
     QMap<QString, QString> coverTags(const QString &user) const;

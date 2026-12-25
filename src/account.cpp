@@ -92,8 +92,10 @@ QVariantList Account::devices() const
     QVariantList list;
     for (const auto &value : m_devices) {
         auto device = value.toMap();
-        device["trusted"] = m_profiles.trusted(device["id"].toString());
-        device["administrator"] = m_profiles.trusted(device["id"].toString(), {}, true);
+        const auto id = device["id"].toString();
+        device["trusted"] = m_profiles.trusted(id);
+        device["administrator"] = m_profiles.trusted(id, {}, true);
+        device["pinned"] = m_profiles.devicePinned(id);
         list.append(device);
     }
     const auto rank = [this](const QVariantMap &d) {
@@ -103,11 +105,23 @@ QVariantList Account::devices() const
     std::sort(list.begin(), list.end(), [rank](const QVariant &a, const QVariant &b) {
         const auto left = a.toMap(), right = b.toMap();
         if (rank(left) != rank(right)) return rank(left) < rank(right);
+        if (left["pinned"] != right["pinned"]) return left["pinned"].toBool();
         if (left["name"] != right["name"])
             return left["name"].toString().localeAwareCompare(right["name"].toString()) < 0;
         return left["id"].toString() < right["id"].toString();
     });
     return list;
+}
+
+void Account::setDevicePinned(const QString &id, bool pinned)
+{
+    if (!online() || id == m_id) return;
+    for (const auto &value : m_devices) {
+        if (value.toMap()["id"] != id) continue;
+        if (!m_profiles.setDevicePinned(id, pinned)) m_session.inform(tr("无法保存设备置顶设置。"));
+        emit changed();
+        return;
+    }
 }
 
 QVariantList Account::trustedDevices() const
@@ -144,12 +158,44 @@ void Account::problem(const QString &reason)
     emit changed();
 }
 
-void Account::login(QString address, QString pin, QString user, QString password, QString name, bool create)
+QString Account::savedTicket() const
+{
+    const auto settings = m_profiles.settings();
+    if (settings["pin"] != m_pin || settings["server"] != m_server || settings["user"] != m_user)
+        return {};
+    return settings["loginTicket"].toString();
+}
+
+bool Account::saveProfile(const QString &ticket)
+{
+    auto settings = serverSettings(m_server, m_pin, m_user, m_name);
+    if (!ticket.isEmpty()) settings["loginTicket"] = ticket;
+    return m_profiles.remember(settings);
+}
+
+void Account::autoLogin()
+{
+    if (m_socket || m_session.state() != Session::Idle || m_session.m_locked || !canResume()) return;
+    auto server = m_server, pin = m_pin;
+    if (!normalizeServer(server, pin).isEmpty() || !lan::initTls() || !m_profiles.select(m_pin, m_user)) {
+        problem(tr("无法读取本机登录信息，请重试或输入密码。"));
+        return emit loginRequired();
+    }
+    const auto ticket = savedTicket();
+    if (ticket.size() != 64 || hex(QByteArray::fromHex(ticket.toLatin1())) != ticket || !validName(m_name)) {
+        m_profiles.forgetLogin(ticket);
+        problem(tr("本机登录信息已失效，请输入密码。"));
+        return emit loginRequired();
+    }
+    connectService({{"op", "resumeLogin"}, {"loginTicket", ticket}, {"create", false}});
+}
+
+void Account::login(QString address, QString pin, QString user, QString password, QString name, bool create,
+                    bool rememberLogin)
 {
     if (m_socket || m_session.state() != Session::Idle) return;
     const auto error = normalizeServer(address, pin);
     if (!error.isEmpty()) return problem(error);
-    const auto endpoint = relay::parse(address);
     user = user.trimmed().toLower();
     name = name.trimmed();
     static const QRegularExpression validUser(R"(\A[a-z0-9_.-]{3,32}\z)");
@@ -161,17 +207,20 @@ void Account::login(QString address, QString pin, QString user, QString password
     if (!lan::initTls()) return problem(tr("OpenSSL 加密组件不可用。"));
     if (!m_profiles.select(pin, user) || m_profiles.publicKey().size() != 32)
         return problem(tr("无法读取或保存本机设备凭据，请检查 Windows 用户和数据目录。"));
-    m_server = endpoint->display();
+    m_server = address;
     m_pin = pin;
     m_user = user;
     m_name = name;
-    connectService({{"op", "login"}, {"password", password}, {"create", create}});
+    connectService({{"op", "login"}, {"password", password}, {"create", create}, {"rememberLogin", rememberLogin}});
 }
 
 void Account::connectService(QJsonObject credentials)
 {
     const auto endpoint = relay::parse(m_server);
     if (!endpoint) return problem(tr("请检查账号服务器地址。"));
+    m_loginMode = credentials["op"] == "resumeUpdate" ? LoginMode::Update :
+                  credentials["op"] == "resumeLogin" ? LoginMode::Resume :
+                  credentials["rememberLogin"].toBool() ? LoginMode::Remember : LoginMode::Password;
     m_login = std::move(credentials);
     m_login["user"] = m_user;
     m_login["name"] = m_name;
@@ -208,7 +257,35 @@ void Account::connectService(QJsonObject credentials)
     socket->connectToHostEncrypted(endpoint->host, endpoint->port, QIODevice::ReadWrite, QAbstractSocket::IPv4Protocol);
 }
 
-void Account::logout() { close({}); }
+void Account::requestLogout()
+{
+    // Detach the authenticated socket from the UI but allow the hub to
+    // acknowledge revocation before closing TLS. Never run a nested event loop.
+    auto *socket = std::exchange(m_socket, nullptr);
+    socket->disconnect(this);
+    connect(socket, &QSslSocket::disconnected, this, [this, socket] {
+        bool revoked = false;
+        while (socket->canReadLine()) {
+            const auto reply = QJsonDocument::fromJson(socket->readLine(LineLimit + 2)).object();
+            if (reply["op"] == "loggedOut") revoked = reply["revoked"].toBool();
+        }
+        if (!revoked) m_session.inform(tr("未收到服务器撤销自动登录的确认。"));
+        socket->deleteLater();
+    });
+    QTimer::singleShot(3000, socket, &QSslSocket::abort);
+    socket->write("{\"op\":\"logout\"}\n");
+    socket->flush();
+}
+
+void Account::logout()
+{
+    if (!m_profiles.forgetLogin(savedTicket()))
+        m_session.inform(tr("清除本机自动登录信息失败，请检查数据目录。"));
+    if (online() && m_supportsLogout) requestLogout();
+    close({});
+}
+
+void Account::disconnectForRestart() { close({}); }
 
 void Account::close(const QString &reason)
 {
@@ -221,6 +298,7 @@ void Account::close(const QString &reason)
     }
     m_devices.clear();
     m_deviceCards = false;
+    m_supportsLogout = false;
     m_wallpapers.stop();
     m_id.clear();
     m_number.clear();
@@ -257,12 +335,36 @@ void Account::read()
 void Account::handle(const QJsonObject &msg)
 {
     const auto op = msg["op"].toString();
-    if (op == "fatal") return close(msg["message"].toString());
+    if (op == "fatal") {
+        if (!online() && m_loginMode == LoginMode::Resume && msg["code"] != "loginRetry") {
+            const bool invalid = msg["code"] == "loginInvalid";
+            if (invalid) m_profiles.forgetLogin(savedTicket());
+            close(invalid ? tr("自动登录已过期或失效，请输入密码。") : tr("此服务器无法恢复登录，请输入密码。"));
+            return emit loginRequired();
+        }
+        return close(msg["message"].toString());
+    }
     if (!online()) {
         if (op != "welcome" || msg["user"] != m_user || msg["id"] != m_profiles.id())
             return close(tr("服务器返回的设备身份不符。"));
         m_number = msg["number"].toString();
         if (!m_number.isEmpty() && !validNumber(m_number)) return close(tr("服务器返回的设备号无效。"));
+        m_supportsLogout = msg["savedLogin"].toBool();
+        QString ticket;
+        if (m_loginMode == LoginMode::Update) {
+            // Update handoff is independent and must never mint or extend a saved login.
+            ticket = savedTicket();
+        } else if (m_loginMode == LoginMode::Remember || m_loginMode == LoginMode::Resume) {
+            if (m_supportsLogout && !m_number.isEmpty()) ticket = msg["loginTicket"].toString();
+            if (ticket.size() != 64 || hex(QByteArray::fromHex(ticket.toLatin1())) != ticket) {
+                if (m_loginMode == LoginMode::Resume) {
+                    close(tr("自动登录响应无效，请输入密码。"));
+                    return emit loginRequired();
+                }
+                ticket.clear();
+                m_session.inform(tr("当前服务器未启用自动登录，下次启动需输入密码。"));
+            }
+        }
         m_id = msg["id"].toString();
         const auto updatePort = msg["updatePort"].toInt();
         m_updatePort = updatePort > 0 && updatePort <= 65535 ? quint16(updatePort) : 0;
@@ -271,7 +373,7 @@ void Account::handle(const QJsonObject &msg)
         if (m_deviceCards && validName(msg["name"].toString())) m_name = msg["name"].toString();
         m_pulse.start(10000);
         m_timeout = QDeadlineTimer(31000);
-        if (!m_profiles.remember(serverSettings(m_server, m_pin, m_user, m_name)))
+        if (!saveProfile(ticket))
             return close(tr("无法保存设备信息，已退出登录。"));
         m_wallpapers.start(m_id, m_deviceCards);
         syncAvailability();
@@ -313,7 +415,7 @@ void Account::handle(const QJsonObject &msg)
             const auto name = row["name"].toString();
             if (row["id"] != m_id || m_name == name || !validName(name)) continue;
             m_name = name;
-            if (!m_profiles.remember(serverSettings(m_server, m_pin, m_user, m_name)))
+            if (!saveProfile(savedTicket()))
                 m_session.inform(tr("名称已同步，本机保存失败。"));
         }
         m_wallpapers.observe(m_devices);

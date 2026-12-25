@@ -1,5 +1,6 @@
 #include "video.h"
 #include "codec.h"
+#include "mfencoder.h"
 #include "protocol.h"
 #include <QThread>
 #include <algorithm>
@@ -124,6 +125,9 @@ AVPixelFormat chooseFormat(AVCodecContext *ctx, const AVPixelFormat *formats)
 }
 
 struct VideoEncoder::Impl : Stream {
+    enum class Path { Hardware, WindowsCpu, Software, Jpeg };
+    Path path = Path::Jpeg;
+    std::unique_ptr<MfCpuEncoder> cpu;
     VideoSettings settings;
     QSize size;
     qint64 sequence = 0;
@@ -138,12 +142,25 @@ struct VideoEncoder::Impl : Stream {
             && settings.hardware == next.hardware && settings.jpegOnly == next.jpegOnly;
     }
 
-    bool open(bool hardware)
+    bool open(Path backend)
     {
+        if (!source || !frame || !packet) return false;
+        path = backend;
+        sequence = 0;
+        frame->format = AV_PIX_FMT_NV12;
+        frame->width = size.width();
+        frame->height = size.height();
+        if (av_frame_get_buffer(frame, 32) < 0) return false;
+        if (path == Path::WindowsCpu) {
+            cpu = std::make_unique<MfCpuEncoder>();
+            name = QStringLiteral("H.264 · CPU");
+            return cpu->open(size, settings.fps, settings.bitrateKbps);
+        }
+        const bool hardware = path == Path::Hardware;
         // The Qt FFmpeg runtime includes h264_mf. A separately supplied
         // FFmpeg build can also provide a zero-delay software encoder.
         const auto *software = hardware ? nullptr : avcodec_find_encoder_by_name("libx264");
-        if (!source || !allocate(software ? software : avcodec_find_encoder_by_name("h264_mf"))) return false;
+        if (!allocate(software ? software : avcodec_find_encoder_by_name("h264_mf"))) return false;
         context->width = size.width();
         context->height = size.height();
         context->time_base = {1, settings.fps};
@@ -164,11 +181,6 @@ struct VideoEncoder::Impl : Stream {
             av_opt_set(context->priv_data, "rate_control", "cbr", 0);
         }
         if (avcodec_open2(context, context->codec, nullptr) < 0) return false;
-        frame->format = context->pix_fmt;
-        frame->width = context->width;
-        frame->height = context->height;
-        if (av_frame_get_buffer(frame, 32) < 0) return false;
-        sequence = 0;
         name = hardware ? QStringLiteral("H.264 · MF 硬编") : QStringLiteral("H.264 · CPU");
         return true;
     }
@@ -190,6 +202,11 @@ struct VideoEncoder::Impl : Stream {
         av_frame_unref(source);
         if (!ok) return {};
         frame->pts = sequence++;
+        if (cpu) {
+            auto bytes = cpu->encode(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1]);
+            if (!annexB(bytes) || (sequence == 1 && !hasParameterSets(bytes))) return {};
+            return bytes;
+        }
         av_packet_unref(packet);
         // An encoder requiring future input would stall on a static desktop.
         // Reject delayed output, even on platforms reporting low-delay support.
@@ -223,27 +240,37 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
     settings.bitrateKbps = std::clamp(settings.bitrateKbps, 128, 100000);
     const auto target = frameSize(frame.size(), settings.height, settings.displayLimit);
     const QSize even(target.width() & ~1, target.height() & ~1);
+    using Path = Impl::Path;
+    auto first = Path::Jpeg;
     if (!d || !d->matches(settings, even)) {
         d = std::make_unique<Impl>();
         d->settings = settings;
         d->size = even;
-        if (!settings.jpegOnly && even.width() >= 64 && even.height() >= 64) {
-            for (bool hardware : {true, false}) {
-                if (hardware && !settings.hardware) continue;
-                if (d->open(hardware)) {
-                    auto bytes = d->compress(frame);
-                    if (!bytes.isEmpty()) return bytes;
-                }
-                d->close();
-            }
-        }
-    } else if (d->context) {
+        if (!settings.jpegOnly && even.width() >= 64 && even.height() >= 64)
+            first = settings.hardware ? Path::Hardware : Path::WindowsCpu;
+    } else if (d->path != Path::Jpeg) {
         auto bytes = d->compress(frame);
         if (!bytes.isEmpty()) return bytes;
+        // A device can stop producing packets mid-session. Start an
+        // independent CPU stream before resorting to per-frame JPEG.
+        if (d->path == Path::Hardware) first = Path::WindowsCpu;
+        if (d->path == Path::WindowsCpu) first = Path::Software;
+        d->cpu.reset();
+        d->close();
+    }
+    for (auto candidate : {Path::Hardware, Path::WindowsCpu, Path::Software}) {
+        if (candidate < first) continue;
+        if (candidate == Path::WindowsCpu && avcodec_find_encoder_by_name("libx264")) continue;
+        if (d->open(candidate)) {
+            auto bytes = d->compress(frame);
+            if (!bytes.isEmpty()) return bytes;
+        }
+        d->cpu.reset();
         d->close();
     }
     // JPEG quality tracks the per-pixel budget. This is not a hard bitrate
     // guarantee; the transport also limits the number of frames in flight.
+    d->path = Path::Jpeg;
     d->name = QStringLiteral("JPEG · CPU");
     const double bpp = 1000.0 * settings.bitrateKbps / settings.fps /
                        std::max(1, target.width() * target.height());
@@ -267,7 +294,10 @@ struct VideoDecoder::Impl : Stream {
     {
         if (!download || !allocate(avcodec_find_decoder(AV_CODEC_ID_H264))) return false;
         context->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        context->thread_count = 1;
+        // Slice workers share one picture. Frame threading would defer the
+        // last decoded frame of an idle desktop until more input arrives.
+        context->thread_type = FF_THREAD_SLICE;
+        context->thread_count = hardware ? 1 : std::clamp(QThread::idealThreadCount() / 2, 1, 4);
         context->max_pixels = MaxWidth * MaxHeight;
         context->err_recognition = AV_EF_EXPLODE;
         context->get_format = chooseFormat;

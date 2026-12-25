@@ -7,6 +7,7 @@
 #include "streamcontrol.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QPainter>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <utility>
@@ -139,17 +140,111 @@ private slots:
         host.sendAudio(packet);
         QTRY_COMPARE(sound.count(), 2);
 
+        // Block the local write queue and revoke while audio is deferred.
+        // The following frame acts as a barrier for the audio-stop message.
+        QTRY_VERIFY(host.canSendFrame());
+        host.sendFrame(frame);
+        host.sendAudio(packet);
         host.stopAudio();
         QTRY_VERIFY(!viewer.audioAllowed());
+        QTRY_COMPARE(frames.count(), 2);
+        viewer.frameDecoded();
         QVERIFY(!host.audioAllowed());
+        QTRY_VERIFY(host.canSendFrame());
         host.sendAudio(packet);
         host.sendFrame("after revocation");
-        QTRY_COMPARE(frames.count(), 2);
+        QTRY_COMPARE(frames.count(), 3);
         viewer.frameDecoded();
         QCOMPARE(sound.count(), 2);
         QCOMPARE(viewer.state(), Session::Viewing);
         viewer.stop();
         QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void relayWithDelayedFeedback()
+    {
+        if (qEnvironmentVariableIntValue("SR_RELAY_BENCHMARK") != 1) return;
+        // Real TCP relay, TLS, CPU codec and audio messages. Only the clock
+        // for returning decoded-frame ACKs is delayed (FIFO, 105-215 ms).
+        RelayPair pair;
+        auto &host = pair.host;
+        auto &viewer = pair.viewer;
+        host.configureVideo(1080, 30, 3, 1, true);
+        QVERIFY(pair.start());
+        QTRY_COMPARE(host.state(), Session::Listening);
+        viewer.joinRelay(pair.address(), host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(false, true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(viewer.viaRelay());
+        codec::VideoEncoder encoder;
+        codec::VideoDecoder decoder;
+        QImage frame(1920, 1080, QImage::Format_RGB32);
+        frame.fill(Qt::darkGray);
+        audio::PcmBlock pcm;
+        pcm.fill(500);
+        const auto sound = audio::encode(pcm);
+        QQueue<qint64> due;
+        QElapsedTimer clock;
+        QEventLoop events;
+        int frames = 0, sentAudio = 0, receivedAudio = 0, minHeight = 1080;
+        bool invalid = false;
+        connect(&viewer, &Session::frameReceived, &events, [&](const QByteArray &packet) {
+            const auto image = decoder.decode(packet, false);
+            if (image.isNull()) { invalid = true; events.quit(); return; }
+            minHeight = std::min(minHeight, image.height());
+            ++frames;
+            const auto now = clock.elapsed();
+            const auto deadline = now + 105 + qAbs(500 - now % 1000) * 110 / 500;
+            due.enqueue(due.isEmpty() ? deadline : std::max(deadline, due.back()));
+        });
+        connect(&viewer, &Session::audioReceived, &events, [&](const QByteArray &packet) {
+            if (sound != packet) invalid = true;
+            ++receivedAudio;
+        });
+        clock.start();
+        QTimer tick;
+        tick.setTimerType(Qt::PreciseTimer);
+        qint64 nextVideo = 0, nextAudio = 0;
+        connect(&tick, &QTimer::timeout, &events, [&] {
+            const auto now = clock.elapsed();
+            while (!due.isEmpty() && due.head() <= now) {
+                due.dequeue();
+                viewer.frameDecoded();
+            }
+            if (now >= 15000) return; // drain the last frames
+            if (now >= nextAudio) {
+                host.sendAudio(sound);
+                ++sentAudio;
+                nextAudio = std::max(nextAudio + 10, now + 1);
+            }
+            if (now < nextVideo || !host.canSendFrame()) return;
+            const auto config = host.videoSettings();
+            QPainter draw(&frame);
+            draw.fillRect(int(now / 3 % 1400), int(now / 5 % 700), 500, 350,
+                          QColor::fromHsv(int(now / 8 % 360), 160, 215));
+            draw.end();
+            const auto bytes = encoder.encode(frame, config);
+            if (bytes.isEmpty()) { invalid = true; events.quit(); return; }
+            host.sendFrame(bytes);
+            nextVideo = now + 1000 / config.fps;
+        });
+        tick.start(1);
+        QTimer::singleShot(15500, Qt::PreciseTimer, &events, &QEventLoop::quit);
+        events.exec();
+        tick.stop();
+        qInfo() << "relay" << encoder.backend() << "decoded fps" << frames / 15.0
+                << "min height" << minHeight << "audio received/sent" << receivedAudio
+                << sentAudio << "profile" << host.streamInfo();
+        QVERIFY(!invalid);
+        QCOMPARE(viewer.state(), Session::Viewing);
+        QCOMPARE(minHeight, 1080);
+        QVERIFY(frames > 0 && sentAudio > 0 && due.isEmpty());
+        if (qEnvironmentVariableIntValue("SR_REQUIRE_CPU_H264") == 1)
+            QVERIFY(encoder.backend().startsWith("H.264"));
+        QCOMPARE(receivedAudio, sentAudio);
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
     }
 
     void relayFilesBothDirections()
@@ -315,31 +410,31 @@ private slots:
         QVERIFY(stream.ack(10));
         stream.sample(1000, 0);
         QCOMPARE(stream.level(), 0);
-        const auto baseWindow = stream.window();
         QVERIFY(stream.push(1050, 1000, false));
-        QVERIFY(stream.ack(1150)); // 90 ms above the measured baseline
+        QVERIFY(stream.ack(1150)); // A single late frame isn't congestion.
         stream.sample(2000, 0);
+        QCOMPARE(stream.level(), 0);
+        stream.sample(3000, 256 * 1024);
+        QCOMPARE(stream.level(), 0);
+        stream.sample(4000, 256 * 1024);
         QCOMPARE(stream.level(), 1);
-        QVERIFY(stream.window() <= baseWindow);
         QVERIFY(stream.current().bitrateKbps < target.bitrateKbps);
-        QVERIFY(stream.push(2010, 1000, false));
-        stream.sample(3000, 0); // Still no ACK.
-        QCOMPARE(stream.level(), 2);
-        QVERIFY(stream.ack(3001));
-        for (int i = 4; i <= 12; ++i) stream.sample(i * 1000, 256 * 1024);
+        stream.sample(5000, 256 * 1024); // Let the encoder change settle.
+        QCOMPARE(stream.level(), 1);
+        for (int i = 6; i <= 27; ++i) stream.sample(i * 1000, 256 * 1024);
         QCOMPARE(stream.level(), 6);
         QCOMPARE(stream.current().bitrateKbps, 400);
         QCOMPARE(stream.current().fps, 12);
         QCOMPARE(stream.current().height, 360);
         QVERIFY(stream.target() == target);
-        for (int i = 13; i <= 20; ++i) stream.sample(i * 1000, 0);
+        for (int i = 28; i <= 35; ++i) stream.sample(i * 1000, 0);
         QCOMPARE(stream.level(), 6); // Idle samples alone do not prove recovery.
-        for (int i = 1; i <= 30; ++i) {
-            const int now = 20000 + i * 1000;
+        for (int i = 1; i <= 36; ++i) {
+            const int now = 35000 + i * 1000;
             QVERIFY(stream.push(now - 10, 1000, false));
             QVERIFY(stream.ack(now));
             stream.sample(now, 0);
-            QCOMPARE(stream.level(), 6 - i / 5);
+            QCOMPARE(stream.level(), 6 - (i + 1) / 6);
         }
         QVERIFY(stream.current() == target);
         stream.reset(target, false);

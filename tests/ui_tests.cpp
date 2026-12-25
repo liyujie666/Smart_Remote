@@ -25,6 +25,8 @@
 #include <QStandardPaths>
 #include <QtTest>
 #include <atomic>
+#include <memory>
+#include <vector>
 #include <windows.h>
 
 using wire::Input;
@@ -846,6 +848,150 @@ private slots:
         QCOMPARE(host.state(), Session::Idle);
     }
 
+    void devicePagination()
+    {
+        QVERIFY(lan::initTls());
+        QTemporaryDir tmp;
+        Identity identity;
+        QVERIFY(tmp.isValid() && identity.open(tmp.filePath("identity.pem")));
+        RelayServer relay(QByteArray{});
+        QVERIFY(relay.listen(QHostAddress::LocalHost, 0));
+        PunchServer punch;
+        Directory directory(relay, punch);
+        directory.registrationOpen = true;
+        QVERIFY(directory.setup(tmp.filePath("accounts.json"), identity.certificate, identity.key));
+        QVERIFY(listenTestHub(directory, punch, QHostAddress::LocalHost));
+        const auto server = QString("127.0.0.1:%1").arg(directory.serverPort());
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        const auto profile = tmp.filePath("viewer.dat");
+        Session viewer(loop, 0, profile);
+        auto *account = viewer.account();
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &viewer);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QTRY_VERIFY(window->isExposed());
+        auto *grid = window->findChild<QQuickItem *>("accountList");
+        auto *pager = window->findChild<QQuickItem *>("devicePager");
+        QVERIFY(grid && pager);
+        account->login(server, identity.pin(), "devices", "local-test-only", "笔记本", true);
+        QTRY_COMPARE(account->devices().size(), 1);
+        QVERIFY(deviceAction(window->contentItem(), "noOtherDevices"));
+        QCOMPARE(grid->property("count").toInt(), 0);
+
+        auto card = [&](const QString &id) { return deviceAction(grid, "deviceCard_" + id); };
+        auto checkLayout = [&](int columns, int rows) {
+            waitForLayout(window);
+            QCOMPARE(grid->property("columns").toInt(), columns);
+            QCOMPARE(grid->property("rows").toInt(), rows);
+            QVERIFY(!card(account->id()));
+            const auto entries = account->devices();
+            const int count = entries.size() - 1;
+            const int first = grid->property("first").toInt();
+            QCOMPARE(pager->isVisible(), count > columns * rows);
+            QList<QRectF> occupied;
+            if (pager->isVisible()) occupied << pager->mapRectToItem(grid, pager->boundingRect());
+            QRectF previous;
+            for (int i = 0; i < count; ++i) {
+                const auto row = entries[i].toMap();
+                auto *item = card(row["id"].toString());
+                QCOMPARE(bool(item), i >= first && i < first + columns * rows);
+                if (!item) continue;
+                const auto rect = item->mapRectToItem(grid, item->boundingRect());
+                QVERIFY(grid->boundingRect().contains(rect));
+                for (const auto &other : std::as_const(occupied)) QVERIFY(!other.intersects(rect));
+                if (!previous.isEmpty()) {
+                    if ((i - first) % columns) QVERIFY(rect.left() > previous.right() && rect.top() == previous.top());
+                    else QVERIFY(rect.top() > previous.bottom());
+                }
+                previous = rect;
+                occupied << rect;
+                const auto id = row["id"].toString();
+                QCOMPARE(bool(deviceAction(item, "accountCall_" + id)), row["online"].toBool() && !row["busy"].toBool());
+                QVERIFY(deviceAction(item, "deviceDetails_" + id));
+            }
+        };
+        std::vector<std::unique_ptr<Session>> peers;
+        QStringList ids;
+        const QStringList names{"笔记本", "实验室电脑", "办公室", "DESKTOP-1234567890ABCDEF", "台式机", "测试机", "工作站"};
+        for (int i = 0; i < names.size(); ++i) {
+            auto &peer = peers.emplace_back(std::make_unique<Session>(loop, 0, tmp.filePath(QString::number(i) + ".dat")));
+            peer->account()->login(server, identity.pin(), "devices", "local-test-only", names[i], false);
+            QTRY_VERIFY(peer->account()->online());
+            QTRY_COMPARE(grid->property("count").toInt(), i + 1);
+            ids << peer->account()->id();
+            checkLayout(i < 2 || i == 3 ? 2 : 3, i < 3 ? 1 : 2);
+            if (i == 2 || i == 3 || i == 5) preview(window, QString("devices-%1.png").arg(i + 1));
+        }
+        const auto pinned = account->devices().at(5).toMap()["id"].toString();
+        selectAction(window, "deviceDetails_" + pinned);
+        QTRY_VERIFY(window->findChild<QObject *>("deviceDialog")->property("opened").toBool());
+        waitForLayout(window);
+        click(window, "pinDevice");
+        QTRY_COMPARE(account->devices().first().toMap()["id"].toString(), pinned);
+        Profiles saved(profile);
+        QVERIFY(saved.select(identity.pin(), "devices") && saved.devicePinned(pinned));
+        QVERIFY(saved.select(identity.pin(), "different") && !saved.devicePinned(pinned));
+        click(window, "closeDeviceDetails");
+        peers[ids.indexOf(pinned)]->account()->logout();
+        QTRY_COMPARE(account->devices().at(6).toMap()["id"].toString(), pinned);
+        const auto offline = ids.first() == pinned ? ids.last() : ids.first();
+        peers[ids.indexOf(offline)]->account()->logout();
+        QTRY_COMPARE(account->devices().at(6).toMap()["id"].toString(), offline);
+        QTRY_VERIFY(!account->devices().at(6).toMap()["online"].toBool());
+        QCOMPARE(account->devices().at(5).toMap()["id"].toString(), pinned);
+        const auto busy = account->devices().first().toMap()["id"].toString();
+        peers[ids.indexOf(busy)]->host("127.0.0.1");
+        QTRY_VERIFY(account->devices().at(4).toMap()["busy"].toBool());
+        QCOMPARE(account->devices().at(4).toMap()["id"].toString(), busy);
+        checkLayout(3, 2);
+        preview(window, "devices-paged.png");
+        window->resize(window->minimumSize());
+        QTRY_COMPARE(window->size(), window->minimumSize());
+        checkLayout(3, 2);
+        preview(window, "devices-small.png");
+        QVERIFY(!window->findChild<QQuickItem *>("previousDevicePage")->isEnabled());
+        click(window, "nextDevicePage");
+        QTRY_COMPARE(grid->property("currentPage").toInt(), 1);
+        QVERIFY(!window->findChild<QQuickItem *>("nextDevicePage")->isEnabled());
+        QTRY_VERIFY(card(offline) && card(offline)->isEnabled());
+        checkLayout(3, 2);
+        window->resize(1920, 1080);
+        QTRY_COMPARE(grid->property("columns").toInt(), 4);
+        checkLayout(4, 2);
+        window->resize(1060, 580);
+        QTRY_COMPARE(grid->property("currentPage").toInt(), 1);
+        const auto point = grid->mapToScene(grid->boundingRect().center());
+        QWheelEvent wheel(point, window->mapToGlobal(point), {}, {0, 120}, {}, {}, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheel);
+        QTRY_COMPARE(grid->property("currentPage").toInt(), 0);
+        selectAction(window, "devicePage_1");
+        QTRY_COMPARE(grid->property("currentPage").toInt(), 1);
+        click(window, "previousDevicePage");
+        QTRY_COMPARE(grid->property("currentPage").toInt(), 0);
+        click(window, "deviceViewToggle");
+        QTRY_VERIFY(grid->property("listMode").toBool());
+        QTRY_VERIFY(card(offline) && card(offline)->isEnabled());
+        checkLayout(1, 7);
+        preview(window, "devices-list.png");
+        click(window, "deviceViewToggle");
+        click(window, "nextDevicePage");
+        QTRY_COMPARE(grid->property("currentPage").toInt(), 1);
+        account->remove(offline);
+        QTRY_COMPARE(grid->property("count").toInt(), 6);
+        QCOMPARE(grid->property("currentPage").toInt(), 0);
+        QVERIFY(!pager->isVisible());
+        window->resize(1920, 1080);
+        for (int i = 0; i < 6; ++i) {
+            auto &peer = peers.emplace_back(std::make_unique<Session>(loop, 0, tmp.filePath(QString("large%1.dat").arg(i))));
+            peer->account()->login(server, identity.pin(), "devices", "local-test-only", QString("工作站 %1").arg(i), false);
+            QTRY_COMPARE(grid->property("count").toInt(), 7 + i);
+        }
+        checkLayout(4, 3);
+        preview(window, "devices-large.png");
+    }
+
     void accountApprovalFlow()
     {
         // Real hub and TLS on loopback, private test profiles. Neither endpoint
@@ -898,6 +1044,7 @@ private slots:
                 return item && item->isVisible() && item->setProperty("text", value);
             };
             QVERIFY(fill("accountName", name));
+            QVERIFY(window->findChild<QQuickItem *>("rememberLogin")->property("checked").toBool());
             QVERIFY(!window->findChild<QQuickItem *>("accountServer")->isVisible());
             if (create) preview(window, "account-login.png");
             click(window, "serverShortcut");
@@ -921,10 +1068,33 @@ private slots:
             QVERIFY(window->findChild<QQuickItem *>("accountPassword")->property("text").toString().isEmpty());
             QTRY_VERIFY_WITH_TIMEOUT(session.account()->online(), 15000);
         };
+        directory.loginLifetimeMs = 80;
         signIn(local, host, "实验室电脑", true);
         QVERIFY(host.account()->online());
+        host.account()->disconnectForRestart();
+        QTest::qWait(120);
+        directory.loginLifetimeMs = 7 * Directory::DayMs;
+        host.account()->autoLogin();
+        QTRY_VERIFY(local->findChild<QQuickItem *>("accountPassword")->isVisible());
+        QVERIFY(!host.account()->canResume() && !host.account()->online());
+        auto *password = local->findChild<QQuickItem *>("accountPassword");
+        QVERIFY(password->property("text").toString().isEmpty());
+        QCOMPARE(local->findChild<QQuickItem *>("accountUser")->property("text").toString(), "campus-lab");
+        preview(local, "account-expired.png");
+        click(local, "rememberLogin");
+        QVERIFY(password->setProperty("text", "local-test-only"));
+        click(local, "accountSubmit");
+        QTRY_VERIFY(host.account()->online());
+        QVERIFY(!Profiles(tmp.filePath("host.dat")).settings().contains("loginTicket"));
         signIn(remote, viewer, "个人笔记本", false);
         QVERIFY(viewer.account()->online());
+        const auto rememberedId = viewer.account()->id();
+        QTRY_COMPARE(host.account()->devices().size(), 2);
+        viewer.account()->disconnectForRestart();
+        QTRY_VERIFY(!host.account()->devices().first().toMap()["online"].toBool());
+        viewer.account()->autoLogin();
+        QTRY_COMPARE(viewer.account()->id(), rememberedId);
+        QVERIFY(!remote->findChild<QQuickItem *>("accountPassword")->isVisible());
         const auto call = "accountCall_" + host.account()->id();
         const auto remove = "accountRemove_" + viewer.account()->id();
         QTRY_VERIFY(deviceAction(remote->contentItem(), call));
@@ -933,8 +1103,10 @@ private slots:
         QTRY_VERIFY(deviceAction(remote->contentItem(), "wallpaper_" + host.account()->id()) &&
             !deviceAction(remote->contentItem(), "wallpaper_" + host.account()->id())->property("image").value<QImage>().isNull());
         const auto ownNumber = viewer.account()->deviceNumber();
+        QVERIFY(!deviceAction(remote->contentItem(), "deviceDetails_" + viewer.account()->id()));
         auto changeName = [&](const QString &id, const QString &name) {
-            selectAction(remote, "deviceDetails_" + id);
+            if (id == viewer.account()->id()) accountMenu(remote, "accountSelf");
+            else selectAction(remote, "deviceDetails_" + id);
             QTRY_VERIFY(remote->findChild<QObject *>("deviceDialog")->property("opened").toBool());
             waitForLayout(remote);
             auto *edit = remote->findChild<QQuickItem *>("deviceNameEditor");
@@ -1006,6 +1178,7 @@ private slots:
         selectAction(local, remove);
         QTRY_VERIFY(!deviceAction(local->contentItem(), detail));
         QCOMPARE(host.account()->devices().size(), 1);
+        QTRY_VERIFY(deviceAction(local->contentItem(), "noOtherDevices"));
         accountMenu(local, "accountLogout");
         QVERIFY(!host.account()->online());
     }

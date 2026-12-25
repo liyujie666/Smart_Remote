@@ -279,6 +279,180 @@ private slots:
         }
     }
 
+    void savedLoginAcrossRestart()
+    {
+        const auto file = tmp.filePath("remember.json");
+        auto request = login("remember", true);
+        request["installation"] = randomHex();
+        request["rememberLogin"] = true;
+        request["deviceCards"] = true;
+        QJsonObject welcome;
+        {
+            Hub hub;
+            QVERIFY(hub.start(identity, file));
+            Client host;
+            QVERIFY(host.dial(hub, identity));
+            host.send(request);
+            welcome = host.next();
+            QCOMPARE(welcome["op"], "welcome");
+            QCOMPARE(welcome["loginTicket"].toString().size(), 64);
+            const auto broadcast = host.next();
+            QCOMPARE(broadcast["op"], "devices");
+            QVERIFY(!QJsonDocument(broadcast).toJson().contains(welcome["loginTicket"].toString().toLatin1()));
+        }
+        auto checkStore = [&](const QString &ticket, qint64 &deadline) {
+            const auto raw = QByteArray::fromHex(ticket.toLatin1());
+            QFile database(tmp.filePath("remember.sqlite3"));
+            QVERIFY(database.open(QIODevice::ReadOnly));
+            const auto bytes = database.readAll();
+            QVERIFY(!bytes.contains(raw) && !bytes.contains(ticket.toLatin1()));
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "login-test");
+                db.setDatabaseName(database.fileName());
+                QVERIFY(db.open());
+                QSqlQuery query(db);
+                QVERIFY(query.exec("SELECT digest,issued_ms,expires_ms FROM saved_logins") && query.next());
+                QCOMPARE(query.value(0).toByteArray(), QCryptographicHash::hash(raw, QCryptographicHash::Sha256));
+                const auto until = query.value(2).toLongLong();
+                QCOMPARE(until - query.value(1).toLongLong(), 7 * Directory::DayMs);
+                if (deadline) QCOMPARE(until, deadline);
+                deadline = until;
+                QVERIFY(!query.next());
+            }
+            QSqlDatabase::removeDatabase("login-test");
+        };
+        qint64 deadline = 0;
+        checkStore(welcome["loginTicket"].toString(), deadline);
+        request["op"] = "resumeLogin";
+        request["create"] = false;
+        request.remove("password");
+        request["loginTicket"] = welcome["loginTicket"];
+        request["name"] = "stale name";
+        {
+            Hub hub;
+            QVERIFY(hub.start(identity, file));
+            const auto denied = [&](const QJsonObject &msg) {
+                Client c;
+                QVERIFY(c.dial(hub, identity));
+                c.send(msg);
+                QCOMPARE(c.op(), "fatal");
+            };
+            for (auto field : {"user", "pub", "token", "installation", "loginTicket"}) {
+                auto wrong = request;
+                wrong[field] = QString(field) == "user" ? "another" : randomHex();
+                denied(wrong);
+            }
+            auto missing = request;
+            missing.remove("loginTicket");
+            denied(missing);
+            auto other = request;
+            other["op"] = "resumeUpdate";
+            other["ticket"] = request["loginTicket"];
+            denied(other);
+            Client c;
+            QVERIFY(c.dial(hub, identity));
+            c.send(request);
+            const auto result = c.next();
+            QCOMPARE(result["op"], "welcome");
+            QCOMPARE(result["name"], welcome["name"]);
+            QCOMPARE(result["number"], welcome["number"]);
+            QCOMPARE(result["id"], welcome["id"]);
+            QVERIFY(result["loginTicket"] != welcome["loginTicket"]);
+            request["loginTicket"] = result["loginTicket"];
+            denied(request); // a live session cannot be displaced
+        }
+        checkStore(request["loginTicket"].toString(), deadline);
+        {
+            Hub hub;
+            QVERIFY(hub.start(identity, file));
+            auto old = request;
+            old["loginTicket"] = welcome["loginTicket"];
+            Client stale, current;
+            QVERIFY(stale.signIn(hub, identity, old).isEmpty());
+            // Simulate a failed write in this throwaway database. The ticket
+            // must remain valid, and the client must be told it can retry.
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "login-write-test");
+                db.setDatabaseName(tmp.filePath("remember.sqlite3"));
+                QVERIFY(db.open());
+                QSqlQuery query(db);
+                QVERIFY(query.exec("CREATE TRIGGER fail_save BEFORE UPDATE ON saved_logins "
+                                   "BEGIN SELECT RAISE(ABORT,'temporary'); END"));
+                Client retry;
+                QVERIFY(retry.dial(hub, identity));
+                retry.send(request);
+                QCOMPARE(retry.next()["code"], "loginRetry");
+                QVERIFY(query.exec("DROP TRIGGER fail_save"));
+            }
+            QSqlDatabase::removeDatabase("login-write-test");
+            QVERIFY(current.dial(hub, identity));
+            current.send(request);
+            const auto result = current.next();
+            QCOMPARE(result["op"], "welcome");
+            request["loginTicket"] = result["loginTicket"];
+            QCOMPARE(current.op(), "devices");
+            current.send({{"op", "logout"}});
+            QVERIFY(current.next()["revoked"].toBool());
+        }
+        Hub restarted;
+        QVERIFY(restarted.start(identity, file));
+        Client loggedOut;
+        QVERIFY(loggedOut.signIn(restarted, identity, request).isEmpty());
+    }
+
+    void savedLoginInvalidation_data()
+    {
+        QTest::addColumn<QString>("mode");
+        for (auto mode : {"timeout", "remove", "password", "optOut", "disable"})
+            QTest::newRow(mode) << QString::fromLatin1(mode);
+    }
+
+    void savedLoginInvalidation()
+    {
+        QFETCH(QString, mode);
+        Hub hub;
+        if (mode == "timeout") hub.directory.loginLifetimeMs = 60;
+        QVERIFY(hub.start(identity, tmp.filePath("saved-" + mode + ".json")));
+        auto first = login("saved", true);
+        first["installation"] = randomHex();
+        first["rememberLogin"] = true;
+        Client a, b;
+        QVERIFY(a.dial(hub, identity));
+        a.send(first);
+        const auto reply = a.next();
+        QCOMPARE(reply["loginTicket"].toString().size(), 64);
+        QVERIFY(!b.signIn(hub, identity, login("saved", false)).isEmpty());
+        QCOMPARE(b.op(), "devices");
+        a.disconnectFromHost();
+        QCOMPARE(b.op(), "devices");
+        first["create"] = false;
+        if (mode == "timeout") QTest::qWait(80);
+        if (mode == "disable") hub.directory.loginLifetimeMs = 0;
+        if (mode == "remove") {
+            b.send({{"op", "remove"}, {"id", reply["id"]}});
+            QCOMPARE(b.next()["list"].toArray().size(), 1);
+        }
+        if (mode == "password" || mode == "optOut") {
+            Client password;
+            QVERIFY(password.dial(hub, identity));
+            first["rememberLogin"] = mode == "password";
+            password.send(first);
+            const auto second = password.next();
+            QCOMPARE(second["op"], "welcome");
+            QCOMPARE(second.contains("loginTicket"), mode == "password");
+            QCOMPARE(b.op(), "devices");
+            password.disconnectFromHost();
+            QCOMPARE(b.op(), "devices");
+        }
+        first["op"] = "resumeLogin";
+        first.remove("password");
+        first["loginTicket"] = reply["loginTicket"];
+        Client stale;
+        QVERIFY(stale.dial(hub, identity));
+        stale.send(first);
+        QCOMPARE(stale.next()["code"], "loginInvalid");
+    }
+
     void updateLogin_data()
     {
         QTest::addColumn<QString>("mode");

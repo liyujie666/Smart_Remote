@@ -13,6 +13,7 @@ class Account final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool online READ online NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool canResume READ canResume NOTIFY changed)
     Q_PROPERTY(QString server READ server NOTIFY changed)
     Q_PROPERTY(QString pin READ pin NOTIFY changed)
     Q_PROPERTY(QString user READ user NOTIFY changed)
@@ -36,6 +37,7 @@ public:
     ~Account() override;
     bool online() const { return !m_id.isEmpty(); }
     bool busy() const { return m_socket && !online(); }
+    bool canResume() const { return !online() && !savedTicket().isEmpty(); }
     QString server() const { return m_server; }
     QString pin() const { return m_pin; }
     QString user() const { return m_user; }
@@ -53,10 +55,14 @@ public:
     QString error() const { return m_error; }
     QVariantList devices() const;
     QVariantList trustedDevices() const;
+    Q_INVOKABLE void setDevicePinned(const QString &id, bool pinned);
     Wallpapers *wallpapers() { return &m_wallpapers; }
     bool deviceCards() const { return m_deviceCards; }
     Q_INVOKABLE void renameDevice(const QString &id, QString name);
-    Q_INVOKABLE void login(QString server, QString pin, QString user, QString password, QString name, bool create);
+    Q_INVOKABLE void login(QString server, QString pin, QString user, QString password, QString name, bool create,
+                           bool rememberLogin = true);
+    Q_INVOKABLE void autoLogin();
+    void disconnectForRestart();
     Q_INVOKABLE void logout();
     Q_INVOKABLE void call(const QString &id);
     Q_INVOKABLE bool setServer(QString address, QString pin);
@@ -69,6 +75,7 @@ public:
 
 signals:
     void changed();
+    void loginRequired();
     void renameFinished(const QString &id, const QString &error);
     void assistanceChanged();
     void countdownChanged();
@@ -77,6 +84,10 @@ private:
     friend class Session;
     friend class PeerUpdate;
     friend class Updater;
+    enum class LoginMode { Password, Remember, Resume, Update };
+    QString savedTicket() const;
+    bool saveProfile(const QString &ticket);
+    void requestLogout();
     void connectService(QJsonObject credentials);
     bool prepareUpdate(const QByteArray &room, const QByteArray &key);
     void resumeUpdate(const QJsonObject &data, const QString &source);
@@ -102,6 +113,8 @@ private:
     QTimer m_pulse;
     QDeadlineTimer m_timeout;
     QJsonObject m_login;
+    LoginMode m_loginMode = LoginMode::Password;
+    bool m_supportsLogout = false;
     QString m_server, m_pin, m_name, m_user, m_id, m_error;
     QVariantList m_devices;
     CallRoute *m_route = nullptr;

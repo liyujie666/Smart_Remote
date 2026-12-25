@@ -1,14 +1,17 @@
 #include "hubstore.h"
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryFile>
 #include <QUuid>
+#include <openssl/crypto.h>
 
 namespace {
 constexpr int DbLimit = 16 * 1024 * 1024;
@@ -109,6 +112,10 @@ bool HubStore::open(const QString &legacyFile, OpenMode mode)
     return q.exec("CREATE TABLE IF NOT EXISTS device_covers (username TEXT NOT NULL, identity TEXT NOT NULL,"
                   " tag TEXT NOT NULL, jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 4 AND 40960),"
                   " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
+                  " REFERENCES user_devices(username,identity) ON DELETE CASCADE)")
+        && q.exec("CREATE TABLE IF NOT EXISTS saved_logins (username TEXT NOT NULL, identity TEXT NOT NULL,"
+                  " digest BLOB NOT NULL CHECK(length(digest)=32), issued_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,"
+                  " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
                   " REFERENCES user_devices(username,identity) ON DELETE CASCADE)");
 }
 
@@ -202,7 +209,8 @@ QString HubStore::allocate(const QString &installation)
 }
 
 bool HubStore::enroll(const QString &user, const AccountRecord &record, const QString &id,
-                      const QString &installation, QString &number)
+                      const QString &installation, QString &number,
+                      const QByteArray &loginDigest, qint64 lifetimeMs)
 {
     if (!db.transaction()) return false;
     auto rollback = qScopeGuard([this] { db.rollback(); });
@@ -223,10 +231,85 @@ bool HubStore::enroll(const QString &user, const AccountRecord &record, const QS
     q.addBindValue(id);
     q.addBindValue(record.devices.value(id));
     q.addBindValue(installation);
-    if (!q.exec() || q.numRowsAffected() != 1 || !db.commit()) return false;
+    if (!q.exec() || q.numRowsAffected() != 1) return false;
+    // A password login replaces any earlier grant, including when the user
+    // opts out or logs in with a client that predates saved logins.
+    if (loginDigest.isEmpty()) {
+        if (!revokeLogin(user, id)) return false;
+    } else {
+        if (installation.isEmpty() || lifetimeMs <= 0 ||
+            !q.prepare("INSERT OR REPLACE INTO saved_logins(username,identity,digest,issued_ms,expires_ms)"
+                       " VALUES(?,?,?,?,?)")) return false;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        q.addBindValue(user);
+        q.addBindValue(id);
+        q.addBindValue(loginDigest);
+        q.addBindValue(now);
+        q.addBindValue(now + lifetimeMs);
+        if (!q.exec()) return false;
+    }
+    if (!db.commit()) return false;
     rollback.dismiss();
     users.insert(user, record);
     return true;
+}
+
+HubStore::LoginResult HubStore::rotateLogin(const QString &user, const QString &id, const QString &installation,
+                                           const QByteArray &digest, const QByteArray &replacement,
+                                           qint64 lifetimeMs, QString &number)
+{
+    if (lifetimeMs <= 0 || installation.isEmpty() || digest.size() != 32 || replacement.size() != 32)
+        return LoginResult::Invalid;
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT s.digest,d.number FROM saved_logins s"
+                   " JOIN user_devices u USING(username,identity) JOIN devices d USING(installation)"
+                   " WHERE s.username=? AND s.identity=? AND u.installation=?")) return LoginResult::Unavailable;
+    q.addBindValue(user);
+    q.addBindValue(id);
+    q.addBindValue(installation);
+    if (!q.exec()) return LoginResult::Unavailable;
+    if (!q.next()) return q.lastError().isValid() ? LoginResult::Unavailable : LoginResult::Invalid;
+    const auto stored = q.value(0).toByteArray();
+    if (stored.size() != digest.size() || CRYPTO_memcmp(stored.constData(), digest.constData(), digest.size()) != 0)
+        return LoginResult::Invalid;
+    const auto boundNumber = q.value(1).toString();
+    q.finish();
+    // Consume exactly this credential. Neither the issuance time nor the
+    // absolute deadline moves on resume, even after a hub restart.
+    if (!q.prepare("UPDATE saved_logins SET digest=? WHERE username=? AND identity=? AND digest=?"
+                   " AND issued_ms<=? AND issued_ms>? AND expires_ms>?")) return LoginResult::Unavailable;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    q.addBindValue(replacement);
+    q.addBindValue(user);
+    q.addBindValue(id);
+    q.addBindValue(digest);
+    q.addBindValue(now);
+    q.addBindValue(now - lifetimeMs);
+    q.addBindValue(now);
+    if (!q.exec()) return LoginResult::Unavailable;
+    if (q.numRowsAffected() != 1) return LoginResult::Invalid;
+    number = boundNumber;
+    return LoginResult::Accepted;
+}
+
+bool HubStore::revokeLogin(const QString &user, const QString &id)
+{
+    QSqlQuery q(db);
+    if (!q.prepare("DELETE FROM saved_logins WHERE username=? AND identity=?")) return false;
+    q.addBindValue(user);
+    q.addBindValue(id);
+    return q.exec();
+}
+
+bool HubStore::purgeLogins(qint64 lifetimeMs)
+{
+    QSqlQuery q(db);
+    if (!q.prepare("DELETE FROM saved_logins WHERE expires_ms<=? OR issued_ms<=? OR issued_ms>?")) return false;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    q.addBindValue(now);
+    q.addBindValue(now - lifetimeMs);
+    q.addBindValue(now);
+    return q.exec();
 }
 
 bool HubStore::remove(const QString &user, const QString &id)

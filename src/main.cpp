@@ -51,7 +51,7 @@ void restartAsAdministrator(Session &session, QQuickWindow &window)
             : QStringLiteral("无法以管理员身份重启，请检查本机权限。当前客户端仍可使用。"));
         return;
     }
-    if (session.account()->online()) session.account()->logout();
+    session.account()->disconnectForRestart();
     QCoreApplication::quit();
 }
 }
@@ -145,6 +145,7 @@ int main(int argc, char *argv[])
         if (!updater.commitRestart()) session.peerUpdate()->installationFailed();
     }, Qt::QueuedConnection);
     if (resumeUpdate) updater.resumeAfterUpdate();
+    else session.account()->autoLogin();
     if (declined) session.inform(QStringLiteral("未获得管理员权限，本次以普通模式运行。"));
     if (openUpdates) QMetaObject::invokeMethod(window, "showUpdates", Qt::QueuedConnection);
     updater.startAutomaticChecks();

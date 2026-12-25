@@ -86,6 +86,38 @@ bool Profiles::remember(const QJsonObject &settings)
     return save(next);
 }
 
+bool Profiles::forgetLogin(const QString &ticket)
+{
+    if (ticket.isEmpty()) return true;
+    QLockFile lock(path + ".lock");
+    if (!lock.tryLock(100) || !reload()) return false;
+    auto current = settings();
+    // A delayed rejection from a second client must not erase a newer login.
+    if (current["loginTicket"] != ticket) return true;
+    current.remove("loginTicket");
+    auto next = data;
+    next["settings"] = current;
+    return save(next);
+}
+
+bool Profiles::devicePinned(const QString &id) const
+{
+    return data["pinnedDevices"].toObject()[scope].toObject().contains(id);
+}
+
+bool Profiles::setDevicePinned(const QString &id, bool pinned)
+{
+    QLockFile lock(path + ".lock");
+    if (scope.isEmpty() || id.size() != 64 || !lock.tryLock(100) || !reload()) return false;
+    auto next = data, accounts = data["pinnedDevices"].toObject(), devices = accounts[scope].toObject();
+    if (pinned) devices[id] = true;
+    else devices.remove(id);
+    if (devices.isEmpty()) accounts.remove(scope);
+    else accounts[scope] = devices;
+    next["pinnedDevices"] = accounts;
+    return save(next);
+}
+
 QByteArray Profiles::derive(const QByteArray &purpose) const
 {
     return mac(QByteArray::fromHex(data["seed"].toString().toLatin1()), purpose + scope.toUtf8());

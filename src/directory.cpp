@@ -40,7 +40,7 @@ public:
     QByteArray code, lastCode;
     QDeadlineTimer codeDeadline;
     bool accepting = false, manualBusy = false;
-    bool cards = false, keepName = false;
+    bool cards = false, keepName = false, rememberLogin = false;
     bool busy() const { return !sid.isEmpty() || manualBusy; }
     QDeadlineTimer expiry{15000}, rateWindow;
     int messages = 0;
@@ -57,9 +57,11 @@ public:
         }
     }
 
-    void fail(const QString &reason)
+    void fail(const QString &reason, const QString &code = {})
     {
-        send({{"op", "fatal"}, {"message", reason}});
+        QJsonObject reply{{"op", "fatal"}, {"message", reason}};
+        if (!code.isEmpty()) reply["code"] = code;
+        send(reply);
         closing = true;
         expiry = QDeadlineTimer(1500);
         disconnectFromHost();
@@ -122,6 +124,7 @@ struct Directory::Impl {
     QThreadPool workers;
     int jobs = 0;
     QTimer sweep;
+    QDeadlineTimer nextPurge{3600000};
     QHash<QString, Attempts> attempts;
     QSet<Peer *> peers;
     QHash<QString, Peer *> online;
@@ -183,6 +186,10 @@ struct Directory::Impl {
 
     void tick()
     {
+        if (nextPurge.hasExpired()) {
+            db.purgeLogins(owner.loginLifetimeMs);
+            nextPurge = QDeadlineTimer(3600000);
+        }
         for (auto *p : peers.values())
             if (p->expiry.hasExpired()) drop(p);
         attempts.removeIf([](const auto &it) { return it.value().until.hasExpired(); });
@@ -212,7 +219,7 @@ struct Directory::Impl {
             const auto msg = QJsonDocument::fromJson(line).object();
             if (msg.isEmpty()) return p->fail("消息格式错误。");
             if (p->user.isEmpty()) {
-                if (p->checking || (msg["op"] != "login" && msg["op"] != "resumeUpdate"))
+                if (p->checking || (msg["op"] != "login" && msg["op"] != "resumeUpdate" && msg["op"] != "resumeLogin"))
                     return p->fail("请先登录。");
                 login(p, msg);
             } else {
@@ -229,7 +236,7 @@ struct Directory::Impl {
         const auto token = binary(msg["token"].toString());
         const auto pub = binary(msg["pub"].toString());
         const bool create = msg["create"].toBool();
-        const bool resume = msg["op"] == "resumeUpdate";
+        const bool resume = msg["op"] == "resumeLogin" || msg["op"] == "resumeUpdate";
         if (msg.contains("installation")) {
             const auto credential = binary(msg["installation"].toString());
             if (credential.isEmpty() || credential == QByteArray(32, 0))
@@ -246,7 +253,9 @@ struct Directory::Impl {
             return p->fail("请检查账号、密码、设备名称和设备凭据。");
         p->pub = hex(pub);
         p->id = hex(QCryptographicHash::hash(token + pub, QCryptographicHash::Sha256));
-        if (resume) return resumeLogin(p, user, msg);
+        if (msg["op"] == "resumeUpdate") return resumeUpdateLogin(p, user, msg);
+        if (msg["op"] == "resumeLogin") return resumeLogin(p, user, msg);
+        p->rememberLogin = msg["rememberLogin"].toBool() && !p->installation.isEmpty() && owner.loginLifetimeMs > 0;
         if (create && !owner.registrationOpen) return p->fail("服务器已关闭注册。");
         if (create && owner.registrationLocalOnly && p->peerAddress() != p->localAddress())
             return p->fail("请先在服务器所在电脑注册，再在此设备登录。");
@@ -285,10 +294,18 @@ struct Directory::Impl {
         });
     }
 
+    bool alreadyOnline(Peer *p, const QString &user) const
+    {
+        return online.contains(user + '/' + p->id) ||
+            (!p->installation.isEmpty() && std::any_of(byNumber.cbegin(), byNumber.cend(),
+                [p](const Peer *peer) { return peer->installation == p->installation; }));
+    }
+
     bool authenticate(Peer *p, const QString &user, bool create,
                       const QByteArray &salt, const QByteArray &digest)
     {
         auto account = db.accounts().value(user);
+        QByteArray ticket;
         QString error;
         if (create) {
             if (!owner.registrationOpen) error = "服务器已关闭注册。";
@@ -301,9 +318,7 @@ struct Directory::Impl {
             error = "账号或密码错误。";
         }
         if (error.isEmpty()) {
-            if (online.contains(user + '/' + p->id) ||
-                (!p->installation.isEmpty() && std::any_of(byNumber.cbegin(), byNumber.cend(),
-                    [p](const Peer *peer) { return peer->installation == p->installation; })))
+            if (alreadyOnline(p, user))
                 error = "本设备已登录，请关闭重复运行的客户端。";
             else if (!account.devices.contains(p->id) && account.devices.size() >= HubStore::DeviceLimit)
                 error = "设备数已达上限，请先移除离线设备。";
@@ -312,7 +327,10 @@ struct Directory::Impl {
                 if (p->keepName && account.devices.contains(p->id))
                     p->name = account.devices.value(p->id);
                 account.devices.insert(p->id, p->name);
-                if (!db.enroll(user, account, p->id, p->installation, p->number))
+                if (p->rememberLogin) ticket = relay::nonce();
+                const auto loginDigest = ticket.isEmpty() ? QByteArray{} :
+                    QCryptographicHash::hash(ticket, QCryptographicHash::Sha256);
+                if (!db.enroll(user, account, p->id, p->installation, p->number, loginDigest, owner.loginLifetimeMs))
                     error = "无法保存账号或设备信息。";
             }
         }
@@ -321,24 +339,48 @@ struct Directory::Impl {
             p->fail(error);
             return false;
         }
-        welcome(p, user);
+        welcome(p, user, ticket);
         return true;
     }
 
-    void welcome(Peer *p, const QString &user)
+    void welcome(Peer *p, const QString &user, const QByteArray &ticket = {})
     {
         updateLogins.remove(user + '/' + p->id);
         p->user = user;
         p->expiry = QDeadlineTimer(HeartbeatMs);
         online.insert(user + '/' + p->id, p);
         if (!p->number.isEmpty()) byNumber.insert(p->number, p);
-        p->send({{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number},
-                 {"deviceCards", p->cards}, {"name", p->name},
-                 {"updatePort", int(relay.serverPort())}, {"updateLogin", !p->number.isEmpty()}});
+        QJsonObject reply{{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number},
+                          {"deviceCards", p->cards}, {"name", p->name}, {"savedLogin", true},
+                          {"updatePort", int(relay.serverPort())}, {"updateLogin", !p->number.isEmpty()}};
+        if (!ticket.isEmpty()) reply["loginTicket"] = hex(ticket);
+        p->send(reply);
         broadcast(user);
     }
 
     void resumeLogin(Peer *p, const QString &user, const QJsonObject &msg)
+    {
+        if (!allow("login:" + p->peerAddress().toString(), 60))
+            return p->fail("自动登录过于频繁，请稍后重试。", "loginRetry");
+        const auto ticket = binary(msg["loginTicket"].toString());
+        if (msg["create"].toBool() || msg.contains("password") || ticket.isEmpty() || p->installation.isEmpty())
+            return p->fail("自动登录凭据无效，请重新登录。", "loginInvalid");
+        if (alreadyOnline(p, user)) return p->fail("本设备已登录，请关闭重复运行的客户端。", "loginRetry");
+        // The device must still be enrolled. Offline renames are authoritative.
+        p->name = db.accounts().value(user).devices.value(p->id);
+        const auto next = relay::nonce();
+        const auto result = p->name.isEmpty() ? HubStore::LoginResult::Invalid :
+            db.rotateLogin(user, p->id, p->installation,
+                           QCryptographicHash::hash(ticket, QCryptographicHash::Sha256),
+                           QCryptographicHash::hash(next, QCryptographicHash::Sha256), owner.loginLifetimeMs, p->number);
+        if (result == HubStore::LoginResult::Unavailable)
+            return p->fail("账号服务暂时不可用，请稍后重试。", "loginRetry");
+        if (result != HubStore::LoginResult::Accepted)
+            return p->fail("自动登录已过期或失效，请输入密码。", "loginInvalid");
+        welcome(p, user, next);
+    }
+
+    void resumeUpdateLogin(Peer *p, const QString &user, const QJsonObject &msg)
     {
         // Never enroll a device, change its name, or displace a live login.
         const auto id = user + '/' + p->id;
@@ -488,6 +530,15 @@ struct Directory::Impl {
     {
         const auto op = msg["op"].toString();
         const auto id = msg["id"].toString();
+        if (op == "logout") {
+            updateLogins.remove(p->user + '/' + p->id);
+            const bool revoked = db.revokeLogin(p->user, p->id);
+            p->send({{"op", "loggedOut"}, {"revoked", revoked}});
+            p->closing = true;
+            p->expiry = QDeadlineTimer(1500);
+            p->disconnectFromHost();
+            return;
+        }
         if (op == "ping") {
             p->expiry = QDeadlineTimer(HeartbeatMs);
             return p->send({{"op", "pong"}});
@@ -662,7 +713,8 @@ bool Directory::setup(QString dbFile, QSslCertificate cert, QSslKey key, bool re
 {
     if (d->configured || dbFile.isEmpty() || cert.isNull() || key.isNull()
         || !QSslSocket::supportsSsl() || !d->db.open(dbFile, requireExisting ?
-            HubStore::OpenMode::Existing : HubStore::OpenMode::CreateOrImport)) return false;
+            HubStore::OpenMode::Existing : HubStore::OpenMode::CreateOrImport) ||
+        !d->db.purgeLogins(loginLifetimeMs)) return false;
     d->tls = QSslConfiguration::defaultConfiguration();
     d->tls.setProtocol(QSsl::TlsV1_3);
     d->tls.setLocalCertificate(cert);

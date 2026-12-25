@@ -40,12 +40,19 @@ private:
 class PacketQueue final {
 public:
     static constexpr int Capacity = 6;
-    bool push(const QByteArray &packet); // true on empty -> non-empty
-    QByteArray take();
-    QList<QByteArray> drain();
+    static constexpr int PeriodMs = Frames * 1000 / Rate;
+    // Times are on the same monotonic clock in the producer and consumer.
+    bool push(const QByteArray &packet, qint64 now); // true on empty -> non-empty
+    QByteArray takeForPlayback(qint64 now, bool deviceEmpty);
+    QList<QByteArray> drain(qint64 now);
 private:
+    struct Packet { QByteArray bytes; qint64 arrived; };
+    void discardExpired(qint64 now);
     QMutex m_lock;
-    QList<QByteArray> m_packets;
+    QList<Packet> m_packets;
+    bool m_playing = false;
+    int m_prefill = 2, m_played = 0;
+    qint64 m_emptySince = -1;
 };
 }
 

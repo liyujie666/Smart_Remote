@@ -13,6 +13,9 @@ public:
     QJsonObject settings() const { return data.value("settings").toObject(); }
     bool select(const QString &pin, const QString &user);
     bool remember(const QJsonObject &settings);
+    bool forgetLogin(const QString &ticket);
+    bool devicePinned(const QString &id) const;
+    bool setDevicePinned(const QString &id, bool pinned);
     QByteArray token() const;
     QByteArray installationToken() const;
     QByteArray publicKey() const;

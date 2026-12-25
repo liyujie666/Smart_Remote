@@ -7,6 +7,8 @@ Item {
     id: panel
     readonly property var account: session.account
     readonly property bool online: account.online
+    readonly property int deviceCount: grid.count
+    property alias listMode: grid.listMode
     property bool loginVisible: false
     property bool creating: false
     signal serverRequested()
@@ -16,10 +18,15 @@ Item {
         user.forceActiveFocus()
     }
     function showTrust() { trusted.open() }
+    function showSelf() {
+        const self = account.devices.find(row => row.id === account.id)
+        if (self) details.show(self)
+    }
     function closeOverlays() { trusted.close(); details.close() }
     function submit() {
         if (!visible || online || account.busy || !loginVisible) return
-        account.login(account.server, account.pin, user.text.trim(), password.text, device.text.trim(), creating)
+        account.login(account.server, account.pin, user.text.trim(), password.text, device.text.trim(), creating,
+                      rememberLogin.checked)
         password.clear()
         password.revealed = false
     }
@@ -27,10 +34,19 @@ Item {
         user.text = account.user
         device.text = account.name || session.machine
     }
+    Connections {
+        target: panel.account
+        function onLoginRequired() {
+            panel.creating = false
+            panel.loginVisible = true
+            password.clear()
+            password.forceActiveFocus()
+        }
+    }
     onOnlineChanged: {
         closeOverlays()
         creating = false
-        if (!online && account.error) loginVisible = true
+        if (!online && account.error) loginVisible = !account.canResume
         if (online) {
             loginVisible = false
             user.text = account.user
@@ -57,12 +73,45 @@ Item {
         anchors.centerIn: parent
         visible: !panel.online && !panel.loginVisible
         spacing: 20
+        BusyIndicator {
+            anchors.horizontalCenter: parent.horizontalCenter
+            running: panel.account.busy
+            visible: running
+        }
         Glyph {
+            visible: !panel.account.busy
             anchors.horizontalCenter: parent.horizontalCenter
             name: "monitor"; width: 48; weight: 1.35; ink: "#315df4"
         }
-        Heading { text: "登录后查看你的设备"; font.pixelSize: 18 }
+        Heading {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: panel.account.busy ? "正在自动登录…" : panel.account.canResume ? "账号连接已断开" : "登录后查看你的设备"
+            font.pixelSize: 18
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: !panel.account.busy && panel.account.canResume && !!panel.account.error
+            width: 420; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
+            text: panel.account.error
+        }
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: panel.account.canResume
+            spacing: 12
+            RemoteButton {
+                objectName: "cancelAutoLogin"
+                text: panel.account.busy ? "取消自动登录" : "清除本机登录"
+                kind: "outline"; height: 40; font.pixelSize: 15
+                onClicked: { panel.account.logout(); panel.openLogin() }
+            }
+            RemoteButton {
+                objectName: "retryAutoLogin"; visible: !panel.account.busy
+                text: "重新连接"; height: 40; font.pixelSize: 15
+                onClicked: panel.account.autoLogin()
+            }
+        }
         RemoteButton {
+            visible: !panel.account.canResume && !panel.account.busy
             anchors.horizontalCenter: parent.horizontalCenter
             objectName: "openAccount"
             text: "打开账户"; height: 40; width: 112; font.pixelSize: 15
@@ -73,7 +122,7 @@ Item {
         visible: !panel.online && panel.loginVisible
         anchors.centerIn: parent
         color: "white"; radius: 16; border.color: "#e1e6f0"
-        width: 430; height: Math.min(410, panel.height)
+        width: 430; height: Math.min(430, panel.height)
         Item {
             anchors.fill: parent; anchors.margins: 26
             enabled: !panel.account.busy
@@ -88,7 +137,7 @@ Item {
                 }
             }
             Column {
-                y: 48; width: parent.width; spacing: 8
+                y: 42; width: parent.width; spacing: 6
                 Label { text: "账号" }
                 Entry {
                     id: user; objectName: "accountUser"; Accessible.name: "账号"
@@ -112,8 +161,29 @@ Item {
                     maximumLength: 48; placeholderText: "例如  实验室电脑"; symbol: "monitor"
                     onAccepted: panel.submit()
                 }
+                CheckBox {
+                    id: rememberLogin; objectName: "rememberLogin"
+                    text: "在这台电脑上自动登录（默认 7 天）"
+                    checked: true; height: 28; padding: 0; spacing: 8
+                    font.pixelSize: 14
+                    indicator: Rectangle {
+                        y: (parent.height - height) / 2
+                        width: 18; height: 18; radius: 5
+                        color: rememberLogin.checked ? "#305fee" : "white"
+                        border.color: rememberLogin.visualFocus ? "#81aeff" : rememberLogin.checked ? "#305fee" : "#9aaacc"
+                        Text { anchors.centerIn: parent; text: "✓"; color: "white"; font.pixelSize: 14 }
+                    }
+                    contentItem: Label {
+                        leftPadding: rememberLogin.indicator.width + rememberLogin.spacing
+                        text: rememberLogin.text; verticalAlignment: Text.AlignVCenter
+                    }
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: "默认 7 天，期限由服务器决定。共用电脑请取消勾选。"
+                }
                 Label {
                     text: panel.account.error; width: parent.width; wrapMode: Text.Wrap
+                    maximumLineCount: 2; elide: Text.ElideRight
                     color: "#bd3943"; font.pixelSize: 13
                 }
             }
@@ -134,121 +204,42 @@ Item {
         }
     }
 
-    GridView {
+    DevicePages {
         id: grid
         objectName: "accountList"
-        visible: panel.online
+        visible: panel.online && count > 0
         anchors.fill: parent
-        clip: true; boundsBehavior: Flickable.StopAtBounds
-        readonly property int gap: 22
-        readonly property int columns: Math.max(2, Math.floor((width + gap) / 386))
-        readonly property int cardWidth: Math.floor((width - gap * (columns - 1) - 6) / columns)
-        readonly property int pictureHeight: Math.min(Math.round(cardWidth * 9 / 16), height - 98)
-        cellWidth: Math.floor((width - 6) / columns)
-        cellHeight: pictureHeight + 86 + gap
-        model: panel.account.devices
-        ScrollBar.vertical: ScrollBar { policy: grid.contentHeight > grid.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
-        delegate: Item {
-            id: holder
-            required property var modelData
-            required property int index
-            readonly property bool self: modelData.id === panel.account.id
-            readonly property bool available: modelData.online && !modelData.busy
-            readonly property bool laptop: /笔记本|laptop|notebook/i.test(modelData.name)
-            readonly property string icon: laptop ? "laptop" : "monitor"
-            readonly property var image: panel.account.wallpapers.images[modelData.id]
-            width: grid.cellWidth; height: grid.cellHeight
-            Rectangle {
-                id: card
-                x: 2 + (holder.index % grid.columns) * (grid.gap / grid.columns)
-                y: 2
-                width: grid.cardWidth; height: grid.pictureHeight + 86
-                radius: 16; color: "white"
-                Rectangle {
-                    anchors.fill: parent; anchors.topMargin: 4; anchors.bottomMargin: -3
-                    z: -1; color: "#071a3454"; radius: 16
-                }
-                DeviceCover {
-                    id: photo; objectName: "wallpaper_" + holder.modelData.id
-                    width: parent.width; height: grid.pictureHeight
-                    image: holder.image || null
-                    opacity: holder.modelData.online ? 1 : 0.55
-                    Glyph {
-                        visible: !holder.image; anchors.centerIn: parent
-                        name: holder.icon; width: 54; weight: 1.3; ink: "#7588aa"
-                    }
-                }
-                Rectangle {
-                    anchors.fill: parent; radius: 16; color: "transparent"
-                    border.color: "#1917355f"
-                }
-                Item {
-                    anchors.top: photo.bottom; anchors.bottom: parent.bottom; width: parent.width
-                    Rectangle {
-                        id: iconTile
-                        x: 20; anchors.verticalCenter: parent.verticalCenter
-                        width: 42; height: 42; radius: 12; color: "#f3f5f9"
-                        Glyph { anchors.centerIn: parent; name: holder.icon; width: 23; ink: "#384863" }
-                    }
-                    Item {
-                        x: iconTile.x + iconTile.width + 12
-                        width: (connectButton.visible ? connectButton.x : more.x) - x - 10
-                        anchors.verticalCenter: parent.verticalCenter; height: 43
-                        Label {
-                            id: title
-                            text: holder.modelData.name
-                            width: Math.min(implicitWidth, parent.width - (holder.self ? 50 : 0))
-                            elide: Text.ElideMiddle; font.pixelSize: 17; font.weight: Font.DemiBold; color: "#15233f"
-                            ToolTip.visible: hover.hovered && truncated
-                            ToolTip.text: text
-                            HoverHandler { id: hover }
-                        }
-                        Rectangle {
-                            visible: holder.self; anchors.left: title.right; anchors.leftMargin: 8
-                            anchors.verticalCenter: title.verticalCenter
-                            width: 39; height: 21; radius: 5; color: "#eff2f7"
-                            Label { anchors.centerIn: parent; text: "本机"; font.pixelSize: 12 }
-                        }
-                        Row {
-                            anchors.bottom: parent.bottom; spacing: 6
-                            Rectangle {
-                                width: 7; height: 7; radius: 4
-                                color: holder.modelData.busy ? "#e89116" : holder.modelData.online ? "#0bb383" : "#9caac0"
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Label {
-                                font.pixelSize: 13
-                                text: holder.modelData.busy ? "忙碌" : holder.modelData.online ? "在线" : "离线"
-                            }
-                        }
-                    }
-                    RemoteButton {
-                        id: connectButton
-                        objectName: "accountCall_" + holder.modelData.id
-                        visible: !holder.self && holder.available
-                        anchors.right: more.left; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                        text: "连接"; width: 80; height: 38; font.pixelSize: 15
-                        onClicked: panel.account.call(holder.modelData.id)
-                    }
-                    RemoteButton {
-                        id: more
-                        objectName: "deviceDetails_" + holder.modelData.id
-                        anchors.right: parent.right; anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 36; height: 36; kind: "quiet"
-                        Accessible.name: holder.modelData.name + " 设备详情"
-                        ToolTip.visible: hovered; ToolTip.text: "设备详情"
-                        contentItem: Glyph { name: "more"; weight: 3.2; ink: more.ink }
-                        onClicked: details.show(holder.modelData)
-                    }
-                }
-            }
+        anchors.bottomMargin: errorLabel.visible ? errorLabel.height + 8 : 0
+        devices: panel.account.devices.filter(row => row.id !== panel.account.id)
+        images: panel.account.wallpapers.images
+        onCallRequested: id => panel.account.call(id)
+        onDetailsRequested: row => details.show(row)
+    }
+    Column {
+        objectName: "noOtherDevices"
+        visible: panel.online && !grid.count && !errorLabel.visible
+        anchors.centerIn: parent
+        spacing: 14
+        Glyph {
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: "monitor"; width: 48; weight: 1.35; ink: "#7588aa"
+        }
+        Heading {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: panel.account.devices.length ? "暂无其他设备" : "正在同步设备…"
+            font.pixelSize: 18
+        }
+        Label {
+            visible: panel.account.devices.length > 0
+            text: "在另一台电脑上登录同一账号，即可在这里连接。"
         }
     }
     Label {
-        visible: panel.online && (panel.account.error || !grid.count)
+        id: errorLabel
+        visible: panel.online && !!panel.account.error
         anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
-        text: panel.account.error || "正在同步设备…"
-        color: panel.account.error ? "#bd3943" : "#5e6c85"
+        width: parent.width; horizontalAlignment: Text.AlignHCenter
+        text: panel.account.error; color: "#bd3943"
+        elide: Text.ElideRight
     }
 }

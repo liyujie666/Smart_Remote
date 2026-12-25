@@ -263,7 +263,10 @@ void Bridge::capture()
     if (m_busy || m_switching || m_session.state() != Session::Sharing) return;
     if (!m_session.canSendFrame()) {
         m_waitingForSlot = true;
-        m_schedule.start(8);
+        // ACKs can wake us early. Avoid polling every 8 ms through a known
+        // JPEG or large H.264 frame pacing interval.
+        const int wait = m_session.m_stream.pacingWait(m_session.m_clock.elapsed());
+        m_schedule.start(wait > 0 ? wait : 8);
         return;
     }
     m_waitingForSlot = false;

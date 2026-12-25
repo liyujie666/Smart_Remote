@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.9.0 LANGUAGES CXX)
+project(SmartRemote VERSION 0.10.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,6 +69,7 @@ add_library(remote_core STATIC
     src/session.cpp src/session.h
     src/codec.cpp src/codec.h
     src/video.cpp src/video.h
+    src/mfencoder.cpp src/mfencoder.h
     src/audio.cpp src/audio.h
     src/streamcontrol.cpp src/streamcontrol.h
     src/devices.cpp src/devices.h
@@ -101,7 +102,8 @@ target_compile_definitions(remote_core PRIVATE SMART_REMOTE_VERSION="${PROJECT_V
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
 target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
-    PRIVATE Qt6::Concurrent ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB} ole32 uuid crypt32 bcrypt user32 OpenSSL::Crypto)
+    PRIVATE Qt6::Concurrent ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB}
+    ole32 uuid mfuuid strmiids crypt32 bcrypt user32 OpenSSL::Crypto)
 
 add_library(remote_desktop STATIC
     src/capture.cpp src/capture.h
@@ -128,7 +130,7 @@ qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    foreach(suite remote video audio filetransfer feature punch account directory update peerupdate)
+    foreach(suite remote video audio stream filetransfer feature punch account directory update peerupdate)
         qt_add_executable(${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(${suite}_tests PRIVATE remote_core Qt6::Test)
         add_test(NAME ${suite}_tests COMMAND ${suite}_tests)

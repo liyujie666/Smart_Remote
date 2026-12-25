@@ -209,7 +209,7 @@ private slots:
         // package, Windows handoff and new TLS handshake are exercised.
         updater.m_prepared = false;
         host.stop();
-        if (account) host.account()->logout(); // the old process and its TLS login are gone
+        if (account) host.account()->disconnectForRestart(); // the old process and its TLS login are gone
         QTRY_VERIFY(job->reconnecting());
         QVERIFY(job->secondsLeft() > 0 && job->secondsLeft() <= 120);
         if (mode == "process" || mode == "accountProcess") {

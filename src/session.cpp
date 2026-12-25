@@ -36,15 +36,20 @@ Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &pr
 {
     m_showStreamStats = QSettings(preferencesPath(), QSettings::IniFormat).value("showStreamStats", true).toBool();
     m_clock.start();
+    m_audioRetry.setSingleShot(true);
+    m_audioRetry.setTimerType(Qt::PreciseTimer);
+    connect(&m_audioRetry, &QTimer::timeout, this, &Session::flushAudio);
     connect(this, &Session::stateChanged, this, &Session::routeChanged);
     m_transfer.setTransport([this](const QByteArray &data) {
         return (m_state == Sharing || m_state == Viewing) && send(Type::File, data);
     }, [this] {
         const auto now = m_clock.elapsed();
-        if (!m_socket || queuedBytes() >= 65536 || now < m_nextFileChunk) return false;
+        if (!m_socket || !m_pendingAudio.isEmpty() || queuedBytes() >= 65536 || now < m_nextFileChunk)
+            return false;
         // Leave room for the interactive stream on a congested connection.
-        const auto level = m_state == Sharing ? m_stream.level() :
-            (m_latency > 180 ? 4 : m_latency > 90 ? 2 : 0);
+        const int delay = m_state == Sharing ? m_stream.delay() : m_latency;
+        const auto level = std::max(m_state == Sharing ? m_stream.level() : 0,
+                                    delay > 180 ? 4 : delay > 90 ? 2 : 0);
         m_nextFileChunk = now + (level ? 8LL << level : 0);
         return true;
     });
@@ -183,6 +188,8 @@ void Session::transition(State next)
     m_latency = -1;
     m_pingPending = false;
     m_videoBytes = m_throughput = 0;
+    m_audioRetry.stop();
+    m_pendingAudio.clear();
     m_nextFileChunk = 0;
     m_displayTimer.stop();
     m_displayLimit = m_pendingDisplay = {};
@@ -686,7 +693,8 @@ bool Session::handle(const wire::Message &msg)
 
 bool Session::canSendFrame() const
 {
-    return m_state == Sharing && m_stream.ready(m_clock.elapsed(), queuedBytes());
+    return m_state == Sharing && m_pendingAudio.isEmpty()
+        && m_stream.ready(m_clock.elapsed(), queuedBytes());
 }
 
 void Session::sendFrame(const QByteArray &frame)
@@ -753,7 +761,7 @@ void Session::configureVideo(int height, int fps, int mbps, int mode, bool adapt
     if (m_state != Idle || (height != 720 && height != 1080 && height != 1440)
         || fps < 15 || fps > 240 || mbps < 1 || mbps > 100 || mode < 0 || mode > 2)
         return;
-    m_stream.configure({height, fps, mbps * 1000, mode == 0, mode == 2}, adaptive);
+    m_stream.reset({height, fps, mbps * 1000, mode == 0, mode == 2}, adaptive);
     emit profileChanged();
     emit statsChanged();
 }
@@ -761,8 +769,12 @@ void Session::configureVideo(int height, int fps, int mbps, int mode, bool adapt
 QString Session::streamInfo() const
 {
     const auto s = videoSettings();
-    return tr("%1p · %2 fps · %3 Mbps%4").arg(s.height).arg(s.fps)
-        .arg(s.bitrateKbps / 1000.0, 0, 'g', 3).arg(m_stream.level() ? tr(" · 已降档") : QString());
+    auto text = tr("%1p · %2 fps · %3 Mbps").arg(s.height).arg(s.fps)
+        .arg(s.bitrateKbps / 1000.0, 0, 'g', 3);
+    if (m_stream.level()) text += tr(" · 已降档 %1/6").arg(m_stream.level());
+    if (m_state == Sharing && m_stream.delay() >= 0)
+        text += tr(" · 帧确认 %1 ms").arg(m_stream.delay());
+    return text;
 }
 
 void Session::setBackend(const QString &backend)
@@ -774,8 +786,26 @@ void Session::setBackend(const QString &backend)
 
 void Session::sendAudio(const QByteArray &packet)
 {
-    if (m_state == Sharing && m_audio && queuedBytes() < 96 * 1024 && audio::validPacket(packet))
-        send(Type::Audio, packet);
+    if (m_state != Sharing || !m_audio || !audio::validPacket(packet)) return;
+    // A single large video frame can briefly fill Qt's socket buffer. Give
+    // audio first use of the next free space, but never replay a long backlog.
+    constexpr int slotsAvailable = 3;
+    if (m_pendingAudio.size() == slotsAvailable) m_pendingAudio.dequeue();
+    m_pendingAudio.enqueue({packet, m_clock.elapsed() + slotsAvailable * audio::PacketQueue::PeriodMs});
+    flushAudio();
+}
+
+void Session::flushAudio()
+{
+    while (m_state == Sharing && m_audio && !m_pendingAudio.isEmpty()) {
+        if (m_pendingAudio.head().expires <= m_clock.elapsed()) {
+            m_pendingAudio.dequeue();
+        } else if (queuedBytes() >= m_stream.audioQueueLimit()) {
+            if (!m_audioRetry.isActive()) m_audioRetry.start(5);
+            return;
+        } else if (!send(Type::Audio, m_pendingAudio.dequeue().data)) return;
+    }
+    m_audioRetry.stop();
 }
 
 void Session::setMuted(bool muted)
@@ -789,6 +819,8 @@ void Session::stopAudio()
 {
     if (m_state != Sharing || !m_audio) return;
     m_audio = false;
+    m_audioRetry.stop();
+    m_pendingAudio.clear();
     emit audioChanged();
     send(Type::AudioStopped);
 }
@@ -845,7 +877,7 @@ void Session::tick()
             if (!send(Type::Ping)) return;
         }
         if (now - m_sampleAt >= 1000) {
-            if (m_state == Sharing) m_stream.sample(now, queuedBytes());
+            if (m_state == Sharing) m_stream.sample(now, queuedBytes(), now - m_sampleAt);
             m_throughput = int(8 * m_videoBytes / (now - m_sampleAt));
             m_videoBytes = 0;
             m_fps = qRound(1000.0 * m_frames / (now - m_sampleAt));

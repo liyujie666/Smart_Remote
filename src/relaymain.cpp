@@ -49,6 +49,7 @@ int main(int argc, char **argv)
     parser.addOption({"allow-register", "Allow new accounts while this hub runs"});
     parser.addOption({"register-local", "Accept new registrations only from the server's own IP"});
     parser.addOption({"signal-port", "Hub TCP and UDP port", "number", "45875"});
+    parser.addOption({"login-days", "Saved login lifetime in days (0 disables automatic login, maximum 365)", "days", "7"});
     parser.addOption({"data", "Private server data directory (default: current user's app data)", "directory"});
     parser.addOption({"check", "Test the hub with temporary data, close listeners and exit"});
     parser.addOption({"verify-data", "Check an existing nonempty hub database and identity without listening"});
@@ -135,6 +136,13 @@ int main(int argc, char **argv)
     }
     PunchServer punch;
     Directory directory(server, punch);
+    bool daysOk = false;
+    const auto days = parser.value("login-days").toInt(&daysOk);
+    if (!daysOk || days < 0 || days > 365) {
+        err << "Use --login-days with an integer from 0 to 365." << Qt::endl;
+        return 2;
+    }
+    directory.loginLifetimeMs = days * Directory::DayMs;
     directory.registrationLocalOnly = parser.isSet("register-local");
     directory.registrationOpen = parser.isSet("allow-register") || directory.registrationLocalOnly;
     if (!directory.setup(dbPath, identity.certificate, identity.key, existing) ||

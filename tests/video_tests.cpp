@@ -96,6 +96,50 @@ private slots:
                  frame.size());
     }
 
+    void cpuDesktop()
+    {
+        // An IDE-like canvas with a moving window. The CPU path must produce
+        // the first frame without needing to submit a second desktop image.
+        QImage canvas(1920, 1080, QImage::Format_RGB32);
+        canvas.fill(QColor(23, 28, 38));
+        QPainter draw(&canvas);
+        QRandomGenerator random(17);
+        for (int y = 20; y < 1070; y += 18)
+            for (int x = 20; x < 1880; x += 80)
+                draw.fillRect(x, y, random.bounded(15, 70), 8, QColor(135, 155, 190));
+        draw.end();
+        const bool bench = qEnvironmentVariableIntValue("SR_VIDEO_BENCHMARK") == 1;
+        const int count = bench ? 120 : 6;
+        for (bool jpeg : {true, false}) {
+            VideoEncoder encoder;
+            VideoDecoder decoder;
+            VideoSettings settings{1080, 30, 3000, false, jpeg};
+            qint64 bytes = 0, encodeNs = 0;
+            QElapsedTimer clock;
+            for (int i = 0; i < count; ++i) {
+                QImage frame = canvas;
+                QPainter painter(&frame);
+                const int x = (i * 19) % 1300;
+                painter.fillRect(x, 200, 610, 500, QColor(210, 220, 240));
+                painter.end();
+                clock.start();
+                const auto packet = encoder.encode(frame, settings);
+                encodeNs += clock.nsecsElapsed();
+                QVERIFY(!packet.isEmpty());
+                if (jpeg) QVERIFY(packet.startsWith("\xff\xd8"));
+                if (!jpeg && qEnvironmentVariableIntValue("SR_REQUIRE_CPU_H264") == 1)
+                    QVERIFY2(!packet.startsWith("\xff\xd8"), "No low-latency H.264 software encoder");
+                const auto image = decoder.decode(packet, false);
+                QCOMPARE(image.size(), frame.size());
+                QVERIFY(image.pixelColor(x + 40, 240).green() > 170);
+                if (i && x > 0) QVERIFY(image.pixelColor(x - 10, 247).green() < 195);
+                bytes += packet.size();
+            }
+            qInfo() << encoder.backend() << "1080p CPU frames" << count
+                    << "avg bytes" << bytes / count << "mean encode ms" << encodeNs / 1e6 / count;
+        }
+    }
+
     void softwareDecode()
     {
         // One synthetic red 128x128 IDR, generated with FFmpeg's color filter.

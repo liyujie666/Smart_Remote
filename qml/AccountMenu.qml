@@ -7,6 +7,7 @@ Popup {
     objectName: "accountMenu"
     readonly property var account: session.account
     signal addRequested()
+    signal selfRequested()
     signal loginRequested()
     signal trustRequested()
     width: 292; height: content.implicitHeight + 20
@@ -72,6 +73,11 @@ Popup {
             objectName: "accountLogin"
             text: "登录或注册"; symbol: "person"; visible: !menu.account.online
             onClicked: { menu.close(); menu.loginRequested() }
+        }
+        Action {
+            objectName: "accountSelf"; text: "本机详情"; symbol: "monitor"; visible: menu.account.online
+            enabled: menu.account.devices.some(row => row.id === menu.account.id)
+            onClicked: { menu.close(); menu.selfRequested() }
         }
         Action {
             objectName: "accountAdd"; text: "添加设备"; symbol: "plus"; visible: menu.account.online

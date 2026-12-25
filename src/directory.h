@@ -19,6 +19,8 @@ public:
     int codeLifetimeMs = 300000;
     int retryDelayMs = 60000;
     int updateLoginLifetimeMs = 120000;
+    static constexpr qint64 DayMs = 24 * 60 * 60 * 1000;
+    qint64 loginLifetimeMs = 7 * DayMs;
 private:
     void incomingConnection(qintptr fd) override;
     struct Impl;

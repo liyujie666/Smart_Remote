@@ -7,6 +7,7 @@
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
@@ -17,6 +18,12 @@ extern "C" {
 using Microsoft::WRL::ComPtr;
 
 namespace {
+qint64 monotonicMs()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
 // IMA ADPCM. Every packet contains two independent predictor/index pairs, so
 // dropping a packet during congestion does not corrupt the following one.
 constexpr int Step[] = {
@@ -169,25 +176,60 @@ bool audio::MixConverter::convert(const unsigned char *source, int frames, QByte
     return true;
 }
 
-bool audio::PacketQueue::push(const QByteArray &packet)
+bool audio::PacketQueue::push(const QByteArray &packet, qint64 now)
 {
     if (!validPacket(packet)) return false;
     QMutexLocker guard(&m_lock);
     if (m_packets.size() == Capacity) m_packets.removeFirst();
-    m_packets.append(packet);
+    m_packets.append({packet, now});
     return m_packets.size() == 1;
 }
 
-QByteArray audio::PacketQueue::take()
+void audio::PacketQueue::discardExpired(qint64 now)
 {
-    QMutexLocker guard(&m_lock);
-    return m_packets.isEmpty() ? QByteArray() : m_packets.takeFirst();
+    while (!m_packets.isEmpty() && now - m_packets.first().arrived >= Capacity * PeriodMs)
+        m_packets.removeFirst();
 }
 
-QList<QByteArray> audio::PacketQueue::drain()
+QByteArray audio::PacketQueue::takeForPlayback(qint64 now, bool deviceEmpty)
 {
     QMutexLocker guard(&m_lock);
-    return std::exchange(m_packets, {});
+    discardExpired(now);
+    if (m_packets.isEmpty()) {
+        if (deviceEmpty && m_playing) {
+            m_emptySince = now;
+            m_playing = false;
+        }
+        return {};
+    }
+    // Refill after an underrun. Bound the wait even for the last short
+    // sound before silence (the sender suppresses entirely silent blocks).
+    if (!m_playing) {
+        if (m_emptySince >= 0) {
+            m_prefill = now - m_emptySince < 100 ? std::min(4, m_prefill + 1) : 2;
+            m_emptySince = -1;
+            m_played = 0;
+        }
+        if (m_packets.size() < m_prefill &&
+            now - m_packets.first().arrived < (m_prefill - 1) * PeriodMs) return {};
+        m_playing = true;
+    }
+    if (++m_played >= 200) {
+        m_prefill = std::max(2, m_prefill - 1);
+        m_played = 0;
+    }
+    return m_packets.takeFirst().bytes;
+}
+
+QList<QByteArray> audio::PacketQueue::drain(qint64 now)
+{
+    QMutexLocker guard(&m_lock);
+    discardExpired(now);
+    QList<QByteArray> result;
+    result.reserve(m_packets.size());
+    for (auto &packet : m_packets) result.append(std::move(packet.bytes));
+    m_packets.clear();
+    return result;
 }
 
 class AudioEngine::Stream final : public QThread {
@@ -298,10 +340,10 @@ private:
                 if (m_used != audio::Frames) continue;
                 m_used = 0;
                 if (std::all_of(m_pcm.begin(), m_pcm.end(), [](qint16 v) { return v == 0; })) continue;
-                if (packets.push(audio::encode(m_pcm))) {
+                if (packets.push(audio::encode(m_pcm), monotonicMs())) {
                     QMetaObject::invokeMethod(m_owner, [owner = m_owner, id = m_generation] {
                         if (owner->m_generation != id) return;
-                        const auto batch = owner->m_stream->packets.drain();
+                        const auto batch = owner->m_stream->packets.drain(monotonicMs());
                         for (const auto &packet : batch) {
                             if (owner->m_generation != id) break;
                             emit owner->packetReady(packet);
@@ -317,17 +359,14 @@ private:
     {
         UINT32 padding = 0;
         if (FAILED(client->GetCurrentPadding(&padding))) return false;
-        while (padding + audio::Frames <= capacity) {
-            const auto packet = packets.take();
+        // Keep at most two periods in WASAPI. Additional jitter headroom
+        // stays in the bounded software queue, where stale audio can expire.
+        const auto now = monotonicMs();
+        while (padding + audio::Frames <= std::min<UINT32>(capacity, 2 * audio::Frames)) {
+            const auto packet = packets.takeForPlayback(now, !padding);
             if (packet.isEmpty()) break;
             if (!audio::decode(packet, m_pcm)) return false;
             BYTE *dst = nullptr;
-            // After an underrun keep one period of headroom for network jitter.
-            if (!padding && capacity >= 2 * audio::Frames) {
-                if (FAILED(render->GetBuffer(audio::Frames, &dst)) ||
-                    FAILED(render->ReleaseBuffer(audio::Frames, AUDCLNT_BUFFERFLAGS_SILENT))) return false;
-                padding += audio::Frames;
-            }
             if (FAILED(render->GetBuffer(audio::Frames, &dst))) return false;
             std::memcpy(dst, m_pcm.data(), audio::Frames * 4);
             if (FAILED(render->ReleaseBuffer(audio::Frames, 0))) return false;
@@ -369,5 +408,5 @@ void AudioEngine::restart()
 
 void AudioEngine::play(const QByteArray &packet)
 {
-    if (m_mode == Playback && m_stream) m_stream->packets.push(packet);
+    if (m_mode == Playback && m_stream) m_stream->packets.push(packet, monotonicMs());
 }

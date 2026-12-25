@@ -8,6 +8,7 @@
 #include "streamcontrol.h"
 #include "peerupdate.h"
 #include <QElapsedTimer>
+#include <QQueue>
 #include <QTcpServer>
 #include <QTimer>
 #include <functional>
@@ -176,6 +177,7 @@ private:
     void syncAvailability() { m_account.syncAvailability(); }
     void grant(bool control, bool audio);
     void deliverEncoded(const QByteArray &frame);
+    void flushAudio();
     void transition(State next);
     void incoming(qintptr fd);
     void connectRelay(const QString &address, const QString &code, const QByteArray &key);
@@ -205,6 +207,9 @@ private:
     int m_fps = 0, m_frames = 0, m_latency = -1, m_failures = 0;
     bool m_control = false, m_pingPending = false, m_audio = false, m_muted = false;
     int m_throughput = 0;
+    struct AudioPacket { QByteArray data; qint64 expires; };
+    QQueue<AudioPacket> m_pendingAudio;
+    QTimer m_audioRetry;
     StreamControl m_stream;
     bool m_followDisplay = false, m_displayNegotiated = false;
     bool m_showStreamStats = true;
