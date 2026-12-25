@@ -87,6 +87,12 @@ struct Attempts {
     QDeadlineTimer until{60000};
 };
 
+struct UpdateLogin {
+    QByteArray digest;
+    QString installation, number;
+    QDeadlineTimer expires;
+};
+
 bool validLan(const QJsonArray &list, const Call &call)
 {
     if (list.size() > 16) return false;
@@ -118,6 +124,7 @@ struct Directory::Impl {
     QHash<QString, Attempts> attempts;
     QSet<Peer *> peers;
     QHash<QString, Peer *> online;
+    QHash<QString, UpdateLogin> updateLogins;
     QHash<QString, Call> calls;
 
     Impl(Directory &server, RelayServer &router, PunchServer &rendezvous)
@@ -175,6 +182,7 @@ struct Directory::Impl {
         for (auto *p : peers.values())
             if (p->expiry.hasExpired()) drop(p);
         attempts.removeIf([](const auto &it) { return it.value().until.hasExpired(); });
+        updateLogins.removeIf([](const auto &it) { return it.value().expires.hasExpired(); });
         for (auto *p : std::as_const(byNumber))
             if (!p->closing && p->accepting && !p->busy() && p->codeDeadline.hasExpired())
                 issue(p);
@@ -200,7 +208,8 @@ struct Directory::Impl {
             const auto msg = QJsonDocument::fromJson(line).object();
             if (msg.isEmpty()) return p->fail("消息格式错误。");
             if (p->user.isEmpty()) {
-                if (p->checking || msg["op"] != "login") return p->fail("请先登录。");
+                if (p->checking || (msg["op"] != "login" && msg["op"] != "resumeUpdate"))
+                    return p->fail("请先登录。");
                 login(p, msg);
             } else {
                 dispatch(p, msg);
@@ -216,6 +225,7 @@ struct Directory::Impl {
         const auto token = binary(msg["token"].toString());
         const auto pub = binary(msg["pub"].toString());
         const bool create = msg["create"].toBool();
+        const bool resume = msg["op"] == "resumeUpdate";
         if (msg.contains("installation")) {
             const auto credential = binary(msg["installation"].toString());
             if (credential.isEmpty() || credential == QByteArray(32, 0))
@@ -224,10 +234,13 @@ struct Directory::Impl {
         }
         p->name = msg["name"].toString().trimmed();
         if (!HubStore::validUser(user) || !HubStore::validName(p->name) || !msg["create"].isBool()
-            || password.size() < 10 || password.size() > 128 || password.trimmed().isEmpty()
-            || !password.isValidUtf16() || token.isEmpty() || token == QByteArray(32, 0)
+            || (!resume && (password.size() < 10 || password.size() > 128 || password.trimmed().isEmpty()
+                            || !password.isValidUtf16())) || token.isEmpty() || token == QByteArray(32, 0)
             || pub.isEmpty() || pub == QByteArray(32, 0))
             return p->fail("请检查账号、密码、设备名称和设备凭据。");
+        p->pub = hex(pub);
+        p->id = hex(QCryptographicHash::hash(token + pub, QCryptographicHash::Sha256));
+        if (resume) return resumeLogin(p, user, msg);
         if (create && !owner.registrationOpen) return p->fail("服务器已关闭注册。");
         if (create && owner.registrationLocalOnly && p->peerAddress() != p->localAddress())
             return p->fail("请先在服务器所在电脑注册，再在此设备登录。");
@@ -238,8 +251,6 @@ struct Directory::Impl {
         ++attempts[ip].count;
         ++attempts[user].count;
         p->checking = true;
-        p->pub = hex(pub);
-        p->id = hex(QCryptographicHash::hash(token + pub, QCryptographicHash::Sha256));
 
         // Do the same work for missing users. Only the event thread accesses
         // the database or online state, including races between two signups.
@@ -301,14 +312,69 @@ struct Directory::Impl {
             p->fail(error);
             return false;
         }
+        welcome(p, user);
+        return true;
+    }
+
+    void welcome(Peer *p, const QString &user)
+    {
+        updateLogins.remove(user + '/' + p->id);
         p->user = user;
         p->expiry = QDeadlineTimer(HeartbeatMs);
         online.insert(user + '/' + p->id, p);
         if (!p->number.isEmpty()) byNumber.insert(p->number, p);
         p->send({{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number},
-                 {"updatePort", int(relay.serverPort())}});
+                 {"updatePort", int(relay.serverPort())}, {"updateLogin", !p->number.isEmpty()}});
         broadcast(user);
-        return true;
+    }
+
+    void resumeLogin(Peer *p, const QString &user, const QJsonObject &msg)
+    {
+        // Never enroll a device, change its name, or displace a live login.
+        const auto id = user + '/' + p->id;
+        const auto it = updateLogins.constFind(id);
+        const auto token = binary(msg["ticket"].toString());
+        const auto digest = QCryptographicHash::hash(token, QCryptographicHash::Sha256);
+        if (!allow("resume:" + p->peerAddress().toString(), 24) || token.isEmpty() ||
+            msg["create"].toBool() || msg.contains("password") || it == updateLogins.cend() ||
+            it->expires.hasExpired() || it->installation != p->installation ||
+            CRYPTO_memcmp(it->digest.constData(), digest.constData(), digest.size()) != 0 ||
+            online.contains(id) || byNumber.contains(it->number) ||
+            db.accounts().value(user).devices.value(p->id) != p->name)
+            return p->fail("更新登录凭据已失效，请手动登录。");
+        p->number = it->number;
+        welcome(p, user); // consumes the ticket on the directory event thread
+    }
+
+    void prepareUpdate(Peer *p, const QJsonObject &msg)
+    {
+        const bool legacy = msg["op"] == "updateRoom";
+        const auto sid = msg["sid"].toString();
+        const auto call = calls.constFind(sid);
+        const bool host = sid == p->sid && call != calls.cend() &&
+            call->stage == "committed" && call->host == p;
+        const bool manual = sid.isEmpty() && p->sid.isEmpty() && p->manualBusy;
+        const bool reserve = legacy || msg.contains("room") || msg.contains("key");
+        const auto room = binary(msg["room"].toString());
+        const auto key = binary(msg["key"].toString());
+        const auto request = binary(msg["request"].toString());
+        bool ok = (host || (manual && !reserve)) && (legacy || !request.isEmpty()) &&
+            !p->number.isEmpty() && allow("update:" + p->user, 6);
+        if (ok && reserve) {
+            ok = host && !call->updateReserved && !room.isEmpty() && !key.isEmpty() &&
+                relay.reserveUpdate(room, key);
+            if (ok) calls[sid].updateReserved = true;
+        }
+        QJsonObject reply{{"op", legacy ? "updateRoom" : "prepareUpdate"}, {"sid", sid},
+                          {"accepted", ok}, {"request", hex(request)}};
+        if (ok) {
+            const auto ticket = legacy ? relay::legacyUpdateLogin(room, key) : relay::nonce();
+            updateLogins.insert(p->user + '/' + p->id, {
+                QCryptographicHash::hash(ticket, QCryptographicHash::Sha256), p->installation,
+                p->number, QDeadlineTimer(qBound(1, owner.updateLoginLifetimeMs, 120000))});
+            if (!legacy) reply["ticket"] = hex(ticket);
+        }
+        p->send(reply);
     }
 
     bool allow(const QString &key, int limit, int windowMs = 60000)
@@ -421,6 +487,7 @@ struct Directory::Impl {
             if (online.contains(p->user + '/' + id) || !a.devices.remove(id))
                 return p->errorReply("只能移除本账号的离线设备。");
             if (!db.remove(p->user, id)) return p->errorReply("无法保存设备列表。");
+            updateLogins.remove(p->user + '/' + id);
             return broadcast(p->user);
         }
         if (op == "manual" && !p->number.isEmpty()) {
@@ -452,26 +519,14 @@ struct Directory::Impl {
             if (!allow("call:" + p->user, 24)) return p->errorReply("请求过于频繁，请稍后重试。");
             return start(host, p, false);
         }
-        if (op != "end" && op != "lan" && op != "ready" && op != "next" && op != "connected"
-            && op != "updateRoom")
+        if (op == "prepareUpdate" || op == "updateRoom") return prepareUpdate(p, msg);
+        if (op != "end" && op != "lan" && op != "ready" && op != "next" && op != "connected")
             return p->fail("不支持的消息。");
         const auto sid = msg["sid"].toString();
         if (binary(sid).isEmpty()) return p->fail("无效的会话编号。");
         if (sid != p->sid) return; // late fallback / close of a previous attempt
         auto &call = calls.find(sid).value();
         if (op == "end") return end(sid, p, "对方已结束连接。");
-        if (op == "updateRoom") {
-            // A committed host may reserve one short-lived relay slot. It
-            // survives this call ending, never grants an account login and
-            // does not reveal the new desktop PSK to the directory.
-            const auto room = binary(msg["room"].toString());
-            const auto key = binary(msg["key"].toString());
-            const bool ok = call.stage == "committed" && call.host == p && !call.updateReserved
-                && !room.isEmpty() && !key.isEmpty() && allow("update:" + p->user, 6)
-                && relay.reserveUpdate(room, key);
-            if (ok) call.updateReserved = true;
-            return p->send({{"op", "updateRoom"}, {"sid", sid}, {"accepted", ok}});
-        }
         if (call.stage == "committed") return;
         if (op == "lan") {
             if (call.stage != "lan") return;

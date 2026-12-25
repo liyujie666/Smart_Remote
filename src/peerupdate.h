@@ -21,6 +21,8 @@ class PeerUpdate final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool reconnecting READ reconnecting NOTIFY changed)
     Q_PROPERTY(bool restoring READ restoring NOTIFY changed)
+    Q_PROPERTY(bool rolledBack READ rolledBack NOTIFY changed)
+    Q_PROPERTY(int secondsLeft READ secondsLeft NOTIFY changed)
 public:
     explicit PeerUpdate(Session &session);
     void setUpdater(Updater *updater);
@@ -33,6 +35,8 @@ public:
     bool busy() const { return m_phase != None; }
     bool reconnecting() const { return m_phase == Reconnecting || m_phase == Verifying; }
     bool restoring() const { return m_restoring; }
+    bool rolledBack() const { return m_rolledBack; }
+    int secondsLeft() const;
     Q_INVOKABLE void request();
     Q_INVOKABLE void cancel();
     bool restore(const QJsonObject &data, qint64 expires);
@@ -56,7 +60,7 @@ private:
     void downloadChanged();
     void report(Status status, int percent = 0);
     void prepare();
-    void sendRestart();
+    void sendRestart(const QJsonObject &login = {});
     bool recover();
     void retry();
     bool tick();
@@ -66,7 +70,7 @@ private:
 
     Session &s;
     Updater *m_updater = nullptr;
-    QString m_version, m_localVersion, m_address, m_relay, m_expectedPeer;
+    QString m_version, m_localVersion, m_address, m_relay, m_expectedPeer, m_retryDetail;
     QByteArray m_key, m_registration;
     quint16 m_port = 0;
     Phase m_phase = None;
@@ -74,4 +78,6 @@ private:
     int m_progress = -1;
     QDeadlineTimer m_deadline, m_retryAt, m_progressAt;
     bool m_restoring = false, m_audio = false, m_acknowledged = false;
+    bool m_resumed = false, m_rolledBack = false;
+    int m_lastSecond = -1;
 };

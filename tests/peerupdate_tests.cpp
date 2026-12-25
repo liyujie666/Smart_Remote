@@ -126,7 +126,8 @@ private slots:
     {
         QTest::addColumn<QString>("mode");
         for (const auto *mode : {"lan", "manualRelay", "accountLan", "accountRelay", "accountPunch", "process",
-                                 "rollback", "expired", "damaged", "wrongVersion"})
+                                 "accountProcess", "rollback", "accountRollback", "accountExpiredLogin",
+                                 "expired", "damaged", "wrongVersion"})
             QTest::newRow(mode) << QString::fromLatin1(mode);
     }
 
@@ -142,6 +143,7 @@ private slots:
         if (mode == "damaged") patch[0] ^= 1;
         const bool account = mode.startsWith("account");
         const bool relayed = mode == "manualRelay" || (account && mode != "accountLan");
+        const bool rollback = mode == "rollback" || mode == "accountRollback";
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         Identity identity;
@@ -149,6 +151,7 @@ private slots:
         RelayServer relayServer(key);
         PunchServer punch;
         Directory directory(relayServer, punch);
+        if (mode == "accountExpiredLogin") directory.updateLoginLifetimeMs = 1;
         QVERIFY(relayServer.listen(QHostAddress::LocalHost, 0));
         const auto relayAddress = ip + ":" + QString::number(relayServer.serverPort());
         Session host(account && relayed ? QList<lan::Endpoint>{} : loop, 0, dir.filePath("host.dat"));
@@ -201,15 +204,22 @@ private slots:
         QCOMPARE(clicks.size(), 0);
         QCOMPARE(network.requests.size(), 2);
         QCOMPARE(network.requests.last().fileName(), "SmartRemote-Update-x64.exe");
+        const auto id = host.account()->id(), number = host.account()->deviceNumber();
         // Replace only the installer/process boundary. The real signed
         // package, Windows handoff and new TLS handshake are exercised.
         updater.m_prepared = false;
         host.stop();
+        if (account) host.account()->logout(); // the old process and its TLS login are gone
         QTRY_VERIFY(job->reconnecting());
-        if (mode == "process") {
+        QVERIFY(job->secondsLeft() > 0 && job->secondsLeft() <= 120);
+        if (mode == "process" || mode == "accountProcess") {
             QProcess child;
             auto environment = QProcessEnvironment::systemEnvironment();
             environment.insert("SR_TEST_RESUME_CHILD", "1");
+            if (account) {
+                environment.insert("SR_TEST_HOST_PROFILE", dir.filePath("host.dat"));
+                environment.insert("SR_TEST_HOST_NUMBER", number);
+            }
             child.setProcessEnvironment(environment);
             child.setProcessChannelMode(QProcess::MergedChannels);
             QSignalSpy frames(&viewer, &Session::frameReceived);
@@ -228,7 +238,7 @@ private slots:
         }
         if (mode == "expired") job->m_deadline = QDeadlineTimer(0);
         Session next(loop, 0, dir.filePath("host.dat"));
-        next.peerUpdate()->m_localVersion = mode == "rollback" ? "0.0.1" : release->version;
+        next.peerUpdate()->m_localVersion = rollback ? "0.0.1" : release->version;
         Updater replacement(next, &network);
         replacement.m_runtime = release->runtime;
         replacement.m_allowPeerUpdates = true;
@@ -237,12 +247,27 @@ private slots:
         if (mode == "expired") {
             QTRY_COMPARE(viewer.state(), Session::Idle);
             QVERIFY(!job->busy());
+            QCOMPARE(job->secondsLeft(), -1);
+            QVERIFY(viewer.notice().contains("超时"));
             next.peerUpdate()->cancel();
             QCOMPARE(next.state(), Session::Idle);
             return;
         }
         QTRY_COMPARE_WITH_TIMEOUT(next.state(), Session::Sharing, 7500);
         QTRY_COMPARE(viewer.state(), Session::Viewing);
+        if (account) {
+            QTRY_VERIFY(!next.account()->busy());
+            if (mode == "accountExpiredLogin") {
+                QVERIFY(!next.account()->online());
+                QVERIFY(next.account()->error().contains("失效"));
+            } else {
+                QVERIFY2(next.account()->online(), qPrintable(next.account()->error()));
+                QCOMPARE(next.account()->id(), id);
+                QCOMPARE(next.account()->deviceNumber(), number);
+                QVERIFY(!next.account()->assistanceEnabled());
+            }
+            QVERIFY(viewer.account()->online());
+        } else QVERIFY(!next.account()->online() && !next.account()->busy());
         QCOMPARE(viewer.viaRelay(), relayed);
         QVERIFY(job->busy());
         QVERIFY(next.controlAllowed() && next.audioAllowed());
@@ -252,13 +277,35 @@ private slots:
         QTRY_COMPARE(frames.size(), 1);
         viewer.frameDecoded();
         QVERIFY(!job->busy());
-        QCOMPARE(job->offered(), mode == "rollback");
-        QVERIFY(viewer.notice().contains(mode == "rollback" ? "仍为" : "已更新"));
+        QCOMPARE(job->offered(), rollback);
+        QCOMPARE(job->rolledBack(), rollback);
+        QCOMPARE(job->secondsLeft(), -1);
+        QVERIFY(viewer.notice().contains(rollback ? "仍为" : "已更新"));
+        if (rollback) {
+            // A v0.8.0/1 host announces Supported even after consuming
+            // the one-use relay registration. The viewer must guard too.
+            job->m_availability = PeerUpdate::Supported;
+            QVERIFY(!job->available());
+            viewer.clearNotice();
+            QVERIFY(job->detail().contains("仍为"));
+            job->request();
+            QVERIFY(!job->busy());
+            QCOMPARE(network.requests.size(), 2);
+        }
         QSignalSpy resumed(&next, &Session::inputReceived);
         viewer.sendInput({wire::Input::Move, 0, 500, 600});
         QTRY_COMPARE(resumed.count(), 1);
         viewer.stop();
         QTRY_COMPARE(next.state(), Session::Idle);
+        QVERIFY(!job->rolledBack());
+        if (account && mode != "accountExpiredLogin") {
+            QVERIFY(next.account()->online());
+            QTRY_VERIFY(!viewer.account()->devices().last().toMap().value("busy").toBool());
+            viewer.account()->call(id);
+            QTRY_COMPARE_WITH_TIMEOUT(next.state(), Session::Authorizing, 15000);
+            next.reject();
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+        }
         replacement.resumeAfterUpdate();
         QCOMPARE(next.state(), Session::Idle); // single use
     }
@@ -268,13 +315,18 @@ private slots:
         if (qEnvironmentVariableIsEmpty("SR_TEST_RESUME_CHILD")) QSKIP("Launched by restart:process");
         const auto release = updates::parseManifest(releaseFile("SmartRemote-Windows-x64.json"));
         QVERIFY(release);
-        Session replacement(loop, 0);
+        Session replacement(loop, 0, qEnvironmentVariable("SR_TEST_HOST_PROFILE"));
         replacement.peerUpdate()->m_localVersion = release->version;
         Updater updater(replacement);
         updater.m_runtime = release->runtime;
         updater.m_allowPeerUpdates = true;
         updater.resumeAfterUpdate();
         QTRY_COMPARE_WITH_TIMEOUT(replacement.state(), Session::Sharing, 7000);
+        if (qEnvironmentVariableIsSet("SR_TEST_HOST_NUMBER")) {
+            QTRY_VERIFY(!replacement.account()->busy());
+            QVERIFY2(replacement.account()->online(), qPrintable(replacement.account()->error()));
+            QCOMPARE(replacement.account()->deviceNumber(), qEnvironmentVariable("SR_TEST_HOST_NUMBER"));
+        }
         QSignalSpy inputs(&replacement, &Session::inputReceived);
         replacement.sendFrame("fresh-process");
         QTRY_COMPARE(inputs.size(), 1);

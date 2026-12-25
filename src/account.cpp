@@ -129,9 +129,19 @@ void Account::login(QString address, QString pin, QString user, QString password
     m_pin = pin;
     m_user = user;
     m_name = name;
-    m_login = {{"op", "login"}, {"user", user}, {"password", password}, {"name", name},
-               {"installation", hex(m_profiles.installationToken())},
-               {"create", create}, {"token", hex(m_profiles.token())}, {"pub", hex(m_profiles.publicKey())}};
+    connectService({{"op", "login"}, {"password", password}, {"create", create}});
+}
+
+void Account::connectService(QJsonObject credentials)
+{
+    const auto endpoint = relay::parse(m_server);
+    if (!endpoint) return problem(tr("请检查账号服务器地址。"));
+    m_login = std::move(credentials);
+    m_login["user"] = m_user;
+    m_login["name"] = m_name;
+    m_login["installation"] = hex(m_profiles.installationToken());
+    m_login["token"] = hex(m_profiles.token());
+    m_login["pub"] = hex(m_profiles.publicKey());
     auto *socket = m_socket = new QSslSocket(this);
     socket->setProxy(QNetworkProxy::NoProxy);
     socket->setReadBufferSize(2 * LineLimit);
@@ -175,6 +185,8 @@ void Account::close(const QString &reason)
     m_id.clear();
     m_number.clear();
     m_updatePort = 0;
+    m_updateLogin = false;
+    m_updateRequest.clear();
     m_manualBusy = m_accepting = false;
     resetCode();
     if (active()) m_session.finish(reason.isEmpty() ? tr("已退出登录") : reason);
@@ -214,12 +226,23 @@ void Account::handle(const QJsonObject &msg)
         m_id = msg["id"].toString();
         const auto updatePort = msg["updatePort"].toInt();
         m_updatePort = updatePort > 0 && updatePort <= 65535 ? quint16(updatePort) : 0;
+        m_updateLogin = msg["updateLogin"].toBool();
         m_pulse.start(10000);
         m_timeout = QDeadlineTimer(31000);
         if (!m_profiles.remember(serverSettings(m_server, m_pin, m_user, m_name)))
             return close(tr("无法保存设备信息，已退出登录。"));
         syncAvailability();
         emit changed();
+    } else if (op == "prepareUpdate") {
+        if (m_updateRequest.isEmpty() || msg["request"] != m_updateRequest || msg["sid"] != m_sid)
+            return;
+        m_updateRequest.clear();
+        const auto ticket = msg["ticket"].toString();
+        if (!msg["accepted"].toBool() || ticket.size() != 64 ||
+            hex(QByteArray::fromHex(ticket.toLatin1())) != ticket)
+            return emit updatePrepared({});
+        emit updatePrepared({{"server", m_server}, {"pin", m_pin}, {"user", m_user},
+                             {"id", m_id}, {"ticket", ticket}});
     } else if (op == "offerDenied") {
         m_accepting = false;
         resetCode();
@@ -252,8 +275,6 @@ void Account::handle(const QJsonObject &msg)
         if (op == "end") {
             m_sid.clear();
             if (!m_session.m_peerUpdate.recover()) m_session.finish(msg["message"].toString());
-        } else if (op == "updateRoom") {
-            emit updateRoomReady(msg["accepted"].toBool());
         } else m_route->message(msg);
     }
 }
@@ -422,12 +443,45 @@ QString Account::updateRelay() const
     return m_socket->peerAddress().toString() + ':' + QString::number(m_updatePort);
 }
 
-bool Account::reserveUpdateRoom(const QByteArray &room, const QByteArray &key)
+bool Account::prepareUpdate(const QByteArray &room, const QByteArray &key)
 {
-    if (!m_host || !m_route || updateRelay().isEmpty() || room.size() != 32 || key.size() != 32)
-        return false;
-    send({{"op", "updateRoom"}, {"sid", m_sid}, {"room", hex(room)}, {"key", hex(key)}});
-    return true;
+    if (!online() || !m_updateLogin || (active() && (!m_host || !m_route))) return false;
+    QJsonObject msg{{"op", "prepareUpdate"}, {"sid", m_sid}};
+    if (!room.isEmpty()) {
+        if (!m_host || updateRelay().isEmpty() || room.size() != 32 || key.size() != 32) return false;
+        msg["room"] = hex(room);
+        msg["key"] = hex(key);
+    }
+    m_updateRequest = hex(relay::nonce());
+    msg["request"] = m_updateRequest;
+    send(msg);
+    return online();
+}
+
+void Account::resumeUpdate(const QJsonObject &data, const QString &source)
+{
+    if (m_socket || m_user.isEmpty() || m_session.m_locked) return;
+    const auto login = data["login"].toObject();
+    QString ticket;
+    if (!login.isEmpty()) {
+        if (login["user"] != m_user || login["server"] != m_server || login["pin"] != m_pin) return;
+        ticket = login["ticket"].toString();
+    } else if (!data.contains("login") && (source == "0.8.0" || source == "0.8.1")) {
+        // Legacy account P2P/relay updates already reserved a room on the
+        // authenticated hub. Only that hub can have a corresponding ticket.
+        const auto server = relay::parse(m_server);
+        const auto route = relay::parse(data["relay"].toString());
+        if (!server || !route || server->host != route->host) return;
+        const auto key = lan::normalizeCode(data["key"].toString());
+        const auto registration = QByteArray::fromHex(data["registration"].toString().toLatin1());
+        if (key.isEmpty()) return;
+        ticket = hex(relay::legacyUpdateLogin(relay::room(key), registration));
+    }
+    if (ticket.size() != 64 || !lan::initTls() || !m_profiles.select(m_pin, m_user) ||
+        (!login.isEmpty() && login["id"] != m_profiles.id())) return;
+    // Desktop recovery has its own authorization and deadline. A failed
+    // login must not tear down a restored desktop or create a new grant.
+    connectService({{"op", "resumeUpdate"}, {"ticket", ticket}, {"create", false}});
 }
 
 void Account::end()

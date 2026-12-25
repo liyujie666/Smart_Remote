@@ -60,6 +60,7 @@ public:
     static bool launchPrepared(qint64 sourcePid);
     bool commitRestart();
     void resumeAfterUpdate();
+    void markRunning();
     bool hasStandardLauncher() const { return m_launcher; }
     void setHasStandardLauncher(bool enabled) { m_launcher = enabled; }
     Q_INVOKABLE void returnForUpdate();
@@ -95,6 +96,7 @@ private:
     void finish();
     void resetTransfer();
     bool verifiedFile() const;
+    bool canReplaceRuntime();
 
     Session &m_session;
     QNetworkAccessManager *m_network;
@@ -108,6 +110,7 @@ private:
     bool m_allowPeerUpdates = true;
     QString m_peerTarget;
     bool m_prepared = false;
+    void *m_running = nullptr;
     qint64 m_received = 0;
     std::unique_ptr<QTemporaryDir> m_dir;
     QFile m_file;

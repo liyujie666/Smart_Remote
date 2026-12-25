@@ -381,6 +381,7 @@ void Session::encrypted()
         if (m_peerUpdate.restoring()) {
             m_peerUpdate.m_restoring = false;
             m_peerUpdate.m_key.clear();
+            m_peerUpdate.m_registration.clear();
             grant(true, m_peerUpdate.m_audio);
             emit m_peerUpdate.changed();
             inform(tr("已恢复更新前的控制连接，本次以普通权限运行。"));

@@ -135,10 +135,7 @@ int main(int argc, char *argv[])
         if (!audio::decode(audio::encode(pcm), pcm)) return 7;
         return 0;
     }
-    // Multiple clients may run. The per-session marker only tells Setup to wait.
-    const HANDLE running = updater.installed()
-        ? CreateMutexW(nullptr, FALSE, L"Local\\SmartRemote.Client.69D57CD1") : nullptr;
-    const auto releaseMarker = qScopeGuard([&] { if (running) CloseHandle(running); });
+    updater.markRunning();
     Bridge bridge(session, *view, *window);
     app.setQuitOnLastWindowClosed(false);
     SystemTray tray(session, *window);

@@ -8,8 +8,9 @@ $patch = Join-Path $OutputDir 'SmartRemote-Update-x64.exe'
 $client = Join-Path $target 'app\SmartRemote.exe'
 $id = Join-Path $target 'app\runtime.id'
 $oldEnv = @{}
-function Invoke-RemoteStage([string]$Program, [bool]$Success) {
-    $process = Start-Process -FilePath $Program -ArgumentList "/S /STAGEONLY /D=$target" -WindowStyle Hidden -Wait -PassThru
+function Invoke-RemoteStage([string]$Program, [bool]$Success, [switch]$Resume) {
+    $flags = if ($Resume) { '/S /STAGEONLY /RESUME' } else { '/S /STAGEONLY' }
+    $process = Start-Process -FilePath $Program -ArgumentList "$flags /D=$target" -WindowStyle Hidden -Wait -PassThru
     if (($process.ExitCode -eq 0) -ne $Success) { throw "$Program returned $($process.ExitCode), expected success: $Success" }
 }
 try {
@@ -36,10 +37,28 @@ try {
     [IO.File]::WriteAllText($client, 'isolated test copy')
     Invoke-RemoteStage $patch $true
     if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Patch did not restore client' }
-    Invoke-RemoteStage $setup $true
+    # Match a second tray instance. The old image must stay readable while
+    # the installed name switches. A genuine rename denial must roll back.
+    $marker = [System.Threading.Mutex]::new($false, 'Local\SmartRemote.StageClient.69D57CD1')
+    try {
+        [IO.File]::WriteAllText($client, 'previous image')
+        $locked = [IO.File]::Open($client, 'Open', 'Read', 'Read')
+        try { Invoke-RemoteStage $patch $false -Resume } finally { $locked.Dispose() }
+        if ([IO.File]::ReadAllText($client) -cne 'previous image') { throw 'Locked client was changed' }
+        $old = [IO.File]::Open($client, 'Open', 'Read', [IO.FileShare]::Read -bor [IO.FileShare]::Delete)
+        try {
+            Invoke-RemoteStage $patch $true -Resume
+            if ($old.ReadByte() -ne [byte][char]'p' -or (Get-FileHash -LiteralPath $client).Hash -ne $expected) {
+                throw 'Resumed patch failed with an extra client'
+            }
+        } finally { $old.Dispose() }
+        Invoke-RemoteStage $setup $false -Resume
+        if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Busy setup damaged client' }
+    } finally { $marker.Dispose() }
+    Invoke-RemoteStage $setup $true -Resume
     & $client --self-test | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Installed self-test failed: $LASTEXITCODE" }
-    Write-Host "Verified isolated setup, repair, patch and incompatible runtime rejection: $target"
+    Write-Host "Verified isolated setup, repair, patch, resume with extra client, locked EXE and runtime rejection: $target"
 } finally {
     foreach ($key in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnv[$key]) }
 }

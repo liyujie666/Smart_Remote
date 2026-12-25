@@ -26,6 +26,8 @@ VIAddVersionKey "LegalCopyright" "Smart Remote contributors"
 
 Var StageOnly
 Var ResumeSession
+Var ClientMarker
+Var SetupMarker
 Var NewPath
 Var OldPath
 !ifndef Patch
@@ -60,6 +62,8 @@ Function .onInit
     SetShellVarContext current
     StrCpy $StageOnly 0
     StrCpy $ResumeSession 0
+    StrCpy $ClientMarker "Local\SmartRemote.Client.69D57CD1"
+    StrCpy $SetupMarker "Local\SmartRemote.Setup.69D57CD1"
     ; Isolated package verification: no registry entries or shortcuts.
     ${GetParameters} $0
     ClearErrors
@@ -70,17 +74,19 @@ Function .onInit
         StrCmp $INSTDIR "${Root}" 0 +2
         Abort
         StrCpy $StageOnly 1
+        StrCpy $ClientMarker "Local\SmartRemote.StageClient.69D57CD1"
+        StrCpy $SetupMarker "Local\SmartRemote.StageSetup.69D57CD1"
     ${Else}
         StrCpy $INSTDIR "${Root}"
-        ClearErrors
-        ${GetOptions} $0 "/RESUME" $1
-        ${IfNot} ${Errors}
-            IfSilent +2
-            Abort
-            IfFileExists "$INSTDIR\app\runtime.id" +2
-            Abort
-            StrCpy $ResumeSession 1
-        ${EndIf}
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} $0 "/RESUME" $1
+    ${IfNot} ${Errors}
+        IfSilent +2
+        Abort
+        IfFileExists "$INSTDIR\app\runtime.id" +2
+        Abort
+        StrCpy $ResumeSession 1
     ${EndIf}
 FunctionEnd
 
@@ -88,6 +94,7 @@ FunctionEnd
 Function RemovePayload
     ; The generated list contains only files shipped by the installer.
     !include "${Cleanup}"
+    Delete "$Clean\SmartRemote.retired.exe"
     Delete "$Clean\Uninstall.exe"
     RMDir "$Clean"
 FunctionEnd
@@ -95,16 +102,22 @@ FunctionEnd
 
 Section "Smart Remote"
     StrCpy $Reason "安装失败，请检查磁盘空间、写入权限和正在使用的文件。"
-    System::Call 'kernel32::CreateMutexW(p0,i0,w "Local\SmartRemote.Setup.69D57CD1") p.r0 ?e'
+    System::Call 'kernel32::CreateMutexW(p0,i0,w "$SetupMarker") p.r0 ?e'
     Pop $1
-    ${If} $1 == 183
+    ${If} $0 == 0
+    ${OrIf} $1 == 183
         StrCpy $Reason "另一个安装程序正在运行。"
         Goto failed
     ${EndIf}
     ${If} $StageOnly == 0
+    ${OrIf} $ResumeSession == 1
+!ifdef Patch
+        StrCpy $2 20
+!else
         StrCpy $2 100
+!endif
     waitForClient:
-        System::Call 'kernel32::OpenMutexW(i 0x100000,i0,w "Local\SmartRemote.Client.69D57CD1") p.r0'
+        System::Call 'kernel32::OpenMutexW(i 0x100000,i0,w "$ClientMarker") p.r0'
         ${If} $0 != 0
             System::Call 'kernel32::CloseHandle(p r0)'
             ${If} $ResumeSession == 1
@@ -113,7 +126,15 @@ Section "Smart Remote"
                 Sleep 100
                 Goto waitForClient
             ${EndIf}
-            StrCpy $Reason "请先退出已安装的 Smart Remote 客户端，再重新安装。"
+!ifdef Patch
+            ; Another tray instance can keep the marker alive indefinitely.
+            ; A verified, same-runtime patch only renames the EXE. Never
+            ; overwrite a loaded image, replace DLLs or stop another client.
+            ${If} $ResumeSession == 1
+                Goto checkVersion
+            ${EndIf}
+!endif
+            StrCpy $Reason "请先从系统托盘退出所有 Smart Remote 客户端，再重新安装。"
             Goto failed
         ${EndIf}
         ${If} $ResumeSession == 1
@@ -121,6 +142,9 @@ Section "Smart Remote"
             Sleep 500
         ${EndIf}
     ${EndIf}
+!ifdef Patch
+checkVersion:
+!endif
     ${If} ${FileExists} "$INSTDIR\app\SmartRemote.exe"
         ${GetFileVersion} "$INSTDIR\app\SmartRemote.exe" $0
         ${VersionCompare} "$0" "${Version}.0" $1
@@ -161,7 +185,12 @@ Section "Smart Remote"
     IfErrors 0 +3
     Rename "$OldPath" "$INSTDIR\app\SmartRemote.exe"
     Goto discard
+    ; A second running instance may still map the old image. Keep it out
+    ; of the rollback slot and clean it on a later update or uninstall.
+    Delete "$INSTDIR\app\SmartRemote.retired.exe"
     Delete "$OldPath"
+    IfFileExists "$OldPath" 0 +2
+    Rename "$OldPath" "$INSTDIR\app\SmartRemote.retired.exe"
 !else
     ; Build and test a complete sibling before swapping either directory.
     ClearErrors
@@ -229,12 +258,14 @@ discard:
 failed:
     MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
     ${If} $ResumeSession == 1
+    ${AndIf} $StageOnly == 0
         Exec '"$INSTDIR\app\SmartRemote.exe" --standard --resume-update'
     ${EndIf}
     SetErrorLevel 2
     Abort
 done:
     ${If} $ResumeSession == 1
+    ${AndIf} $StageOnly == 0
         Exec '"$INSTDIR\app\SmartRemote.exe" --standard --resume-update'
     ${EndIf}
 SectionEnd
@@ -253,6 +284,7 @@ Section "Uninstall"
     SetOutPath "$TEMP"
     StrCpy $Clean "$INSTDIR"
     !include "${Cleanup}"
+    Delete "$INSTDIR\SmartRemote.retired.exe"
     Delete "$INSTDIR\Uninstall.exe"
     Delete "$SMPROGRAMS\Smart Remote.lnk"
     Delete "$DESKTOP\Smart Remote.lnk"

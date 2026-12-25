@@ -42,7 +42,6 @@ public:
     bool assistanceEnabled() const { return m_accepting; }
     bool assistanceSession() const { return m_assist; }
     QString updateRelay() const;
-    bool reserveUpdateRoom(const QByteArray &room, const QByteArray &key);
     QString verificationCode() const { return m_codeDeadline.hasExpired() ? QString() : m_code; }
     int codeRemaining() const { return int((m_codeDeadline.remainingTime() + 999) / 1000); }
     bool coolingDown() const { return m_cooling; }
@@ -66,10 +65,14 @@ signals:
     void changed();
     void assistanceChanged();
     void countdownChanged();
-    void updateRoomReady(bool accepted);
+    void updatePrepared(const QJsonObject &login);
 private:
     friend class Session;
     friend class PeerUpdate;
+    friend class Updater;
+    void connectService(QJsonObject credentials);
+    bool prepareUpdate(const QByteArray &room, const QByteArray &key);
+    void resumeUpdate(const QJsonObject &data, const QString &source);
     void close(const QString &reason);
     void problem(const QString &reason);
     void resetCode();
@@ -95,6 +98,8 @@ private:
     CallRoute *m_route = nullptr;
     QString m_sid, m_peerId, m_peerName;
     quint16 m_updatePort = 0;
+    bool m_updateLogin = false;
+    QString m_updateRequest;
     QByteArray m_peerKey;
     bool m_host = false;
     QString m_number, m_code, m_offer, m_target;

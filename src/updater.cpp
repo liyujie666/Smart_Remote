@@ -28,6 +28,13 @@ const QString Patch = QStringLiteral("SmartRemote-Update-x64.exe");
 constexpr qint64 ManifestLimit = 32 * 1024;
 constexpr qint64 InstallerLimit = 256 * 1024 * 1024;
 
+// Match the installer, including its isolated staging environment.
+const wchar_t *clientMarker()
+{
+    return QStandardPaths::isTestModeEnabled() ? L"Local\\SmartRemote.StageClient.69D57CD1"
+                                               : L"Local\\SmartRemote.Client.69D57CD1";
+}
+
 QString updateSettings()
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/updates.ini";
@@ -159,6 +166,31 @@ Updater::~Updater()
     m_session.peerUpdate()->setUpdater(nullptr);
     abandonPeerUpdate();
     resetTransfer();
+    if (m_running) CloseHandle(m_running);
+}
+
+void Updater::markRunning()
+{
+    // Self-tests and the idle launcher never own an installed-client marker.
+    if (installed() && !m_running) m_running = CreateMutexW(nullptr, FALSE, clientMarker());
+}
+
+bool Updater::canReplaceRuntime()
+{
+    if (m_patch) return true;
+    // Full setup swaps the whole directory. Exclude concurrent installers
+    // while checking whether any *other* instance still holds our marker.
+    const auto setup = CreateMutexW(nullptr, FALSE, QStandardPaths::isTestModeEnabled()
+        ? L"Local\\SmartRemote.StageSetup.69D57CD1" : L"Local\\SmartRemote.Setup.69D57CD1");
+    if (!setup) return false;
+    bool available = GetLastError() != ERROR_ALREADY_EXISTS;
+    if (available) {
+        if (m_running) CloseHandle(m_running);
+        m_running = CreateMutexW(nullptr, FALSE, clientMarker());
+        available = m_running && GetLastError() != ERROR_ALREADY_EXISTS;
+    }
+    CloseHandle(setup);
+    return available;
 }
 
 void Updater::setAllowPeerUpdates(bool enabled)
@@ -482,6 +514,8 @@ void Updater::resumeAfterUpdate()
     }
     const auto desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (desktop) CloseDesktop(desktop);
-    if (!desktop || !m_session.peerUpdate()->restore(job["resume"].toObject(), job["expires"].toInteger()))
+    const auto resume = job["resume"].toObject();
+    if (!desktop || !m_session.peerUpdate()->restore(resume, job["expires"].toInteger()))
         m_session.inform(tr("暂时无法恢复更新前的连接，请重新发起连接。"));
+    if (desktop) m_session.account()->resumeUpdate(resume, job["source"].toString());
 }

@@ -712,9 +712,17 @@ private slots:
         QVERIFY(!overlay->isVisible() && !offer->isVisible());
     }
 
+    void fullscreenUpdateReconnect_data()
+    {
+        QTest::addColumn<bool>("rollback");
+        QTest::newRow("updated") << false;
+        QTest::newRow("rolled back") << true;
+    }
+
     void fullscreenUpdateReconnect()
     {
         if (qEnvironmentVariableIsEmpty("SR_TEST_RELEASE_DIR")) QSKIP("Run with build.ps1 -Installer");
+        QFETCH(bool, rollback);
         const auto manifest = releaseFile("SmartRemote-Windows-x64.json");
         const auto release = updates::parseManifest(manifest);
         QVERIFY(release);
@@ -754,10 +762,13 @@ private slots:
         updater.m_prepared = false;
         host.stop();
         QTRY_VERIFY(viewer.peerUpdate()->reconnecting());
+        auto *countdown = window->findChild<QQuickItem *>("peerUpdateCountdown");
+        QVERIFY(countdown && countdown->isVisible());
+        QVERIFY(countdown->property("text").toString().contains("秒"));
         QCOMPARE(window->visibility(), QWindow::FullScreen);
         QVERIFY(overlay->isVisible() && !desktop->interactive());
         Session next(loop, 0);
-        next.peerUpdate()->m_localVersion = release->version;
+        next.peerUpdate()->m_localVersion = rollback ? "0.0.1" : release->version;
         Updater replacement(next, &network);
         replacement.m_runtime = release->runtime;
         replacement.m_allowPeerUpdates = true;
@@ -773,6 +784,12 @@ private slots:
         QTRY_VERIFY(!overlay->isVisible() && desktop->interactive() && desktop->hasActiveFocus());
         QCOMPARE(changes.count(), 1);
         QCOMPARE(window->visibility(), QWindow::FullScreen);
+        viewer.clearNotice();
+        QCOMPARE(window->findChild<QQuickItem *>("peerUpdateOffer")->isVisible(), rollback);
+        QVERIFY(!window->findChild<QQuickItem *>("updatePeer")->isVisible());
+        if (rollback)
+            QCOMPARE(window->findChild<QQuickItem *>("peerUpdateOfferTitle")->property("text").toString(),
+                     QString("更新未完成"));
         viewer.stop();
     }
 

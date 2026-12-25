@@ -17,6 +17,7 @@ struct Address {
 std::optional<Address> parse(const QString &address);
 QByteArray nonce();
 QByteArray room(const QByteArray &invitation);
+QByteArray legacyUpdateLogin(const QByteArray &room, const QByteArray &registrationKey);
 QByteArray request(const QByteArray &challenge, const QByteArray &room, const QByteArray &adminKey);
 bool validRegistration(const QByteArray &request, const QByteArray &challenge, const QByteArray &adminKey);
 }

@@ -18,6 +18,7 @@ public:
     bool registrationLocalOnly = false;
     int codeLifetimeMs = 300000;
     int retryDelayMs = 60000;
+    int updateLoginLifetimeMs = 120000;
 private:
     void incomingConnection(qintptr fd) override;
     struct Impl;

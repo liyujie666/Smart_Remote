@@ -31,7 +31,9 @@ Item {
             anchors.centerIn: parent; width: parent.width - 36; spacing: 10
             Text {
                 font.pixelSize: 16; font.weight: Font.DemiBold; color: "white"
-                text: "被控端可更新   v" + panel.job.version + "  →  v" + panel.job.localVersion
+                objectName: "peerUpdateOfferTitle"
+                text: panel.job.rolledBack ? "更新未完成" :
+                      "被控端可更新   v" + panel.job.version + "  →  v" + panel.job.localVersion
             }
             Text {
                 width: parent.width; color: "#c3d2ed"; wrapMode: Text.Wrap; lineHeight: 1.3
@@ -58,7 +60,7 @@ Item {
         anchors.top: parent.top; anchors.topMargin: 74
         anchors.right: parent.right; anchors.rightMargin: 18
         visible: !panel.updating && panel.compact
-        text: "版本差异"; kind: "light"; height: 32; font.pixelSize: 13
+        text: panel.job.rolledBack ? "更新未完成" : "版本差异"; kind: "light"; height: 32; font.pixelSize: 13
         onClicked: { panel.compact = false; panel.restoreFocus() }
     }
     Rectangle {
@@ -89,6 +91,13 @@ Item {
                     width: parent.width; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
                     text: panel.job.restoring ? "正在等待原主控端重连，仅本次授权有效。" : panel.job.detail
                     font.pixelSize: 14; color: "#465b7e"; lineHeight: 1.35
+                }
+                Text {
+                    objectName: "peerUpdateCountdown"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: panel.job.secondsLeft >= 0
+                    text: "最多再等待 " + Math.max(0, panel.job.secondsLeft) + " 秒"
+                    font.pixelSize: 13; color: "#465b7e"
                 }
                 RemoteButton {
                     objectName: "stopPeerUpdate"

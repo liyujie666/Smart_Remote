@@ -223,6 +223,87 @@ private slots:
         }
     }
 
+    void updateLogin_data()
+    {
+        QTest::addColumn<QString>("mode");
+        for (auto *mode : {"once", "expired", "removed", "passwordLogin"})
+            QTest::newRow(mode) << QString::fromLatin1(mode);
+    }
+
+    void updateLogin()
+    {
+        QFETCH(QString, mode);
+        Hub hub;
+        QVERIFY(hub.start(identity, tmp.filePath(mode + ".json")));
+        if (mode == "expired") hub.directory.updateLoginLifetimeMs = 50;
+        auto original = login("updates", true);
+        original["installation"] = randomHex();
+        Client host, observer;
+        QVERIFY(host.dial(hub, identity));
+        host.send(original);
+        const auto welcome = host.next();
+        QVERIFY(welcome["updateLogin"].toBool());
+        QCOMPARE(host.op(), "devices");
+        QVERIFY(!observer.signIn(hub, identity, login("updates", false)).isEmpty());
+        QCOMPARE(observer.op(), "devices");
+        QCOMPARE(host.op(), "devices");
+        const QJsonObject prepare{{"op", "prepareUpdate"}, {"sid", ""}, {"request", randomHex()}};
+        host.send(prepare);
+        QVERIFY(!host.next()["accepted"].toBool()); // no desktop in progress
+        host.send({{"op", "manual"}, {"busy", true}});
+        QCOMPARE(host.op(), "devices");
+        QCOMPARE(observer.op(), "devices");
+        host.send(prepare);
+        const auto answer = host.next();
+        QVERIFY(answer["accepted"].toBool());
+        QCOMPARE(answer["request"], prepare["request"]);
+        QCOMPARE(answer["ticket"].toString().size(), 64);
+        original["create"] = false;
+        auto resume = original;
+        resume["op"] = "resumeUpdate";
+        resume.remove("password");
+        resume["ticket"] = answer["ticket"];
+        const auto denied = [&](QJsonObject request) {
+            Client invalid;
+            QVERIFY(invalid.dial(hub, identity));
+            invalid.send(request);
+            QCOMPARE(invalid.op(), "fatal");
+        };
+        denied(resume); // a live client must not be kicked out
+        host.disconnectFromHost();
+        QCOMPARE(observer.op(), "devices");
+        if (mode == "expired") QTest::qWait(80);
+        if (mode == "removed") {
+            observer.send({{"op", "remove"}, {"id", welcome["id"]}});
+            QCOMPARE(observer.next()["list"].toArray().size(), 1);
+        }
+        if (mode == "passwordLogin") {
+            Client regular;
+            QCOMPARE(regular.signIn(hub, identity, original), welcome["id"].toString());
+            QCOMPARE(observer.op(), "devices");
+            regular.disconnectFromHost();
+            QCOMPARE(observer.op(), "devices");
+        }
+        if (mode == "once") {
+            for (auto field : {"ticket", "token", "installation", "pub", "user", "name"}) {
+                auto wrong = resume;
+                wrong[field] = field == QString("user") || field == QString("name") ? "other" : randomHex();
+                denied(wrong);
+            }
+            Client restored;
+            QVERIFY(restored.dial(hub, identity));
+            restored.send(resume);
+            const auto result = restored.next();
+            QCOMPARE(result["op"], "welcome");
+            QCOMPARE(result["id"], welcome["id"]);
+            QCOMPARE(result["number"], welcome["number"]);
+            QCOMPARE(observer.op(), "devices");
+            restored.disconnectFromHost();
+            QCOMPARE(observer.op(), "devices");
+        }
+        denied(resume); // consumed, expired, revoked, or superseded
+    }
+
     void accountBoundPresenceAndCalls()
     {
         Hub h;
@@ -285,6 +366,55 @@ private slots:
         const auto remaining = a.next()["list"].toArray();
         QCOMPARE(remaining.size(), 1);
         QCOMPARE(remaining.first().toObject()["id"].toString(), aId);
+    }
+
+    void legacyUpdateReservesLoginForHostOnly()
+    {
+        Hub hub;
+        QVERIFY(hub.start(identity, tmp.filePath("legacy-update.json")));
+        Client host, viewer;
+        auto request = login("legacy_update", true);
+        request["installation"] = randomHex();
+        const auto id = host.signIn(hub, identity, request);
+        QVERIFY(!id.isEmpty());
+        QCOMPARE(host.op(), "devices");
+        QVERIFY(!viewer.signIn(hub, identity, login("legacy_update", false)).isEmpty());
+        QCOMPARE(host.op(), "devices");
+        QCOMPARE(viewer.op(), "devices");
+        viewer.send({{"op", "call"}, {"id", id}});
+        const auto sid = host.next()["sid"].toString();
+        QCOMPARE(viewer.next()["sid"], sid);
+        QCOMPARE(host.op(), "devices"); // presence update for the busy installation
+        QCOMPARE(viewer.op(), "devices");
+        host.send({{"op", "lan"}, {"sid", sid}, {"addresses", QJsonArray{}}, {"port", 0}});
+        QCOMPARE(viewer.op(), "lan");
+        viewer.send({{"op", "next"}, {"sid", sid}, {"stage", "lan"}});
+        QCOMPARE(viewer.op(), "punch");
+        QCOMPARE(host.op(), "punch");
+        for (auto *client : {&viewer, &host})
+            client->send({{"op", "connected"}, {"sid", sid}, {"stage", "p2p"}});
+        QCOMPARE(viewer.op(), "commit");
+        QCOMPARE(host.op(), "commit");
+        const auto room = relay::room("one-time-update-invitation"), key = relay::nonce();
+        const QJsonObject reserve{{"op", "updateRoom"}, {"sid", sid},
+                                  {"room", QString::fromLatin1(room.toHex())},
+                                  {"key", QString::fromLatin1(key.toHex())}};
+        viewer.send(reserve);
+        QCOMPARE(viewer.next()["accepted"], false);
+        host.send(reserve);
+        const auto result = host.next();
+        QCOMPARE(result["accepted"], true);
+        QVERIFY(!result.contains("ticket"));
+        host.send(reserve);
+        QCOMPARE(host.next()["accepted"], false);
+        host.disconnectFromHost();
+        QCOMPARE(viewer.op(), "end");
+        request.remove("password");
+        request["create"] = false;
+        request["op"] = "resumeUpdate";
+        request["ticket"] = QString::fromLatin1(relay::legacyUpdateLogin(room, key).toHex());
+        Client replacement;
+        QCOMPARE(replacement.signIn(hub, identity, request), id);
     }
 
     void staleSignalsCannotSkipFallbackOrCommit()

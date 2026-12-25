@@ -36,6 +36,16 @@ QByteArray room(const QByteArray &invitation)
                                             QCryptographicHash::Sha256);
 }
 
+// v0.8.0/1 hosts already exchange a fresh, private registration key with
+// the pinned directory for a single update. The viewer only knows the room.
+// Never send the registration key itself as an account credential.
+QByteArray legacyUpdateLogin(const QByteArray &room, const QByteArray &registrationKey)
+{
+    if (room.size() != RoomBytes || registrationKey.size() != NonceBytes) return {};
+    return QMessageAuthenticationCode::hash("SmartRemote/update-login/1/" + room,
+                                            registrationKey, QCryptographicHash::Sha256);
+}
+
 // Only a host can allocate a room. The relay access key and the desktop
 // invitation are independent. Neither is included in the routing preface.
 QByteArray request(const QByteArray &challenge, const QByteArray &room, const QByteArray &adminKey)

@@ -75,6 +75,27 @@ private slots:
         session.stop();
     }
 
+    void runtimeReplacementRequiresAllOtherClientsToExit()
+    {
+        Session session({{QHostAddress::LocalHost, 8}}, 0);
+        Updater first(session);
+        first.m_runtime = QByteArray(32, 'x');
+        first.markRunning();
+        QVERIFY(first.canReplaceRuntime());
+        {
+            Session other({{QHostAddress::LocalHost, 8}}, 0);
+            Updater tray(other);
+            tray.m_runtime = first.m_runtime;
+            tray.markRunning();
+            QVERIFY(!first.canReplaceRuntime());
+            QVERIFY(!tray.canReplaceRuntime());
+            first.m_patch = true;
+            QVERIFY(first.canReplaceRuntime());
+        }
+        first.m_patch = false;
+        QVERIFY(first.canReplaceRuntime());
+    }
+
     void packagedRelease()
     {
         if (qEnvironmentVariableIsEmpty("SR_TEST_RELEASE_DIR")) QSKIP("Run with build.ps1 -Installer");
