@@ -41,6 +41,17 @@ public:
         if (!desktop || !SetThreadDesktop(desktop)) qFatal("Cannot isolate the test window");
     }
 private:
+    static QList<Input> nonMoveInputs(const QSignalSpy &input)
+    {
+        // Qt can deliver a delayed hover move after either button event.
+        QList<Input> result;
+        for (const auto &args : input) {
+            const auto event = args.first().value<Input>();
+            if (event.action != Input::Move) result.append(event);
+        }
+        return result;
+    }
+
     static void click(QQuickWindow *window, const char *name)
     {
         auto *item = window->findChild<QQuickItem *>(name);
@@ -1049,16 +1060,7 @@ private slots:
         QTRY_VERIFY(view->interactive());
         released.clear();
         input.clear();
-        // Qt may deliver a delayed hover move after the click. Verify the
-        // ordered button/key events independently of those move notifications.
-        const auto actions = [&input] {
-            QList<Input> result;
-            for (const auto &args : input) {
-                const auto event = args.first().value<Input>();
-                if (event.action != Input::Move) result.append(event);
-            }
-            return result;
-        };
+        const auto actions = [&input] { return nonMoveInputs(input); };
         const auto center = view->mapToScene(view->boundingRect().center()).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, {}, center);
         QTRY_COMPARE(actions().size(), 2);
@@ -1183,19 +1185,21 @@ private slots:
         // Overlay metrics must never steal clicks from the underlying desktop.
         QSignalSpy inputs(&host, &Session::inputReceived);
         const auto pos = stats->mapToScene(stats->boundingRect().center()).toPoint();
-        QTest::mouseClick(window, Qt::LeftButton, {}, pos);
-        QTRY_VERIFY(inputs.size() >= 2);
-        const auto up = inputs.last().first().value<Input>();
-        QCOMPARE(up.action, Input::Up);
-        QCOMPARE(QPoint(up.x, up.y), *view->toDesktop(pos));
-        inputs.clear();
         const auto clock = QPoint(taskbar.right() - 48, taskbar.center().y());
-        QTest::mouseClick(window, Qt::LeftButton, {}, clock);
-        QTRY_VERIFY(inputs.size() >= 2);
-        const auto released = inputs.last().first().value<Input>();
-        QCOMPARE(released.action, Input::Up);
-        QCOMPARE(QPoint(released.x, released.y), *view->toDesktop(clock));
-        inputs.clear();
+        for (const auto point : {pos, clock}) {
+            const auto desktopPoint = view->toDesktop(point);
+            QVERIFY(desktopPoint.has_value());
+            QTest::mouseClick(window, Qt::LeftButton, {}, point);
+            QTRY_COMPARE(nonMoveInputs(inputs).size(), 2);
+            const auto buttons = nonMoveInputs(inputs);
+            QCOMPARE(buttons.first().action, Input::Down);
+            QCOMPARE(buttons.last().action, Input::Up);
+            for (const auto &button : buttons) {
+                QCOMPARE(button.code, 1);
+                QCOMPARE(QPoint(button.x, button.y), *desktopPoint);
+            }
+            inputs.clear();
+        }
         click(window, "controlHandle");
         QTRY_VERIFY(menu->property("opened").toBool() && !view->interactive());
         preview(window, "fullscreen-menu.png");
