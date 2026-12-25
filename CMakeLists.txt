@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.5.0 LANGUAGES CXX)
+project(SmartRemote VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,11 +51,12 @@ add_library(remote_core STATIC
     src/callroute.cpp src/callroute.h
     src/profiles.cpp src/profiles.h
     src/filetransfer.cpp src/filetransfer.h
+    src/updater.cpp src/updater.h src/updatekey.h
 )
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
 target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
-    PRIVATE ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB} ole32 uuid crypt32 OpenSSL::Crypto)
+    PRIVATE ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB} ole32 uuid crypt32 bcrypt OpenSSL::Crypto)
 
 add_library(remote_desktop STATIC
     src/capture.cpp src/capture.h
@@ -66,8 +67,10 @@ add_library(remote_desktop STATIC
 target_link_libraries(remote_desktop PUBLIC remote_core Qt6::Quick Qt6::QuickControls2
     PRIVATE d3d11 dxgi gdi32 user32 wtsapi32)
 
-qt_add_executable(SmartRemote WIN32 src/main.cpp src/remote.rc)
+configure_file(src/remote.rc.in remote.rc @ONLY)
+qt_add_executable(SmartRemote WIN32 src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/remote.rc")
 target_compile_definitions(SmartRemote PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/version.txt" CONTENT "${PROJECT_VERSION}\n")
 target_link_libraries(SmartRemote PRIVATE remote_desktop)
 file(GLOB UI_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.svg")
 qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
@@ -75,7 +78,7 @@ qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    foreach(suite remote video audio filetransfer feature punch account directory)
+    foreach(suite remote video audio filetransfer feature punch account directory update)
         qt_add_executable(${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(${suite}_tests PRIVATE remote_core Qt6::Test)
         add_test(NAME ${suite}_tests COMMAND ${suite}_tests)

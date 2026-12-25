@@ -2,6 +2,7 @@
 #include "codec.h"
 #include "desktopview.h"
 #include "session.h"
+#include "updater.h"
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -9,6 +10,8 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QScopeGuard>
+#include <windows.h>
 
 int main(int argc, char *argv[])
 {
@@ -19,11 +22,14 @@ int main(int argc, char *argv[])
     QQuickStyle::setStyle("Basic");
     qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
     qmlRegisterUncreatableType<Session>("SmartRemote", 1, 0, "Session", "Application session");
+    qmlRegisterUncreatableType<Updater>("SmartRemote", 1, 0, "Updater", "Application updater");
     Session session;
+    Updater updater(session);
     QQmlApplicationEngine engine;
     const bool check = app.arguments().contains("--self-test");
     const auto area = app.primaryScreen()->availableGeometry();
     engine.setInitialProperties({{"visible", !check},
+                                 {"updater", QVariant::fromValue(&updater)},
                                  {"width", qBound(858, area.width() - 36, 1060)},
                                  {"height", qBound(540, area.height() - 56, 700)}});
     engine.rootContext()->setContextProperty("session", &session);
@@ -49,7 +55,12 @@ int main(int argc, char *argv[])
         if (!audio::decode(audio::encode(pcm), pcm)) return 7;
         return 0;
     }
+    // Multiple clients may run. The per-session marker only tells Setup to wait.
+    const HANDLE running = updater.installed()
+        ? CreateMutexW(nullptr, FALSE, L"Local\\SmartRemote.Client.69D57CD1") : nullptr;
+    const auto releaseMarker = qScopeGuard([&] { if (running) CloseHandle(running); });
     Bridge bridge(session, *view, *window);
+    updater.startAutomaticChecks();
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &session, &Session::stop);
     return app.exec();
 }

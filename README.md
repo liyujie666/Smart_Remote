@@ -3,7 +3,8 @@
 <p align="center">Windows 10 / 11 x64 远程协助工具 · C++20 · Qt 6 / QML · FFmpeg</p>
 
 <p align="center">
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemote-Windows-x64.zip"><strong>下载 v0.5.0 Windows x64 便携版</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
+  <a href="#安装与更新">安装与更新</a> ·
   <a href="#同账号远程控制">同账号远程控制</a> ·
   <a href="https://github.com/liyujie666/Smart_Remote/releases/latest">最新 Release</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -18,15 +19,25 @@ Smart Remote 是一款用于远程排障和操作演示的 Windows 桌面应用�
 
 ![我的设备，显示在线状态、本机标记和远程控制入口](docs/screenshots/account-devices.png)
 
+## 安装与更新
+
+1. **首次安装**。两台电脑各运行一次 [SmartRemote-Setup-x64.exe](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe)。只需这一个文件，可以通过 U 盘或局域网传给其他电脑。安装包自带依赖，安装过程无需联网。客户端安装到当前用户的 `%LOCALAPPDATA%\Programs\SmartRemote\app`，从桌面或开始菜单启动。可在 Windows「已安装的应用」中卸载。
+2. **从旧版迁移**。v0.5.0 及更早的便携版需要手动安装一次。退出旧版后再安装，之后请使用新建的快捷方式。安装版沿用同一 Windows 用户的客户端资料，旧便携目录不会被覆盖。若旧目录还在运行账号或中继服务，请保留该目录。
+3. **检查更新**。从 v0.6.0 起，启动约 3 秒后及运行期间每 6 小时在空闲时检查 GitHub Releases。首页右下角可手动检查或关闭自动检查。发现新版时点击版本提示，阅读说明与大小，选择「下载更新」。下载校验完成后，点击「退出并安装」打开安装向导。可以取消下载或稍后再说，开始远控会话时会关闭更新窗口并取消尚未完成的更新。
+4. **下载量**。已安装的运行库与新版一致时只下载客户端更新包，可跨版本更新。运行库变化或使用便携版时下载完整安装包。小包不能用于首次安装。更新不需要自建云服务器，在线检查和下载需要能访问 GitHub。无法联网时可以手动传递完整安装包进行覆盖安装，局域网协助仍可使用。
+
+客户端使用内置公钥验证更新清单，并核对安装文件的长度和 SHA-256。首次下载请核对[官方发布页](https://github.com/liyujie666/Smart_Remote/releases/latest)上的安装包 SHA-256，可在下载目录运行 `Get-FileHash .\SmartRemote-Setup-x64.exe`。安装包未使用 Windows Authenticode 证书签名，可能出现 [SmartScreen 提示](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)。来源不明或校验不符时请勿运行。
+
+| [其他发布文件](https://github.com/liyujie666/Smart_Remote/releases/latest) | 用途 |
+| --- | --- |
+| [SmartRemote-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Windows-x64.zip) | 便携版，含桌面客户端、服务器和启动脚本。需完整解压。 |
+| [SmartRemoteRelay-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemoteRelay-Windows-x64.zip) | 单独部署账号、信令、打洞协调和中继服务。 |
+| [SmartRemote-Source.zip](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Source.zip) | 源码、测试、文档和构建脚本，详见[构建与验证](#构建与验证)。 |
+| `SmartRemote-Update-x64.exe` 和 `SmartRemote-Windows-x64.json` | 供客户端自动选择和校验更新，普通用户无需另行下载。 |
+
 ## 同账号远程控制
 
-两台电脑都使用 **v0.5.0**。完整解压客户端 ZIP，保留 DLL 和子目录。账号模式需要自建服务器，首次使用时手动填写服务器地址。只使用一次性连接码时，可直接跳到[快速开始](#快速开始)。
-
-| [v0.5.0 发布文件](https://github.com/liyujie666/Smart_Remote/releases/tag/v0.5.0) | 用途 |
-| --- | --- |
-| [SmartRemote-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemote-Windows-x64.zip) | 两台电脑都下载这个包，含桌面客户端、服务器和启动脚本。 |
-| [SmartRemoteRelay-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemoteRelay-Windows-x64.zip) | 单独部署账号、信令、打洞协调和中继服务。 |
-| [SmartRemote-Source.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemote-Source.zip) | 源码、测试、文档和构建脚本，详见[构建与验证](#构建与验证)。 |
+两台电脑建议使用相同版本。只使用一次性连接码时，可直接跳到[快速开始](#快速开始)。账号模式需要一台双方可达的服务器。客户端安装包不包含服务端，运行服务的电脑请先解压上表中的独立服务端包或完整便携版。
 
 ### 校园网部署
 
@@ -185,7 +196,7 @@ sequenceDiagram
 
 ### 在 Windows 服务器上启动
 
-解压[独立服务端包](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemoteRelay-Windows-x64.zip)，进入 `SmartRemoteRelay` 目录，或直接进入完整客户端目录。在可信的 PowerShell 终端中运行以下命令。第二行会显示本次启动用的接入密钥，请仅通过可信渠道交给共享方。
+解压[独立服务端包](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemoteRelay-Windows-x64.zip)，进入 `SmartRemoteRelay` 目录，或直接进入完整便携版目录。在可信的 PowerShell 终端中运行以下命令。第二行会显示本次启动用的接入密钥，请仅通过可信渠道交给共享方。
 
 ```powershell
 $env:SMART_REMOTE_RELAY_KEY = .\SmartRemoteRelay.exe --generate-key
@@ -226,7 +237,7 @@ cmake --build build-relay --parallel
 | 画面卡顿 | 查看实际后端、码率和帧率。建议先验证 1080p60，再尝试 1440p60 或更高帧率。JPEG 回退通常更耗带宽。弱网上先试 720p30，暂停文件传输。 |
 | 没有声音 | 检查授权勾选、控制端静音和系统默认播放设备。更换播放设备后重建会话。音频初始化失败时画面仍可用。 |
 | 无法控制 | 检查仅查看、暂停、全屏菜单、文件对话框、键盘焦点及目标程序权限。关闭本地文件面板后可以恢复控制。UAC 安全桌面、登录界面及系统保留快捷键不支持。 |
-| 程序打不开 | 完整解压，检查 Qt、OpenSSL 3 x64、FFmpeg DLL、`tls/qopensslbackend.dll` 和 `platforms/qwindows.dll`。 |
+| 程序打不开 | 安装版请退出后运行完整安装包修复。便携版请完整解压，检查 Qt、OpenSSL 3 x64、FFmpeg DLL、`tls/qopensslbackend.dll` 和 `platforms/qwindows.dll`。 |
 
 ## 构建与验证
 
@@ -242,7 +253,9 @@ cmake --build build-relay --parallel
 .\build.ps1 -Package
 ```
 
-两种方式均构建 Release 并通过 CTest 运行 [9 组自动化测试](tests/)。OpenSSL 目录需要配套的头文件和导入库。加 `-Package` 后，脚本会在精简的 PATH 下自检，并在 `dist` 生成客户端、服务端和源码三个 ZIP。也可传入 `-PackageDir` 指定其他输出目录。打包使用独立暂存目录。
+两种方式均构建 Release 并通过 CTest 运行 [10 组自动化测试](tests/)。OpenSSL 目录需要配套的头文件和导入库。加 `-Package` 后，脚本会在精简的 PATH 下自检，并在 `dist` 生成客户端、服务端和源码三个 ZIP。也可传入 `-PackageDir` 指定其他输出目录。打包使用独立暂存目录。
+
+发布者使用 `.\build.ps1 -Installer` 额外生成离线安装包、小更新包和签名清单。[发布步骤](release/README.md)列出了工具、密钥、验证方法和 GitHub 发布命令。
 
 ### 客户端自检
 

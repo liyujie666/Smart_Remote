@@ -1,6 +1,6 @@
-# Smart Remote 0.5.0 使用的第三方组件
+# Smart Remote 使用的第三方组件
 
-当前 Windows x64 便携包使用动态链接库。下列文件位于程序目录的 `licenses` 子目录。
+当前 Windows x64 客户端使用动态链接库。下列文件位于程序目录的 `licenses` 子目录。安装版使用 [NSIS 3.13](https://nsis.sourceforge.io/Download) 制作，安装引擎与压缩组件的许可文本见安装目录中的 `licenses/NSIS.txt`。
 
 | 组件 | 当前构建使用的版本与文件 |
 | --- | --- |

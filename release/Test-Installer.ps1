@@ -1,0 +1,45 @@
+param([Parameter(Mandatory)][string]$OutputDir, [string]$Reference = "$PSScriptRoot\..\build\SmartRemote.exe")
+$ErrorActionPreference = 'Stop'
+$OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
+$root = Join-Path $PSScriptRoot ("..\build\installer-test-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$target = (New-Item -ItemType Directory -Path $root).FullName
+$setup = Join-Path $OutputDir 'SmartRemote-Setup-x64.exe'
+$patch = Join-Path $OutputDir 'SmartRemote-Update-x64.exe'
+$client = Join-Path $target 'app\SmartRemote.exe'
+$id = Join-Path $target 'app\runtime.id'
+$oldEnv = @{}
+function Invoke-RemoteStage([string]$Program, [bool]$Success) {
+    $process = Start-Process -FilePath $Program -ArgumentList "/S /STAGEONLY /D=$target" -WindowStyle Hidden -Wait -PassThru
+    if (($process.ExitCode -eq 0) -ne $Success) { throw "$Program returned $($process.ExitCode), expected success: $Success" }
+}
+try {
+    foreach ($key in @('PATH','QT_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QT_QPA_PLATFORM','QT_QUICK_BACKEND')) {
+        $oldEnv[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, $null)
+    }
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    Invoke-RemoteStage $patch $false
+    if (Test-Path -LiteralPath $client) { throw 'Patch must not install on an empty target' }
+    Invoke-RemoteStage $setup $true
+    if (!(Test-Path -LiteralPath $client)) { throw 'The installed client is missing' }
+    $expected = (Get-FileHash -LiteralPath $Reference).Hash
+    if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Installer content mismatch' }
+    if (Get-ChildItem -LiteralPath $target -File -Recurse | Where-Object {
+        $_.Name -match 'SmartRemoteRelay|Start-Campus|\.dpapi$|\.pem$|\.dat$|accounts\.json|\.pfx$|\.ps1$'
+    }) { throw 'Unexpected server, script or credential file in client installer' }
+    $runtime = [IO.File]::ReadAllText($id)
+    [IO.File]::WriteAllText($id, 'incompatible')
+    Invoke-RemoteStage $patch $false
+    if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Incompatible update replaced client' }
+    [IO.File]::WriteAllText($id, $runtime)
+    # Damaged staged file proves the patch really replaces it. Never modify a user's installed copy.
+    [IO.File]::WriteAllText($client, 'isolated test copy')
+    Invoke-RemoteStage $patch $true
+    if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Patch did not restore client' }
+    Invoke-RemoteStage $setup $true
+    & $client --self-test | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Installed self-test failed: $LASTEXITCODE" }
+    Write-Host "Verified isolated setup, repair, patch and incompatible runtime rejection: $target"
+} finally {
+    foreach ($key in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnv[$key]) }
+}

@@ -17,6 +17,7 @@ ApplicationWindow {
     font.family: "Microsoft YaHei UI"
     font.pixelSize: 14
     property bool hotkeyActive: false
+    property Updater updater: null
     property string captureBackend: ""
     property bool paused: false
     property bool wasMaximized: false
@@ -44,6 +45,7 @@ ApplicationWindow {
         target: session
         function onStateChanged() {
             help.close()
+            if (session.state !== Session.Idle) updatePanel.close()
             controls.close()
             if (session.state === Session.Authorizing ||
                 (session.state === Session.Sharing && session.accountSession && session.trustedPeer)) {
@@ -68,8 +70,14 @@ ApplicationWindow {
         visible: !root.viewing
         hotkeyActive: root.hotkeyActive
         captureBackend: root.captureBackend
+        updater: root.updater
+        onUpdateRequested: updatePanel.open()
         onHelpRequested: help.open()
         onFilesRequested: files.open()
+    }
+    UpdatePanel {
+        id: updatePanel
+        updater: root.updater
     }
     Rectangle {
         anchors.fill: parent

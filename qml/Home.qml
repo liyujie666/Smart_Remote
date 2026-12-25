@@ -7,6 +7,8 @@ Item {
     property bool hotkeyActive: false
     property string captureBackend: ""
     signal helpRequested()
+    property Updater updater: null
+    signal updateRequested()
     signal filesRequested()
     property bool relayMode: false
     property bool accountMode: false
@@ -607,6 +609,7 @@ Item {
         anchors.right: cards.right
         height: page.compact ? 56 : 64
         Row {
+            id: connectionHint
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
             Glyph { name: "shield"; width: 17; ink: "#62779a"; anchors.verticalCenter: parent.verticalCenter }
@@ -619,13 +622,28 @@ Item {
             }
         }
         Note {
-            anchors.right: parent.right
+            anchors.left: connectionHint.right
+            anchors.leftMargin: 16
+            anchors.right: updateButton.left
+            anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            width: parent.width * 0.44
             horizontalAlignment: Text.AlignRight
             elide: Text.ElideMiddle
             font.pixelSize: 13
             text: session.streamInfo + "    /    v" + Qt.application.version
+        }
+        RemoteButton {
+            id: updateButton
+            objectName: "updateButton"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: page.idle && !!page.updater
+            readonly property bool available: !!page.updater && page.updater.phase === Updater.Available
+            kind: available ? "primary" : "link"
+            font.pixelSize: 13
+            height: 32
+            text: available ? "发现新版本  v" + page.updater.version : "检查更新"
+            onClicked: page.updateRequested()
         }
     }
 }

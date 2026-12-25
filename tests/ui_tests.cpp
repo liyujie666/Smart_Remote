@@ -10,12 +10,15 @@
 #include "relayserver.h"
 #include "session.h"
 #include "testhub.h"
+#include "testupdates.h"
+#include "updater.h"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QPainter>
 #include <QTemporaryDir>
+#include <QStandardPaths>
 #include <QtTest>
 #include <atomic>
 
@@ -58,10 +61,12 @@ class UiTests final : public QObject {
 private slots:
     void initTestCase()
     {
+        QStandardPaths::setTestModeEnabled(true);
         QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION);
         QQuickStyle::setStyle("Basic");
         qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
         qmlRegisterUncreatableType<Session>("SmartRemote", 1, 0, "Session", "Application session");
+        qmlRegisterUncreatableType<Updater>("SmartRemote", 1, 0, "Updater", "Application updater");
     }
 
     void letterboxAndEdges()
@@ -117,7 +122,11 @@ private slots:
     void mainWindow()
     {
         Session session({{QHostAddress("192.168.1.28"), 24}}, wire::Port);
+        TestUpdateNetwork network;
+        network.status = 404;
+        Updater updater(session, &network);
         QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"updater", QVariant::fromValue(&updater)}});
         engine.rootContext()->setContextProperty("session", &session);
         engine.load(QUrl("qrc:/qml/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -129,6 +138,12 @@ private slots:
         window->resize(window->minimumSize());
         QTest::qWait(80);
         preview(window, "minimum.png");
+        click(window, "updateButton");
+        QTRY_COMPARE(updater.phase(), Updater::Failed);
+        QTRY_VERIFY(window->findChild<QObject *>("updatePanel")->property("visible").toBool());
+        preview(window, "update-error.png");
+        click(window, "closeUpdate");
+        QTRY_VERIFY(!window->findChild<QObject *>("updatePanel")->property("visible").toBool());
         click(window, "relayMode");
         QTRY_VERIFY(window->findChild<QQuickItem *>("relaySecret")->isVisible());
         preview(window, "relay.png");
@@ -148,6 +163,45 @@ private slots:
         click(window, "helpButton");
         QTRY_VERIFY(window->findChild<QObject *>("help")->property("visible").toBool());
         preview(window, "help.png");
+    }
+
+    void confirmUpdates()
+    {
+        if (qEnvironmentVariableIsEmpty("SR_TEST_RELEASE_DIR")) QSKIP("Run with build.ps1 -Installer");
+        QCoreApplication::setApplicationVersion("0.0.1");
+        const auto restore = qScopeGuard([] { QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION); });
+        Session session({{QHostAddress::LocalHost, 8}}, 0);
+        TestUpdateNetwork network;
+        network.body = releaseFile("SmartRemote-Windows-x64.json");
+        Updater updater(session, &network);
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"updater", QVariant::fromValue(&updater)}});
+        engine.rootContext()->setContextProperty("session", &session);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(window->minimumSize());
+        QTRY_VERIFY(window->isExposed());
+        updater.check();
+        QTRY_COMPARE(updater.phase(), Updater::Available);
+        QTest::qWait(60);
+        click(window, "updateButton");
+        QTest::qWait(60);
+        preview(window, "update-offer.png");
+        click(window, "closeUpdate");
+        QCOMPARE(network.requests.size(), 1);
+        QCOMPARE(updater.phase(), Updater::Available);
+        network.body = releaseFile("SmartRemote-Setup-x64.exe");
+        click(window, "updateButton");
+        QTest::qWait(60);
+        click(window, "updateAction");
+        QVERIFY2(updater.phase() != Updater::Failed, qPrintable(updater.error()));
+        QTRY_COMPARE(updater.phase(), Updater::Ready);
+        QTest::qWait(60);
+        preview(window, "update-ready.png");
+        click(window, "closeUpdate");
+        QCOMPARE(updater.phase(), Updater::Available);
+        QCOMPARE(network.requests.size(), 2);
     }
 
     void localApprovalFlow()

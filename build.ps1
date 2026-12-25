@@ -5,6 +5,8 @@ param(
     [string]$OpenSslBin = 'D:\MiniConda\pkgs\openssl-3.5.10-hbb43b14_0\Library\bin',
     [string]$VcRuntimeBin = 'D:\MiniConda\pkgs\vc14_runtime-14.44.35208-h4927774_12\Library\bin',
     [switch]$Package,
+    [switch]$Installer,
+    [string]$MakeNsis = (Join-Path $PSScriptRoot 'build-tools\nsis-3.13\Bin\makensis.exe'),
     [string]$PackageDir = (Join-Path $PSScriptRoot 'dist')
 )
 
@@ -13,7 +15,7 @@ $compiler = Join-Path $Tools 'mingw1310_64'
 $qtBin = Join-Path $QtRoot 'bin'
 $ninja = Join-Path $Tools 'Ninja'
 $build = Join-Path $PSScriptRoot 'build'
-$outRoot = $PackageDir
+$outRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PackageDir)
 $stage = Join-Path $outRoot ('package-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $outputDir = Join-Path $stage 'SmartRemote'
 $relayDir = Join-Path $stage 'SmartRemoteRelay'
@@ -33,7 +35,7 @@ foreach ($path in @("$qtBin\qmake.exe", "$compiler\bin\g++.exe", "$ninja\ninja.e
 
 $savedEnv = @{}
 foreach ($key in @('PATH','QT_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QT_QPA_PLATFORM',
-                    'QT_QUICK_BACKEND','QT_FORCE_STDERR_LOGGING','QT_QPA_FONTDIR')) {
+                    'QT_QUICK_BACKEND','QT_FORCE_STDERR_LOGGING','QT_QPA_FONTDIR','SR_TEST_RELEASE_DIR')) {
     $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 try {
@@ -43,6 +45,7 @@ try {
     $env:QML2_IMPORT_PATH = $null
     $env:QT_QPA_FONTDIR = "$env:WINDIR\Fonts"
     $env:QT_FORCE_STDERR_LOGGING = '1'
+    $env:SR_TEST_RELEASE_DIR = $null
     $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=ON',
         "-DFFMPEG_ROOT=$FfmpegRoot", '-DRELAY_ONLY=OFF',
         "-DOPENSSL_ROOT_DIR=$OpenSslBin\..", "-DOPENSSL_INCLUDE_DIR:PATH=$OpenSslBin\..\include",
@@ -54,7 +57,7 @@ try {
     Assert-RemoteExit 'Build'
     & ctest --test-dir $build --output-on-failure
     Assert-RemoteExit 'Tests'
-    if (!$Package) { return }
+    if (!$Package -and !$Installer) { return }
 
     New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
     $exe = Join-Path $outputDir 'SmartRemote.exe'
@@ -137,7 +140,7 @@ try {
     Compress-Archive -LiteralPath $relayDir -DestinationPath $relayZip -Force
     $zip = Join-Path $outRoot 'SmartRemote-Windows-x64.zip'
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zip -Force
-    $sources = @('src','qml','tests','docs','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','README.md','THIRD_PARTY.md') |
+    $sources = @('src','qml','tests','docs','release','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','README.md','THIRD_PARTY.md') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $sourceZip = Join-Path $outRoot 'SmartRemote-Source.zip'
     Compress-Archive -LiteralPath $sources -DestinationPath $sourceZip -Force
@@ -146,6 +149,21 @@ try {
     Write-Host "Relay package: $relayZip"
     Write-Host "Portable hub: $relayDir\SmartRemoteRelay.exe"
     Write-Host "Source package: $sourceZip"
+    if ($Installer) {
+        & "$PSScriptRoot\release\Package.ps1" -ClientDir $outputDir -OutputDir $outRoot -MakeNsis $MakeNsis
+        $env:PATH = "$compiler\bin;$ninja;$qtBin;$OpenSslBin;$VcRuntimeBin;$Tools\CMake_64\bin;$env:PATH"
+        $env:QT_PLUGIN_PATH = "$QtRoot\plugins"
+        $env:QML_IMPORT_PATH = "$QtRoot\qml"
+        $env:QT_QPA_FONTDIR = "$env:WINDIR\Fonts"
+        $env:SR_TEST_RELEASE_DIR = $outRoot
+        & ctest --test-dir $build -R '^(update|ui)_tests$' --output-on-failure
+        Assert-RemoteExit 'Signed release and update UI tests'
+        & "$PSScriptRoot\release\Test-Installer.ps1" -OutputDir $outRoot
+        $env:PATH = $savedEnv['PATH']
+        if ((Test-Path -LiteralPath "$PSScriptRoot\.git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
+            & "$PSScriptRoot\release\Publish.ps1" -RecordBuild -PackageDir $outRoot
+        }
+    }
 } finally {
     foreach ($key in $savedEnv.Keys) {
         [Environment]::SetEnvironmentVariable($key, $savedEnv[$key])
