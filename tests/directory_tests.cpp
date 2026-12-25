@@ -128,6 +128,62 @@ private slots:
         QCOMPARE(file.readAll(), data);
     }
 
+    void coversStayWithTheAuthenticatedDevice()
+    {
+        const auto file = tmp.filePath("covers.json");
+        auto first = login("first", true);
+        auto second = login("second", true);
+        first["deviceCards"] = second["deviceCards"] = true;
+        // The headless service stores opaque, bounded JPEG envelopes. Only
+        // the Windows client decodes and checks dimensions.
+        const auto jpeg = QString::fromLatin1(QByteArray::fromHex("ffd81122ffd9").toBase64());
+        QString id;
+        {
+            Hub hub;
+            QVERIFY(hub.start(identity, file));
+            Client owner, other;
+            id = owner.signIn(hub, identity, first);
+            QVERIFY(!id.isEmpty());
+            QCOMPARE(owner.op(), "devices");
+            QVERIFY(!other.signIn(hub, identity, second).isEmpty());
+            QCOMPARE(other.op(), "devices");
+            owner.send({{"op","setCover"}, {"jpeg", "not-base64"}});
+            QCOMPARE(owner.op(), "coverError");
+            owner.send({{"op","setCover"}, {"jpeg", jpeg}});
+            QCOMPARE(owner.op(), "devices");
+            QCOMPARE(owner.op(), "coverSaved");
+            other.send({{"op","getCover"}, {"id",id}});
+            const auto denied = other.next();
+            QCOMPARE(denied["op"].toString(), "cover");
+            QVERIFY(denied["jpeg"].toString().isEmpty());
+            other.send({{"op","setCover"}, {"id",id}, {"jpeg", ""}});
+            QCOMPARE(other.op(), "coverError");
+            owner.send({{"op","renameDevice"}, {"id",id}, {"name","Office"}});
+            QCOMPARE(owner.op(), "devices");
+            QCOMPARE(owner.op(), "renamed");
+        }
+        Hub restarted;
+        QVERIFY(restarted.start(identity, file));
+        auto laptop = login("first", false);
+        laptop["deviceCards"] = true;
+        Client peer;
+        QVERIFY(!peer.signIn(restarted, identity, laptop).isEmpty());
+        const auto rows = peer.next()["list"].toArray();
+        QCOMPARE(rows.size(), 2);
+        QString renamed;
+        for (const auto &row : rows)
+            if (row.toObject()["id"].toString() == id) renamed = row.toObject()["name"].toString();
+        QCOMPARE(renamed, "Office");
+        peer.send({{"op","getCover"}, {"id",id}});
+        QCOMPARE(peer.next()["jpeg"].toString(), jpeg);
+        peer.send({{"op","remove"}, {"id",id}});
+        QCOMPARE(peer.op(), "devices");
+        peer.send({{"op","getCover"}, {"id",id}});
+        const auto gone = peer.next();
+        QCOMPARE(gone["op"].toString(), "cover");
+        QVERIFY(gone["jpeg"].toString().isEmpty());
+    }
+
     void migrateLegacyWithoutChangingCredentials()
     {
         auto request = login("legacy", true);

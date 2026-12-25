@@ -40,6 +40,7 @@ public:
     QByteArray code, lastCode;
     QDeadlineTimer codeDeadline;
     bool accepting = false, manualBusy = false;
+    bool cards = false, keepName = false;
     bool busy() const { return !sid.isEmpty() || manualBusy; }
     QDeadlineTimer expiry{15000}, rateWindow;
     int messages = 0;
@@ -147,13 +148,16 @@ struct Directory::Impl {
     void broadcast(const QString &user)
     {
         const auto &devices = db.accounts().constFind(user)->devices;
+        const auto tags = db.coverTags(user);
         QJsonArray list;
         QList<Peer *> recipients;
         for (auto i = devices.cbegin(); i != devices.cend(); ++i) {
             auto *p = online.value(user + '/' + i.key());
             if (p) recipients.append(p);
-            list.append(QJsonObject{{"id", i.key()}, {"name", i.value()}, {"online", p != nullptr},
-                                   {"busy", p && p->busy()}});
+            QJsonObject row{{"id", i.key()}, {"name", i.value()}, {"online", p != nullptr},
+                            {"busy", p && p->busy()}};
+            if (tags.contains(i.key())) row["cover"] = tags.value(i.key());
+            list.append(row);
         }
         const QJsonObject msg{{"op", "devices"}, {"list", list}};
         for (auto *p : recipients) p->send(msg);
@@ -233,6 +237,8 @@ struct Directory::Impl {
             p->installation = hex(QCryptographicHash::hash(credential, QCryptographicHash::Sha256));
         }
         p->name = msg["name"].toString().trimmed();
+        p->cards = msg["deviceCards"].toBool();
+        p->keepName = p->cards && msg["keepName"].toBool();
         if (!HubStore::validUser(user) || !HubStore::validName(p->name) || !msg["create"].isBool()
             || (!resume && (password.size() < 10 || password.size() > 128 || password.trimmed().isEmpty()
                             || !password.isValidUtf16())) || token.isEmpty() || token == QByteArray(32, 0)
@@ -302,6 +308,9 @@ struct Directory::Impl {
             else if (!account.devices.contains(p->id) && account.devices.size() >= HubStore::DeviceLimit)
                 error = "设备数已达上限，请先移除离线设备。";
             else {
+                // An unchanged sign-in field must not undo a rename made while offline.
+                if (p->keepName && account.devices.contains(p->id))
+                    p->name = account.devices.value(p->id);
                 account.devices.insert(p->id, p->name);
                 if (!db.enroll(user, account, p->id, p->installation, p->number))
                     error = "无法保存账号或设备信息。";
@@ -324,6 +333,7 @@ struct Directory::Impl {
         online.insert(user + '/' + p->id, p);
         if (!p->number.isEmpty()) byNumber.insert(p->number, p);
         p->send({{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number},
+                 {"deviceCards", p->cards}, {"name", p->name},
                  {"updatePort", int(relay.serverPort())}, {"updateLogin", !p->number.isEmpty()}});
         broadcast(user);
     }
@@ -481,6 +491,41 @@ struct Directory::Impl {
         if (op == "ping") {
             p->expiry = QDeadlineTimer(HeartbeatMs);
             return p->send({{"op", "pong"}});
+        }
+        if (op == "renameDevice" && p->cards) {
+            const auto name = msg["name"].toString().trimmed();
+            const auto key = p->user + '/' + id;
+            auto *target = online.value(key);
+            QString reason;
+            if (!HubStore::validName(name)) reason = "请检查设备名称。";
+            else if (!db.accounts().value(p->user).devices.contains(id)) reason = "设备已移除。";
+            else if ((target && target->busy()) || updateLogins.contains(key))
+                reason = "设备正在使用或更新，请稍后再试。";
+            else if (!allow("rename:" + p->user, 30) || !db.renameDevice(p->user, id, name))
+                reason = "未能保存设备名称，请稍后重试。";
+            if (reason.isEmpty()) {
+                if (target) target->name = name;
+                broadcast(p->user);
+            }
+            return p->send({{"op", "renamed"}, {"id", id}, {"error", reason}});
+        }
+        // The authenticated session is the only authority for both the
+        // account and the device allowed to write this thumbnail.
+        if (op == "setCover" && p->cards) {
+            const auto encoded = msg["jpeg"].toString().toLatin1();
+            const auto jpeg = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
+            const bool ok = msg["jpeg"].isString() && !msg.contains("id") &&
+                (encoded.isEmpty() || (jpeg.size() >= 4 && jpeg.size() <= 40960 &&
+                    jpeg.startsWith("\xff\xd8") && jpeg.endsWith("\xff\xd9") &&
+                    allow("cover:" + p->user + '/' + p->id, 12))) &&
+                db.setCover(p->user, p->id, jpeg);
+            if (!ok) return p->send({{"op", "coverError"}});
+            broadcast(p->user);
+            return p->send({{"op", "coverSaved"}});
+        }
+        if (op == "getCover" && p->cards) {
+            const auto jpeg = db.cover(p->user, id);
+            return p->send({{"op", "cover"}, {"id", id}, {"jpeg", QString::fromLatin1(jpeg.toBase64())}});
         }
         if (op == "remove") {
             auto a = db.accounts().value(p->user);

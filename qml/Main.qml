@@ -6,7 +6,7 @@ ApplicationWindow {
     id: root
     visible: true
     width: 1060
-    height: 700
+    height: 580
     minimumWidth: viewing ? 740 : 858
     minimumHeight: viewing ? 430 : 540
     title: viewing ? session.peer + "  ·  " + session.routeLabel + "  ·  Smart Remote" :
@@ -120,6 +120,7 @@ ApplicationWindow {
         }
     }
     Home {
+        id: homePage
         anchors.fill: parent
         visible: !root.viewing
         hotkeyActive: root.hotkeyActive
@@ -516,54 +517,67 @@ ApplicationWindow {
     }
 
     Popup {
-        id: help
-        objectName: "help"
-        anchors.centerIn: parent
-        width: 550
-        height: 486
-        modal: true
-        padding: 32
-        focus: true
-        background: Rectangle { color: "white"; radius: 20 }
-        Overlay.modal: Rectangle { color: "#66101f3e" }
+        id: help; objectName: "help"
+        x: root.width - width - 86; y: root.height < 610 ? 52 : 68
+        width: 356; height: questions.implicitHeight + 30
+        modal: true; dim: false; focus: true; padding: 15
+        background: Rectangle { color: "white"; radius: 15; border.color: "#dce3ef" }
+        property int selected: 0
+        onOpened: selected = 0
         Column {
-            width: parent.width
-            spacing: 17
-            Text { text: "远程连接指南"; font.pixelSize: 23; font.weight: Font.DemiBold; color: "#172541" }
+            id: questions
+            width: parent.width; spacing: 3
+            Text {
+                text: "使用帮助"; font.pixelSize: 17; font.weight: Font.DemiBold
+                color: "#172541"; leftPadding: 8; bottomPadding: 9
+            }
+            Rectangle { width: parent.width; height: 1; color: "#e1e8f4" }
             Repeater {
-                model: [
-                    "在「我的设备」登录账号，选择在线设备。连接会依次尝试局域网、P2P 和服务器中继。",
-                    "同账号首次连接可勾选信任。管理员免确认需单独授权，随时可在「受信任设备」撤销。",
-                    "双方登录后，在「远程协助」开启接收，分享设备 ID 与临时验证码。伙伴连接时每次都需本机确认。",
-                    "没有账号服务器时，从「设置 → 高级连接」手动选择局域网或公网中继，使用 24 位连接码。也可在这里切换服务器。",
-                    "共享方可在主窗口结束共享，快捷键可用时按 Ctrl + Alt + F8 断开。控制方全屏时点击悬浮按钮展开菜单。"
+                model: session.state === Session.Idle && homePage.advanced ? [
+                    ["怎么在局域网连接？", "共享方选择「局域网直连」，点「开启共享」。另一台电脑输入共享方的地址和连接码。"],
+                    ["怎么用自建中继？", "共享方选择「公网中继」，填写中继地址和接入密钥。只把中继地址和连接码发给对方。"],
+                    ["怎么更换账号服务器？", "先退出登录，在「自定义服务器」中填写地址和管理员提供的证书指纹。"]
+                ] : session.state === Session.Idle ? [
+                    ["怎么连接自己的电脑？", "两台电脑登录同一账号，在设备卡片上点「连接」。首次连接时，在另一台电脑上确认。"],
+                    ["怎么请别人帮忙？", "双方登录后，在「远程协助」点「开启接收」。只把 ID 和验证码发给信任的人，核对后再允许。"],
+                    ["怎么帮别人？", "在「远程协助」输入对方的设备 ID 和验证码，点「发起协助」，等对方确认。"],
+                    ["怎么收回控制权限？", "点右上角的账户图标，打开「受信任设备」。找到那台电脑，点「撤销授权」。"]
+                ] : [
+                    ["怎么结束共享？", "在这个窗口点「结束共享」。快捷键可用时，也可以按 Ctrl + Alt + F8。"],
+                    ["只想让对方看屏幕？", "收到请求时选「仅允许查看」。不认识的请求请直接拒绝。"]
                 ]
-                delegate: Row {
-                    required property string modelData
+                delegate: Column {
+                    id: faq
+                    required property var modelData
                     required property int index
-                    spacing: 13
-                    Rectangle {
-                        width: 25; height: 25; radius: 13; color: "#e8efff"
-                        Text { anchors.centerIn: parent; text: index + 1; color: "#2e5ee9"; font.bold: true }
+                    width: questions.width
+                    readonly property bool expanded: help.selected === index
+                    Button {
+                        id: question
+                        width: parent.width; height: 42
+                        objectName: "helpQuestion" + faq.index
+                        text: faq.modelData[0]
+                        onClicked: help.selected = faq.expanded ? -1 : faq.index
+                        background: Rectangle { radius: 8; color: question.hovered || question.visualFocus ? "#edf3ff" : "transparent" }
+                        contentItem: Item {
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter; x: 3
+                                font.pixelSize: 14; font.weight: faq.expanded ? Font.DemiBold : Font.Normal
+                                text: question.text; color: faq.expanded ? "#305fee" : "#344664"
+                            }
+                            Glyph {
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                name: faq.expanded ? "down" : "right"; width: 15
+                            }
+                        }
                     }
                     Text {
-                        width: 442
-                        wrapMode: Text.Wrap
-                        text: modelData
-                        lineHeight: 1.3
-                        color: "#415374"
-                        font.pixelSize: 14
+                        visible: faq.expanded; text: faq.modelData[1]
+                        width: parent.width; padding: 8; topPadding: 0
+                        wrapMode: Text.Wrap; font.pixelSize: 14; lineHeight: 1.4; color: "#5e6c85"
                     }
                 }
             }
-        }
-        RemoteButton {
-            anchors.bottom: parent.bottom
-            anchors.right: parent.right
-            height: 40; width: 100
-            font.pixelSize: 14
-            text: "知道了"
-            onClicked: help.close()
         }
     }
 }

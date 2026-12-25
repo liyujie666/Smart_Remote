@@ -1,5 +1,6 @@
 #pragma once
 #include "profiles.h"
+#include "wallpaper.h"
 #include <QDeadlineTimer>
 #include <QObject>
 #include <QTimer>
@@ -27,6 +28,8 @@ class Account final : public QObject {
     Q_PROPERTY(QString defaultPin READ defaultPin CONSTANT)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    Q_PROPERTY(Wallpapers *wallpapers READ wallpapers CONSTANT)
+    Q_PROPERTY(bool deviceCards READ deviceCards NOTIFY changed)
     Q_PROPERTY(QVariantList trustedDevices READ trustedDevices NOTIFY changed)
 public:
     Account(Session &session, const QString &profile);
@@ -49,7 +52,10 @@ public:
     QString defaultPin() const;
     QString error() const { return m_error; }
     QVariantList devices() const;
-    QVariantList trustedDevices() const { return m_profiles.grants(!online()); }
+    QVariantList trustedDevices() const;
+    Wallpapers *wallpapers() { return &m_wallpapers; }
+    bool deviceCards() const { return m_deviceCards; }
+    Q_INVOKABLE void renameDevice(const QString &id, QString name);
     Q_INVOKABLE void login(QString server, QString pin, QString user, QString password, QString name, bool create);
     Q_INVOKABLE void logout();
     Q_INVOKABLE void call(const QString &id);
@@ -63,6 +69,7 @@ public:
 
 signals:
     void changed();
+    void renameFinished(const QString &id, const QString &error);
     void assistanceChanged();
     void countdownChanged();
     void updatePrepared(const QJsonObject &login);
@@ -89,6 +96,8 @@ private:
 
     Session &m_session;
     Profiles m_profiles;
+    Wallpapers m_wallpapers;
+    bool m_deviceCards = false;
     QSslSocket *m_socket = nullptr;
     QTimer m_pulse;
     QDeadlineTimer m_timeout;

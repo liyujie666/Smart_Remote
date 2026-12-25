@@ -1,4 +1,5 @@
 #include "account.h"
+#include "devicecover.h"
 #include "bridge.h"
 #include "capture.h"
 #include "codec.h"
@@ -68,6 +69,14 @@ private:
         click(window, name);
     }
 
+    static void accountMenu(QQuickWindow *window, const char *name)
+    {
+        click(window, "accountButton");
+        QTRY_VERIFY(window->findChild<QObject *>("accountMenu")->property("opened").toBool());
+        waitForLayout(window);
+        click(window, name);
+    }
+
     static void preview(QQuickWindow *window, const QString &file)
     {
         if (!qEnvironmentVariableIsSet("SR_SCREENSHOTS")) return;
@@ -110,6 +119,7 @@ private slots:
         QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION);
         QQuickStyle::setStyle("Basic");
         qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
+        qmlRegisterType<DeviceCover>("SmartRemote", 1, 0, "DeviceCover");
         qmlRegisterUncreatableType<Session>("SmartRemote", 1, 0, "Session", "Application session");
         qmlRegisterUncreatableType<Updater>("SmartRemote", 1, 0, "Updater", "Application updater");
     }
@@ -559,7 +569,7 @@ private slots:
         QCOMPARE(session.targetFps(), 144);
         settings(window, "advancedButton");
         click(window, "lanMode");
-        click(window, "helpButton");
+        click(window, "advancedHelp");
         QTRY_VERIFY(window->findChild<QObject *>("help")->property("visible").toBool());
         preview(window, "help.png");
     }
@@ -597,9 +607,13 @@ private slots:
         session.setElevated(true);
         session.requestAdminRestart();
         QCOMPARE(requests.size(), 1);
+        QVERIFY(!window->findChild<QQuickItem *>("adminBadge")->isVisible());
+        settings(window, "generalButton");
+        waitForLayout(window);
         QVERIFY(window->findChild<QQuickItem *>("adminBadge")->isVisible());
         QVERIFY(!window->findChild<QQuickItem *>("updateButton")->isVisible());
         QVERIFY(!window->findChild<QQuickItem *>("adminButton")->isVisible());
+        click(window, "closePreferences");
         session.host("127.0.0.1");
         Session viewer(loop, session.listeningPort());
         viewer.join("127.0.0.1", session.code());
@@ -632,14 +646,14 @@ private slots:
         updater.check();
         QTRY_COMPARE(updater.phase(), Updater::Available);
         waitForLayout(window);
-        settings(window, "updateButton");
+        settings(window, "updateOffer");
         waitForLayout(window);
         preview(window, "update-offer.png");
         click(window, "closeUpdate");
         QCOMPARE(network.requests.size(), 1);
         QCOMPARE(updater.phase(), Updater::Available);
         network.body = releaseFile("SmartRemote-Setup-x64.exe");
-        settings(window, "updateButton");
+        settings(window, "updateOffer");
         waitForLayout(window);
         click(window, "updateAction");
         QVERIFY2(updater.phase() != Updater::Failed, qPrintable(updater.error()));
@@ -852,6 +866,19 @@ private slots:
         const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
         Session host(loop, 0, tmp.filePath("host.dat"));
         Session viewer(loop, 0, tmp.filePath("viewer.dat"));
+        // Supply two independent wallpaper files without collecting the user's
+        // desktop in a screenshot or the documentation packaged with the client.
+        auto source = [&](const QString &sample, const QColor &color) {
+            const auto stock = qEnvironmentVariable("WINDIR") + "/Web/Wallpaper/" + sample;
+            if (qEnvironmentVariableIsSet("SR_SCREENSHOTS") && QFileInfo::exists(stock)) return stock;
+            QImage image(640, 360, QImage::Format_RGB32);
+            image.fill(color);
+            const auto path = tmp.filePath(color.name().mid(1) + ".png");
+            image.save(path);
+            return path;
+        };
+        host.account()->wallpapers()->configure([file = source("Windows/img0.jpg", Qt::blue)] { return file; });
+        viewer.account()->wallpapers()->configure([file = source("ThemeC/img29.jpg", Qt::green)] { return file; });
         QQmlApplicationEngine hostEngine, viewerEngine;
         auto setup = [](QQmlApplicationEngine &engine, Session &session) {
             engine.rootContext()->setContextProperty("session", &session);
@@ -865,6 +892,7 @@ private slots:
         QTRY_VERIFY(local->isExposed() && remote->isExposed());
         auto signIn = [&](QQuickWindow *window, Session &session, const QString &name, bool create) {
             click(window, "accountMode");
+            accountMenu(window, "accountLogin");
             auto fill = [window](const char *field, const QString &value) {
                 auto *item = window->findChild<QQuickItem *>(field);
                 return item && item->isVisible() && item->setProperty("text", value);
@@ -900,7 +928,42 @@ private slots:
         const auto call = "accountCall_" + host.account()->id();
         const auto remove = "accountRemove_" + viewer.account()->id();
         QTRY_VERIFY(deviceAction(remote->contentItem(), call));
+        QTRY_COMPARE(viewer.account()->wallpapers()->images().size(), 2);
+        QTRY_COMPARE(host.account()->wallpapers()->images().size(), 2);
+        QTRY_VERIFY(deviceAction(remote->contentItem(), "wallpaper_" + host.account()->id()) &&
+            !deviceAction(remote->contentItem(), "wallpaper_" + host.account()->id())->property("image").value<QImage>().isNull());
+        const auto ownNumber = viewer.account()->deviceNumber();
+        auto changeName = [&](const QString &id, const QString &name) {
+            selectAction(remote, "deviceDetails_" + id);
+            QTRY_VERIFY(remote->findChild<QObject *>("deviceDialog")->property("opened").toBool());
+            waitForLayout(remote);
+            auto *edit = remote->findChild<QQuickItem *>("deviceNameEditor");
+            QVERIFY(edit && edit->isVisible() && edit->setProperty("text", name));
+            if (id == host.account()->id()) preview(remote, "device-details.png");
+            click(remote, "saveDeviceName");
+            QTRY_VERIFY(!remote->findChild<QObject *>("deviceDialog")->property("visible").toBool());
+            viewer.clearNotice();
+        };
+        changeName(host.account()->id(), "工位电脑");
+        QTRY_COMPARE(host.account()->name(), "工位电脑");
+        changeName(viewer.account()->id(), "笔记本");
+        QTRY_COMPARE(viewer.account()->name(), "笔记本");
+        QCOMPARE(viewer.account()->deviceNumber(), ownNumber);
         preview(remote, "account-devices.png");
+        click(remote, "accountButton");
+        waitForLayout(remote);
+        preview(remote, "account-menu.png");
+        QTest::keyClick(remote, Qt::Key_Escape);
+        click(remote, "helpButton");
+        waitForLayout(remote);
+        preview(remote, "device-help.png");
+        selectAction(remote, "helpQuestion1");
+        QTest::keyClick(remote, Qt::Key_Escape);
+        settings(remote, "shareWallpaper");
+        QTRY_VERIFY(!host.account()->wallpapers()->images().contains(viewer.account()->id()));
+        click(remote, "shareWallpaper");
+        QTest::keyClick(remote, Qt::Key_Escape);
+        QTRY_COMPARE(host.account()->wallpapers()->images().size(), 2);
         selectAction(remote, call);
         QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Authorizing, 15000);
         auto *trust = local->findChild<QQuickItem *>("trustControl");
@@ -915,7 +978,7 @@ private slots:
         click(remote, "disconnect");
         QTRY_COMPARE(host.state(), Session::Idle);
         host.clearNotice();
-        click(local, "trustedTab");
+        accountMenu(local, "trustedTab");
         QTRY_VERIFY(deviceAction(local->contentItem(), "accountRevoke_" + viewer.account()->id()));
         preview(local, "account-trusted.png");
         click(local, "allDevicesTab");
@@ -932,14 +995,18 @@ private slots:
         QVERIFY(!trust->property("checked").toBool());
         click(local, "refuse");
         QTRY_COMPARE(viewer.state(), Session::Idle);
-        click(remote, "accountLogout");
+        const auto detail = "deviceDetails_" + viewer.account()->id();
+        accountMenu(remote, "accountLogout");
+        QTRY_VERIFY(!host.account()->devices().first().toMap()["online"].toBool());
+        selectAction(local, detail);
         QTRY_VERIFY(deviceAction(local->contentItem(), remove));
         host.clearNotice();
         preview(local, "account-offline.png");
         selectAction(local, remove);
         selectAction(local, remove);
-        QTRY_VERIFY(!deviceAction(local->contentItem(), remove));
-        click(local, "accountLogout");
+        QTRY_VERIFY(!deviceAction(local->contentItem(), detail));
+        QCOMPARE(host.account()->devices().size(), 1);
+        accountMenu(local, "accountLogout");
         QVERIFY(!host.account()->online());
     }
 
@@ -998,10 +1065,10 @@ private slots:
         local->resize(local->minimumSize());
         preview(local, "assist-minimum.png");
         QVERIFY(remote->findChild<QQuickItem *>("partnerId")->setProperty("text", grouped));
-        click(remote, "connectPartner");
-        QTRY_VERIFY(remote->findChild<QObject *>("verificationDialog")->property("opened").toBool());
+        QVERIFY(!remote->findChild<QQuickItem *>("submitAssist")->isEnabled());
         preview(remote, "verification.png");
         auto *code = remote->findChild<QQuickItem *>("partnerCode");
+        QVERIFY(code && code->isVisible() && code->isEnabled());
         QVERIFY(code->setProperty("text", host.account()->verificationCode()));
         click(remote, "submitAssist");
         QTRY_VERIFY(code->property("text").toString().isEmpty());

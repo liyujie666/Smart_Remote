@@ -30,7 +30,7 @@ Item {
         advanced = false
         serverMode = false
         accountMode = devicesPage
-        accountPanel.trusts = false
+        accountPanel.closeOverlays()
     }
     function showServer() {
         clearFields()
@@ -84,6 +84,9 @@ Item {
         function onStateChanged() {
             if (session.state !== Session.Idle) {
                 menu.close()
+                accountMenu.close()
+                addDevice.close()
+                accountPanel.closeOverlays()
                 preferences.close()
                 media.close()
                 admin.close()
@@ -108,7 +111,7 @@ Item {
         id: preferences
         updater: page.updater
         onAdminRequested: admin.open()
-        onTrustRequested: { page.home(true); accountPanel.trusts = true }
+        onTrustRequested: { page.home(true); accountPanel.showTrust() }
     }
     StreamSettings { id: media }
     DeviceBook {
@@ -125,7 +128,7 @@ Item {
     Rectangle {
         id: bar
         width: parent.width
-        height: page.compact ? 58 : 76
+        height: page.height < 565 ? 58 : 76
         color: "white"
         Rectangle { width: parent.width; anchors.bottom: parent.bottom; height: 1; color: "#e5eaf3" }
         Row {
@@ -143,55 +146,88 @@ Item {
                 font.weight: Font.DemiBold
             }
         }
-        Rectangle {
-            visible: page.idle && !page.advanced
-            anchors.centerIn: parent
-            width: 292; height: 46; radius: 14; color: "#eef2fa"
-            enabled: !session.account.busy
-            Row {
-                anchors.centerIn: parent
-                spacing: 4
-                RemoteButton {
-                    objectName: "accountMode"
-                    text: "我的设备"; symbol: "monitor"; width: 140; height: 38; font.pixelSize: 15
-                    kind: page.accountMode ? "primary" : "quiet"
-                    onClicked: page.home(true)
-                }
-                RemoteButton {
-                    objectName: "assistMode"
-                    text: "远程协助"; symbol: "partner"; width: 140; height: 38; font.pixelSize: 15
-                    kind: !page.accountMode ? "primary" : "quiet"
-                    onClicked: page.home(false)
-                    Rectangle {
-                        visible: session.account.assistanceEnabled
-                        x: 124; y: 16; width: 6; height: 6; radius: 3
-                        color: page.accountMode ? "#099b75" : "#62f5c3"
-                    }
+        component Tab: RemoteButton {
+            id: tab
+            required property bool selected
+            width: 110; height: bar.height; kind: "quiet"
+            font.pixelSize: 16; font.weight: selected ? Font.DemiBold : Font.Normal
+            ink: selected || hovered ? "#315df4" : "#5e6c85"
+            background: Item {
+                Rectangle {
+                    anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
+                    width: 96; height: 3; radius: 1.5
+                    color: tab.selected ? "#315df4" : tab.visualFocus ? "#acc1ff" : "transparent"
                 }
             }
         }
         Row {
             visible: page.idle && !page.advanced
-            anchors.right: parent.right; anchors.rightMargin: 22
+            anchors.centerIn: parent; spacing: 24
+            enabled: !session.account.busy
+            Tab {
+                objectName: "accountMode"; text: "我的设备"; symbol: "monitor"
+                selected: page.accountMode
+                onClicked: page.home(true)
+            }
+            Tab {
+                objectName: "assistMode"; text: "远程协助"; symbol: "partner"
+                selected: !page.accountMode
+                onClicked: page.home(false)
+                Rectangle {
+                    visible: session.account.assistanceEnabled
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    width: 6; height: 6; radius: 3; color: "#099b75"
+                }
+            }
+        }
+        component IconButton: RemoteButton {
+            id: icon
+            property string label
+            Accessible.name: label
+            ToolTip.text: label
+            ToolTip.delay: 450
+            ToolTip.visible: hovered && !down
+            width: 36; height: 36; iconSize: 21; kind: "quiet"
+            background: Rectangle {
+                radius: 18
+                color: icon.hovered || icon.symbol === "person" ? "#ebf1ff" : "transparent"
+                border.width: icon.visualFocus ? 2 : 0; border.color: "#81aeff"
+            }
+        }
+        Row {
+            visible: page.idle && !page.advanced
+            anchors.right: parent.right; anchors.rightMargin: page.width < 950 ? 22 : 36
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
-            Rectangle {
-                width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter
-                color: session.account.online ? "#0ba67e" : "#acb9ce"
+            IconButton {
+                objectName: "helpButton"; symbol: "help"; label: "使用帮助"
+                onClicked: page.helpRequested()
             }
-            Text {
-                width: Math.min(implicitWidth, page.width < 925 ? 88 : 135)
-                anchors.verticalCenter: parent.verticalCenter
-                elide: Text.ElideRight; textFormat: Text.PlainText
-                text: session.account.online ? session.account.user : session.account.busy ? "登录中…" : "未登录"
-                font.pixelSize: 14; color: "#465c7c"
-            }
-            RemoteButton {
-                objectName: "settingsButton"
-                text: "设置"; symbol: "gear"; kind: "quiet"
+            IconButton {
+                objectName: "settingsButton"; label: "设置"; symbol: "gear"
                 enabled: !session.account.busy
                 onClicked: menu.open()
+                Rectangle {
+                    visible: !!page.updater && page.updater.phase === Updater.Available
+                    width: 8; height: 8; radius: 4; x: 26; y: 4; color: "#305fee"
+                }
             }
+            Item {
+                width: 16; height: 36
+                Rectangle { anchors.centerIn: parent; width: 1; height: 20; color: "#dfe6f0" }
+            }
+            IconButton {
+                objectName: "accountButton"; label: "账户"; symbol: "person"; ink: "#305fee"
+                enabled: !session.account.busy
+                onClicked: accountMenu.open()
+            }
+        }
+        AccountMenu {
+            id: accountMenu
+            x: bar.width - width - (page.width < 950 ? 22 : 36); y: bar.height - 6
+            onLoginRequested: { page.home(true); accountPanel.openLogin() }
+            onTrustRequested: { page.home(true); accountPanel.showTrust() }
+            onAddRequested: addDevice.open()
         }
         Row {
             visible: page.advanced && page.idle
@@ -221,6 +257,10 @@ Item {
                 objectName: "deviceButton"; visible: !page.serverMode
                 text: "地址簿"; kind: "quiet"; onClicked: devices.open()
             }
+            IconButton {
+                objectName: "advancedHelp"; label: "使用帮助"; symbol: "help"
+                onClicked: page.helpRequested()
+            }
             RemoteButton {
                 objectName: "backHome"; text: "返回"; symbol: "back"; kind: "link"
                 onClicked: page.home(page.accountMode)
@@ -229,15 +269,53 @@ Item {
         Popup {
             id: menu; objectName: "settingsMenu"
             x: bar.width - width - 22; y: bar.height - 6
-            width: 202; height: menuColumn.implicitHeight + 16
-            padding: 8; focus: true; modal: true
+            width: 248; height: menuColumn.implicitHeight + 16
+            padding: 8; focus: true; modal: true; dim: false
             background: Rectangle { color: "white"; radius: 14; border.color: "#d6e2f5" }
             Overlay.modal: Rectangle { color: "#19182c54" }
             component Option: RemoteButton {
-                width: 186; height: 42; font.pixelSize: 15; kind: "quiet"
+                id: option
+                width: 232; height: 40; font.pixelSize: 14; kind: "quiet"
+                contentItem: Item {
+                    Text {
+                        anchors.left: parent.left; anchors.leftMargin: 7; anchors.verticalCenter: parent.verticalCenter
+                        text: option.text; font: option.font
+                        color: option.hovered || option.kind === "link" ? "#305fee" : "#344664"
+                    }
+                    Glyph {
+                        anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                        width: 15; name: "right"
+                    }
+                }
             }
             Column {
                 id: menuColumn; spacing: 2
+                Switch {
+                    id: shareWallpaper
+                    objectName: "shareWallpaper"
+                    width: 232; height: 42; font.pixelSize: 14; palette.highlight: "#305fee"
+                    text: "向同账号设备显示本机壁纸"
+                    checked: session.account.wallpapers.enabled
+                    onClicked: session.account.wallpapers.enabled = checked
+                    contentItem: Text {
+                        leftPadding: 7; text: shareWallpaper.text; font: shareWallpaper.font
+                        color: "#344664"; verticalAlignment: Text.AlignVCenter
+                    }
+                    indicator: Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 11; anchors.verticalCenter: parent.verticalCenter
+                        width: 34; height: 20; radius: 10
+                        color: shareWallpaper.checked ? "#305fee" : "#99a6ba"
+                        border.width: shareWallpaper.visualFocus ? 2 : 0; border.color: "#81aeff"
+                        Rectangle {
+                            x: shareWallpaper.checked ? 17 : 3; y: 3
+                            width: 14; height: 14; radius: 7; color: "white"
+                        }
+                    }
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: "仅同步主屏壁纸缩略图。关闭后，登录时清除当前账号保存的本机封面。"
+                }
+                Rectangle { width: 232; height: 1; color: "#e1e8f4" }
                 Option {
                     objectName: "generalButton"; text: "常规设置"
                     onClicked: { menu.close(); preferences.show(text) }
@@ -254,9 +332,17 @@ Item {
                     objectName: "advancedButton"; text: "高级连接"
                     onClicked: { menu.close(); page.changeMode(false) }
                 }
-                Rectangle { width: 186; height: 1; color: "#e1e8f4" }
+                Rectangle { width: 232; height: 1; color: "#e1e8f4" }
                 Option {
                     objectName: "updateButton"; text: "检查更新"; enabled: !!page.updater
+                    visible: !offer.visible
+                    onClicked: { menu.close(); page.updateRequested() }
+                }
+                Option {
+                    id: offer; objectName: "updateOffer"
+                    visible: !!page.updater && page.updater.phase === Updater.Available
+                    kind: "link"
+                    text: visible ? "新版本  v" + page.updater.version : ""
                     onClicked: { menu.close(); page.updateRequested() }
                 }
                 Option {
@@ -282,22 +368,23 @@ Item {
     Item {
         id: cards
         width: Math.min(1050, page.width - (page.width < 988 ? 52 : 80))
-        height: Math.min(526, page.height - (page.compact ? 130 : 172))
+        height: Math.min(page.accountMode && page.idle && !page.advanced ? page.height : 526,
+                         page.height - bar.height - 2 * anchors.topMargin)
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: page.compact ? 4 : 15
+        anchors.top: bar.bottom
+        anchors.topMargin: page.height < 565 ? 20 : 32
 
         AccountPanel {
             id: accountPanel
             anchors.fill: parent
             visible: page.idle && !page.advanced && page.accountMode
-            pad: page.pad
             onServerRequested: page.showServer()
+            onAccountRequested: accountMenu.open()
         }
         AssistPanel {
             anchors.fill: parent
             visible: page.idle && !page.advanced && !page.accountMode
-            onLoginRequested: page.home(true)
+            onLoginRequested: { page.home(true); accountPanel.openLogin() }
         }
         ServerPanel {
             anchors.fill: parent
@@ -724,65 +811,17 @@ Item {
             }
         }
     }
-    Item {
-        anchors.top: cards.bottom
-        anchors.left: cards.left
-        anchors.right: cards.right
-        height: page.compact ? 56 : 64
-        Row {
-            id: connectionHint
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-            Glyph { name: "shield"; width: 17; ink: "#62779a"; anchors.verticalCenter: parent.verticalCenter }
-            Note {
-                font.pixelSize: 13
-                text: session.accountSession ? session.routeLabel + "  ·  加密传输  ·  " +
-                          (page.assistance ? "远程协助" : session.trustedPeer ? "已授权免确认控制" : "同账号连接") :
-                      page.idle && !page.advanced ? "自动连接  ·  局域网直连 → P2P 打洞 → 服务器中继" :
-                      page.idle && page.serverMode ? "高级连接  ·  服务器证书校验" :
-                      (page.relayMode ? "自建中继" : "局域网直连") + "  ·  加密传输  ·  每次连接均需确认"
-            }
-        }
-        Note {
-            anchors.left: connectionHint.right
-            anchors.leftMargin: 16
-            anchors.right: footerActions.left
-            anchors.rightMargin: 6
-            anchors.verticalCenter: parent.verticalCenter
-            horizontalAlignment: Text.AlignRight
-            elide: Text.ElideMiddle
-            font.pixelSize: 13
-            text: session.streamInfo + "    /    v" + Qt.application.version
-        }
-        Row {
-            id: footerActions
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
-            Rectangle {
-                objectName: "adminBadge"
-                visible: session.elevated
-                width: 96; height: 30; radius: 10; color: "#ffedce"
-                anchors.verticalCenter: parent.verticalCenter
-                Note {
-                    anchors.centerIn: parent; color: "#874406"
-                    font.weight: Font.DemiBold; font.pixelSize: 13; text: "管理员模式"
-                }
-            }
-            RemoteButton {
-                objectName: "updateOffer"
-                visible: page.idle && !!page.updater && page.updater.phase === Updater.Available
-                kind: "link"; font.pixelSize: 13; height: 32
-                text: visible ? "新版本  v" + page.updater.version : ""
-                onClicked: page.updateRequested()
-            }
-            RemoteButton {
-                objectName: "helpButton"
-                visible: page.idle
-                symbol: "help"; text: "使用帮助"; kind: "quiet"
-                iconSize: 16; font.pixelSize: 13
-                onClicked: page.helpRequested()
-            }
+    Popup {
+        id: addDevice
+        anchors.centerIn: parent; modal: true; focus: true; width: 370; height: 216; padding: 26
+        background: Rectangle { color: "white"; radius: 17 }
+        Overlay.modal: Rectangle { color: "#4410203b" }
+        Column {
+            width: parent.width; spacing: 18
+            Heading { text: "添加设备"; font.pixelSize: 19 }
+            Note { width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.4
+                   text: "在另一台电脑打开 Smart Remote，登录同一账号，设备就会自动出现在这里。" }
+            RemoteButton { anchors.right: parent.right; text: "知道了"; height: 38; onClicked: addDevice.close() }
         }
     }
 }

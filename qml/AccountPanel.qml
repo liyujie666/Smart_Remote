@@ -1,394 +1,254 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import SmartRemote 1.0
 
 Item {
     id: panel
-    required property real pad
     readonly property var account: session.account
     readonly property bool online: account.online
-    readonly property bool compact: height - pad * 2 < 415
-    readonly property int fieldHeight: compact ? 42 : 48
-    signal serverRequested()
+    property bool loginVisible: false
     property bool creating: false
-    property bool trusts: false
-    property string removing: ""
-
+    signal serverRequested()
+    signal accountRequested()
+    function openLogin() {
+        loginVisible = true
+        user.forceActiveFocus()
+    }
+    function showTrust() { trusted.open() }
+    function closeOverlays() { trusted.close(); details.close() }
     function submit() {
-        if (!visible || online || account.busy) return
-        account.login(account.server, account.pin,
-                      user.text.trim(), password.text, device.text.trim(), creating)
+        if (!visible || online || account.busy || !loginVisible) return
+        account.login(account.server, account.pin, user.text.trim(), password.text, device.text.trim(), creating)
         password.clear()
         password.revealed = false
     }
-    // Account fields share a notification signal with login errors. Restore
-    // saved values once so validation feedback cannot overwrite user edits.
     Component.onCompleted: {
         user.text = account.user
         device.text = account.name || session.machine
     }
     onOnlineChanged: {
-        trusts = false
-        removing = ""
+        closeOverlays()
         creating = false
+        if (!online && account.error) loginVisible = true
+        if (online) {
+            loginVisible = false
+            user.text = account.user
+        }
+        device.text = account.name || session.machine
     }
     onVisibleChanged: {
         if (!visible) {
-            removing = ""
+            closeOverlays()
             password.clear()
             password.revealed = false
         }
     }
-    onTrustsChanged: removing = ""
-    Timer { id: clearRemoval; interval: 4500; onTriggered: panel.removing = "" }
 
-    component LabelText: Text {
-        color: "#344664"
-        font.pixelSize: 14
-        textFormat: Text.PlainText
+    component Label: Text {
+        color: "#5e6c85"; font.pixelSize: 14; textFormat: Text.PlainText
     }
-    component Heading: LabelText {
-        color: "#172541"
-        font.weight: Font.DemiBold
-        font.pixelSize: 25
+    component Heading: Label {
+        color: "#172541"; font.pixelSize: 20; font.weight: Font.DemiBold
     }
-    component Field: Entry {
-        width: parent.width
-        height: panel.fieldHeight
-        font.pixelSize: 15
-    }
-    Rectangle {
-        id: connection
-        visible: !panel.online && !panel.trusts
-        enabled: !panel.account.busy
-        width: Math.round((parent.width - 24) * 0.48)
-        height: parent.height
-        radius: 21
-        border.color: "#d4e2fc"
-        gradient: Gradient {
-            GradientStop { position: 0; color: "#e5eeff" }
-            GradientStop { position: 1; color: "#eef4ff" }
+    TrustedDevices { id: trusted }
+    DeviceDetails { id: details }
+    Column {
+        anchors.centerIn: parent
+        visible: !panel.online && !panel.loginVisible
+        spacing: 20
+        Glyph {
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: "monitor"; width: 48; weight: 1.35; ink: "#315df4"
         }
-        Item {
-            anchors.fill: parent
-            anchors.margins: panel.pad
-            Heading { id: heading; text: "随时连接自己的电脑" }
-            LabelText {
-                id: hint
-                anchors.top: heading.bottom
-                anchors.topMargin: 8
-                width: parent.width; wrapMode: Text.Wrap
-                text: "两台电脑登录同一账号，选择在线设备即可连接。"
-                color: "#5f718d"
-            }
-            Image {
-                anchors.top: hint.bottom
-                anchors.bottom: serverForm.top
-                anchors.margins: 10
-                width: parent.width
-                source: "devices.svg"
-                sourceSize: Qt.size(1075, 490)
-                fillMode: Image.PreserveAspectFit
-            }
-            Column {
-                id: serverForm
-                anchors.bottom: parent.bottom
-                width: parent.width
-                spacing: panel.compact ? 8 : 14
-                Row {
-                    spacing: 9
-                    Glyph { name: "network"; width: 19; ink: "#315fe7" }
-                    LabelText { text: "自动选择局域网、P2P 或服务器中继" }
-                }
-                Row {
-                    spacing: 9
-                    Glyph { name: "shield"; width: 19; ink: "#315fe7" }
-                    LabelText { text: "端到端加密，免确认权限可随时撤销" }
-                }
-                RemoteButton {
-                    objectName: "serverShortcut"
-                    x: -14; kind: "link"
-                    text: panel.account.server === panel.account.defaultServer &&
-                          panel.account.pin === panel.account.defaultPin ? "内置服务器  ·  更改" : "自定义服务器  ·  更改"
-                    onClicked: panel.serverRequested()
-                }
-            }
+        Heading { text: "登录后查看你的设备"; font.pixelSize: 18 }
+        RemoteButton {
+            anchors.horizontalCenter: parent.horizontalCenter
+            objectName: "openAccount"
+            text: "打开账户"; height: 40; width: 112; font.pixelSize: 15
+            onClicked: panel.accountRequested()
         }
     }
     Rectangle {
-        visible: connection.visible
-        anchors.left: connection.right
-        anchors.leftMargin: 24
-        anchors.right: parent.right
-        height: parent.height
-        radius: 21; border.color: "#dee5f0"
+        visible: !panel.online && panel.loginVisible
+        anchors.centerIn: parent
+        color: "white"; radius: 16; border.color: "#e1e6f0"
+        width: 430; height: Math.min(410, panel.height)
         Item {
-            anchors.fill: parent
-            anchors.margins: panel.pad
+            anchors.fill: parent; anchors.margins: 26
             enabled: !panel.account.busy
             Heading { text: panel.creating ? "注册账号" : "登录账号" }
             RemoteButton {
                 objectName: "accountToggle"
                 anchors.right: parent.right
-                text: panel.creating ? "已有账号，去登录" : "注册新账号"
-                kind: "link"
+                text: panel.creating ? "去登录" : "注册新账号"; kind: "link"
                 onClicked: {
                     panel.creating = !panel.creating
-                    password.clear()
-                    password.revealed = false
-                    user.forceActiveFocus()
+                    password.clear(); password.revealed = false; user.forceActiveFocus()
                 }
             }
             Column {
-                id: credentials
-                width: parent.width
-                y: panel.compact ? 46 : 62
-                spacing: panel.compact ? 5 : 9
-                LabelText { text: "账号" }
-                Field {
-                    id: user
-                    objectName: "accountUser"
-                    Accessible.name: "账号"
-                    maximumLength: 32
-                    placeholderText: "3–32 位，支持字母、数字和 _ . -"
+                y: 48; width: parent.width; spacing: 8
+                Label { text: "账号" }
+                Entry {
+                    id: user; objectName: "accountUser"; Accessible.name: "账号"
+                    width: parent.width; height: 42; font.pixelSize: 15
+                    maximumLength: 32; placeholderText: "3–32 位，支持字母、数字和 _ . -"
                     onAccepted: password.forceActiveFocus()
                 }
-                Item { width: 1; height: 1 }
-                LabelText { text: "密码" }
-                Field {
-                    id: password
-                    objectName: "accountPassword"
-                    Accessible.name: "密码"
-                    secret: true; secretLabel: "密码"
-                    maximumLength: 128
+                Label { text: "密码" }
+                Entry {
+                    id: password; objectName: "accountPassword"; Accessible.name: "密码"
+                    width: parent.width; height: 42; font.pixelSize: 15
+                    secret: true; secretLabel: "密码"; maximumLength: 128
                     placeholderText: "10–128 个字符"
                     inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
                     onAccepted: device.text.trim() ? panel.submit() : device.forceActiveFocus()
                 }
-                Item { width: 1; height: 1 }
-                LabelText { text: "本机名称" }
-                Field {
-                    id: device
-                    objectName: "accountName"
-                    Accessible.name: "本机名称"
-                    font.family: "Microsoft YaHei UI"
-                    maximumLength: 48
-                    placeholderText: "例如  实验室电脑"
-                    symbol: "monitor"
+                Label { text: "本机名称" }
+                Entry {
+                    id: device; objectName: "accountName"; Accessible.name: "本机名称"
+                    width: parent.width; height: 42; font.pixelSize: 15; font.family: "Microsoft YaHei UI"
+                    maximumLength: 48; placeholderText: "例如  实验室电脑"; symbol: "monitor"
                     onAccepted: panel.submit()
                 }
-            }
-            LabelText {
-                anchors.top: credentials.bottom
-                anchors.bottom: submitButton.top
-                verticalAlignment: Text.AlignVCenter
-                width: parent.width
-                wrapMode: Text.Wrap
-                elide: Text.ElideRight
-                color: "#bd3943"; font.pixelSize: 13
-                text: panel.account.error
+                Label {
+                    text: panel.account.error; width: parent.width; wrapMode: Text.Wrap
+                    color: "#bd3943"; font.pixelSize: 13
+                }
             }
             Row {
-                id: submitButton
-                width: parent.width
-                anchors.bottom: parent.bottom
-                spacing: 8
+                width: parent.width; anchors.bottom: parent.bottom; spacing: 12
                 RemoteButton {
-                    objectName: "accountSubmit"
-                    width: parent.width - (localTrust.visible ? localTrust.width + parent.spacing : 0)
-                    height: panel.compact ? 44 : 50
-                    text: panel.account.busy ? "正在验证…" : panel.creating ? "注册并登录" : "登录"
-                    onClicked: panel.submit()
+                    objectName: "serverShortcut"; kind: "quiet"; height: 40; width: 130
+                    text: panel.account.server === panel.account.defaultServer &&
+                          panel.account.pin === panel.account.defaultPin ? "内置服务器" : "自定义服务器"
+                    onClicked: panel.serverRequested()
                 }
                 RemoteButton {
-                    id: localTrust
-                    objectName: "localTrust"
-                    visible: panel.account.trustedDevices.length > 0
-                    text: "管理本机授权"; kind: "quiet"
-                    anchors.verticalCenter: parent.verticalCenter
-                    onClicked: {
-                        password.clear()
-                        password.revealed = false
-                        panel.trusts = true
+                    objectName: "accountSubmit"; height: 40; width: 236
+                    text: panel.account.busy ? "登录中…" : panel.creating ? "注册并登录" : "登录"
+                    onClicked: panel.submit()
+                }
+            }
+        }
+    }
+
+    GridView {
+        id: grid
+        objectName: "accountList"
+        visible: panel.online
+        anchors.fill: parent
+        clip: true; boundsBehavior: Flickable.StopAtBounds
+        readonly property int gap: 22
+        readonly property int columns: Math.max(2, Math.floor((width + gap) / 386))
+        readonly property int cardWidth: Math.floor((width - gap * (columns - 1) - 6) / columns)
+        readonly property int pictureHeight: Math.min(Math.round(cardWidth * 9 / 16), height - 98)
+        cellWidth: Math.floor((width - 6) / columns)
+        cellHeight: pictureHeight + 86 + gap
+        model: panel.account.devices
+        ScrollBar.vertical: ScrollBar { policy: grid.contentHeight > grid.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        delegate: Item {
+            id: holder
+            required property var modelData
+            required property int index
+            readonly property bool self: modelData.id === panel.account.id
+            readonly property bool available: modelData.online && !modelData.busy
+            readonly property bool laptop: /笔记本|laptop|notebook/i.test(modelData.name)
+            readonly property string icon: laptop ? "laptop" : "monitor"
+            readonly property var image: panel.account.wallpapers.images[modelData.id]
+            width: grid.cellWidth; height: grid.cellHeight
+            Rectangle {
+                id: card
+                x: 2 + (holder.index % grid.columns) * (grid.gap / grid.columns)
+                y: 2
+                width: grid.cardWidth; height: grid.pictureHeight + 86
+                radius: 16; color: "white"
+                Rectangle {
+                    anchors.fill: parent; anchors.topMargin: 4; anchors.bottomMargin: -3
+                    z: -1; color: "#071a3454"; radius: 16
+                }
+                DeviceCover {
+                    id: photo; objectName: "wallpaper_" + holder.modelData.id
+                    width: parent.width; height: grid.pictureHeight
+                    image: holder.image || null
+                    opacity: holder.modelData.online ? 1 : 0.55
+                    Glyph {
+                        visible: !holder.image; anchors.centerIn: parent
+                        name: holder.icon; width: 54; weight: 1.3; ink: "#7588aa"
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent; radius: 16; color: "transparent"
+                    border.color: "#1917355f"
+                }
+                Item {
+                    anchors.top: photo.bottom; anchors.bottom: parent.bottom; width: parent.width
+                    Rectangle {
+                        id: iconTile
+                        x: 20; anchors.verticalCenter: parent.verticalCenter
+                        width: 42; height: 42; radius: 12; color: "#f3f5f9"
+                        Glyph { anchors.centerIn: parent; name: holder.icon; width: 23; ink: "#384863" }
+                    }
+                    Item {
+                        x: iconTile.x + iconTile.width + 12
+                        width: (connectButton.visible ? connectButton.x : more.x) - x - 10
+                        anchors.verticalCenter: parent.verticalCenter; height: 43
+                        Label {
+                            id: title
+                            text: holder.modelData.name
+                            width: Math.min(implicitWidth, parent.width - (holder.self ? 50 : 0))
+                            elide: Text.ElideMiddle; font.pixelSize: 17; font.weight: Font.DemiBold; color: "#15233f"
+                            ToolTip.visible: hover.hovered && truncated
+                            ToolTip.text: text
+                            HoverHandler { id: hover }
+                        }
+                        Rectangle {
+                            visible: holder.self; anchors.left: title.right; anchors.leftMargin: 8
+                            anchors.verticalCenter: title.verticalCenter
+                            width: 39; height: 21; radius: 5; color: "#eff2f7"
+                            Label { anchors.centerIn: parent; text: "本机"; font.pixelSize: 12 }
+                        }
+                        Row {
+                            anchors.bottom: parent.bottom; spacing: 6
+                            Rectangle {
+                                width: 7; height: 7; radius: 4
+                                color: holder.modelData.busy ? "#e89116" : holder.modelData.online ? "#0bb383" : "#9caac0"
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Label {
+                                font.pixelSize: 13
+                                text: holder.modelData.busy ? "忙碌" : holder.modelData.online ? "在线" : "离线"
+                            }
+                        }
+                    }
+                    RemoteButton {
+                        id: connectButton
+                        objectName: "accountCall_" + holder.modelData.id
+                        visible: !holder.self && holder.available
+                        anchors.right: more.left; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                        text: "连接"; width: 80; height: 38; font.pixelSize: 15
+                        onClicked: panel.account.call(holder.modelData.id)
+                    }
+                    RemoteButton {
+                        id: more
+                        objectName: "deviceDetails_" + holder.modelData.id
+                        anchors.right: parent.right; anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 36; height: 36; kind: "quiet"
+                        Accessible.name: holder.modelData.name + " 设备详情"
+                        ToolTip.visible: hovered; ToolTip.text: "设备详情"
+                        contentItem: Glyph { name: "more"; weight: 3.2; ink: more.ink }
+                        onClicked: details.show(holder.modelData)
                     }
                 }
             }
         }
     }
-    Rectangle {
-        visible: panel.online || panel.trusts
-        anchors.fill: parent
-        border.color: "#dee5f0"
-        radius: 21
-        Item {
-            anchors.fill: parent
-            anchors.margins: panel.pad
-            Row {
-                id: tabs
-                spacing: 12
-                RemoteButton {
-                    objectName: "allDevicesTab"
-                    text: panel.online ? "我的设备" : "返回登录"
-                    kind: panel.trusts ? "quiet" : "primary"
-                    height: 38; font.pixelSize: 15
-                    onClicked: panel.trusts = false
-                }
-                RemoteButton {
-                    objectName: "trustedTab"
-                    text: "受信任设备  " + panel.account.trustedDevices.length
-                    kind: panel.trusts ? "primary" : "quiet"
-                    height: 38; font.pixelSize: 15
-                    onClicked: panel.trusts = true
-                }
-            }
-            LabelText {
-                visible: panel.online
-                anchors.left: tabs.right
-                anchors.leftMargin: 24
-                anchors.right: logout.left
-                anchors.rightMargin: 6
-                anchors.verticalCenter: tabs.verticalCenter
-                color: "#516687"
-                text: panel.account.user + "   ·   " + (panel.account.deviceNumber ? "设备 ID  " +
-                      panel.account.deviceNumber.replace(/(\d{3})(\d{3})(\d{3})/, "$1 $2 $3") : "兼容模式")
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideMiddle
-            }
-            RemoteButton {
-                id: logout
-                objectName: "accountLogout"
-                visible: panel.online
-                anchors.right: parent.right
-                anchors.verticalCenter: tabs.verticalCenter
-                text: "退出登录"; kind: "quiet"
-                onClicked: panel.account.logout()
-            }
-            LabelText {
-                id: summary
-                anchors.top: tabs.bottom
-                anchors.topMargin: panel.compact ? 12 : 18
-                width: parent.width
-                text: panel.trusts ? "这些设备已获准免确认控制本机。撤销后，下次连接需重新确认。" :
-                      "在另一台电脑登录同一账号即可加入列表。首次连接需要被控端确认。"
-                color: "#5f718d"
-            }
-            ListView {
-                id: list
-                objectName: "accountList"
-                anchors.top: summary.bottom
-                anchors.topMargin: panel.compact ? 12 : 18
-                anchors.bottom: status.top
-                anchors.bottomMargin: 8
-                width: parent.width
-                clip: true
-                spacing: 6
-                model: panel.trusts ? panel.account.trustedDevices : panel.account.devices
-                ScrollBar.vertical: ScrollBar {}
-                LabelText {
-                    anchors.centerIn: parent
-                    visible: !list.count
-                    color: "#5f718d"
-                    text: panel.trusts ? "尚未授权任何设备免确认控制本机" : "正在同步设备…"
-                }
-                delegate: Rectangle {
-                    id: row
-                    required property var modelData
-                    readonly property bool self: modelData.id === panel.account.id
-                    readonly property bool trusted: panel.trusts || !!modelData.trusted
-                    width: list.width - 14
-                    height: panel.compact ? 72 : 82
-                    color: self ? "#edf4ff" : "#f6f8fc"
-                    radius: 13
-                    Glyph {
-                        name: panel.trusts ? "shield" : "monitor"
-                        ink: "#3560d8"; width: 25
-                        x: 20; anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Column {
-                        x: 62
-                        width: parent.width - (panel.trusts ? 210 : 470)
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 4
-                        LabelText {
-                            width: parent.width
-                            elide: Text.ElideMiddle
-                            text: row.modelData.name + (row.self ? "   ·   本机" : "")
-                            font.weight: Font.DemiBold
-                            font.pixelSize: 16
-                            color: "#172541"
-                        }
-                        LabelText {
-                            width: parent.width
-                            elide: Text.ElideMiddle
-                            text: (panel.trusts ? row.modelData.user + "    " : "") +
-                                  (row.modelData.administrator ? "管理员授权    " : row.trusted ? "普通授权    " : "") +
-                                  "身份尾号  " + row.modelData.id.slice(-12)
-                            color: "#5f718d"; font.pixelSize: 13
-                        }
-                    }
-                    Row {
-                        visible: !panel.trusts
-                        x: parent.width - 388
-                        spacing: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        Rectangle {
-                            width: 8; height: 8; radius: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: row.modelData.busy ? "#e59227" : row.modelData.online ? "#0ba67e" : "#9caac0"
-                        }
-                        LabelText {
-                            text: row.modelData.busy ? "忙碌" : row.modelData.online ? "在线" : "离线"
-                            color: row.modelData.busy ? "#9c5c0b" : row.modelData.online ? "#08795e" : "#637492"
-                        }
-                    }
-                    Row {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 16
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 8
-                        RemoteButton {
-                            objectName: "accountRevoke_" + row.modelData.id
-                            visible: row.trusted
-                            text: "撤销授权"; kind: "cancel"
-                            height: 36; font.pixelSize: 14
-                            onClicked: panel.account.revoke(row.modelData.id)
-                        }
-                        RemoteButton {
-                            objectName: "accountRemove_" + row.modelData.id
-                            visible: !panel.trusts && !row.self && !row.modelData.online
-                            text: panel.removing === row.modelData.id ? "确认移除" : "移除"
-                            kind: panel.removing === row.modelData.id ? "cancel" : "quiet"
-                            height: 36; font.pixelSize: 14
-                            onClicked: {
-                                if (panel.removing === row.modelData.id) {
-                                    panel.removing = ""
-                                    panel.account.remove(row.modelData.id)
-                                } else {
-                                    panel.removing = row.modelData.id
-                                    clearRemoval.restart()
-                                }
-                            }
-                        }
-                        RemoteButton {
-                            objectName: "accountCall_" + row.modelData.id
-                            visible: !panel.trusts && !row.self
-                            enabled: !!row.modelData.online && !row.modelData.busy
-                            text: "远程控制"; height: 36; width: 106; font.pixelSize: 14
-                            onClicked: panel.account.call(row.modelData.id)
-                        }
-                    }
-                }
-            }
-            LabelText {
-                id: status
-                anchors.bottom: parent.bottom
-                width: parent.width
-                color: panel.account.error ? "#bd3943" : "#617593"
-                font.pixelSize: 13
-                text: panel.account.error || (panel.trusts ? "免确认授权不含系统声音。请仅信任自己管理的设备。" :
-                      "在本机选择「受信任设备」可查看或撤销无人值守授权。")
-                wrapMode: Text.Wrap
-            }
-        }
+    Label {
+        visible: panel.online && (panel.account.error || !grid.count)
+        anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
+        text: panel.account.error || "正在同步设备…"
+        color: panel.account.error ? "#bd3943" : "#5e6c85"
     }
 }

@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "codec.h"
 #include "desktopview.h"
+#include "devicecover.h"
 #include "session.h"
 #include "systemtray.h"
 #include "updater.h"
@@ -63,6 +64,7 @@ int main(int argc, char *argv[])
     QGuiApplication::setWindowIcon(QIcon(":/qml/mark.svg"));
     QQuickStyle::setStyle("Basic");
     qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
+    qmlRegisterType<DeviceCover>("SmartRemote", 1, 0, "DeviceCover");
     qmlRegisterUncreatableType<Session>("SmartRemote", 1, 0, "Session", "Application session");
     qmlRegisterUncreatableType<Updater>("SmartRemote", 1, 0, "Updater", "Application updater");
     const bool check = app.arguments().contains("--self-test");
@@ -111,7 +113,7 @@ int main(int argc, char *argv[])
     engine.setInitialProperties({{"visible", !check},
                                  {"updater", QVariant::fromValue(&updater)},
                                  {"width", qBound(858, area.width() - 36, 1060)},
-                                 {"height", qBound(540, area.height() - 56, 700)}});
+                                 {"height", qBound(540, area.height() - 56, 580)}});
     engine.rootContext()->setContextProperty("session", &session);
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) return 1;

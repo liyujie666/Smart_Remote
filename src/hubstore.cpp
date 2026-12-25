@@ -1,4 +1,5 @@
 #include "hubstore.h"
+#include <QCryptographicHash>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -100,7 +101,15 @@ bool HubStore::open(const QString &legacyFile, OpenMode mode)
     }
     users.clear();
     db.setDatabaseName(path);
-    return db.open() && load() && (mode == OpenMode::CreateOrImport || !users.isEmpty());
+    if (!db.open() || !load() || (mode != OpenMode::CreateOrImport && users.isEmpty())) return false;
+    // Optional extension of the existing account database. Verification must
+    // also work on a pre-0.9 database without changing a single byte.
+    if (mode == OpenMode::Verify) return true;
+    QSqlQuery q(db);
+    return q.exec("CREATE TABLE IF NOT EXISTS device_covers (username TEXT NOT NULL, identity TEXT NOT NULL,"
+                  " tag TEXT NOT NULL, jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 4 AND 40960),"
+                  " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
+                  " REFERENCES user_devices(username,identity) ON DELETE CASCADE)");
 }
 
 bool HubStore::initialize()
@@ -229,6 +238,54 @@ bool HubStore::remove(const QString &user, const QString &id)
     if (!q.exec() || q.numRowsAffected() != 1) return false;
     users[user].devices.remove(id);
     return true;
+}
+
+bool HubStore::renameDevice(const QString &user, const QString &id, const QString &name)
+{
+    if (!validName(name) || !users.value(user).devices.contains(id)) return false;
+    QSqlQuery q(db);
+    if (!q.prepare("UPDATE user_devices SET name=? WHERE username=? AND identity=?")) return false;
+    q.addBindValue(name);
+    q.addBindValue(user);
+    q.addBindValue(id);
+    if (!q.exec() || q.numRowsAffected() != 1) return false;
+    users[user].devices[id] = name;
+    return true;
+}
+
+QMap<QString, QString> HubStore::coverTags(const QString &user) const
+{
+    QSqlQuery q(db);
+    QMap<QString, QString> tags;
+    if (!q.prepare("SELECT identity,tag FROM device_covers WHERE username=?")) return {};
+    q.addBindValue(user);
+    if (!q.exec()) return {};
+    while (q.next()) tags.insert(q.value(0).toString(), q.value(1).toString());
+    return tags;
+}
+
+QByteArray HubStore::cover(const QString &user, const QString &id) const
+{
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT jpeg FROM device_covers WHERE username=? AND identity=?")) return {};
+    q.addBindValue(user);
+    q.addBindValue(id);
+    return q.exec() && q.next() ? q.value(0).toByteArray() : QByteArray{};
+}
+
+bool HubStore::setCover(const QString &user, const QString &id, const QByteArray &jpeg)
+{
+    if (!users.value(user).devices.contains(id) || jpeg.size() > 40960) return false;
+    QSqlQuery q(db);
+    if (!q.prepare(jpeg.isEmpty() ? "DELETE FROM device_covers WHERE username=? AND identity=?" :
+        "INSERT OR REPLACE INTO device_covers(username,identity,tag,jpeg) VALUES(?,?,?,?)")) return false;
+    q.addBindValue(user);
+    q.addBindValue(id);
+    if (!jpeg.isEmpty()) {
+        q.addBindValue(hex(QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256)));
+        q.addBindValue(jpeg);
+    }
+    return q.exec();
 }
 
 void HubStore::log(bool security, const QString &event, const QString &actor, const QString &target)

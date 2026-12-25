@@ -21,6 +21,10 @@ public:
     bool enroll(const QString &user, const AccountRecord &record, const QString &id,
                 const QString &installation, QString &number);
     bool remove(const QString &user, const QString &id);
+    bool renameDevice(const QString &user, const QString &id, const QString &name);
+    QMap<QString, QString> coverTags(const QString &user) const;
+    QByteArray cover(const QString &user, const QString &id) const;
+    bool setCover(const QString &user, const QString &id, const QByteArray &jpeg);
     void log(bool security, const QString &event, const QString &actor, const QString &target = {});
 private:
     bool import(const QString &file);

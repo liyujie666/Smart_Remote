@@ -14,6 +14,12 @@
 namespace {
 QString hex(const QByteArray &bytes) { return QString::fromLatin1(bytes.toHex()); }
 constexpr int LineLimit = 65536;
+bool validName(const QString &name)
+{
+    static const QRegularExpression unsafe(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>&])");
+    return !name.isEmpty() && name.size() <= 48 && name == name.trimmed()
+        && name.isValidUtf16() && !unsafe.match(name).hasMatch();
+}
 bool validNumber(const QString &value)
 {
     static const QRegularExpression digits(R"(\A[1-9][0-9]{8}\z)");
@@ -61,6 +67,8 @@ Account::Account(Session &session, const QString &profile) : m_session(session),
         m_server = defaultServer();
 #endif
     connect(&m_session, &Session::stateChanged, this, &Account::syncAvailability);
+    connect(&m_wallpapers, &Wallpapers::send, this, &Account::send);
+    connect(&m_wallpapers, &Wallpapers::warning, &session, &Session::inform);
     connect(&m_countdown, &QTimer::timeout, this, [this] {
         if (m_codeDeadline.hasExpired()) resetCode();
         else emit countdownChanged();
@@ -89,7 +97,8 @@ QVariantList Account::devices() const
         list.append(device);
     }
     const auto rank = [this](const QVariantMap &d) {
-        return d["id"].toString() == m_id ? 0 : d["online"].toBool() ? 1 : 2;
+        if (d["id"].toString() == m_id) return 3;
+        return !d["online"].toBool() ? 2 : d["busy"].toBool() ? 1 : 0;
     };
     std::sort(list.begin(), list.end(), [rank](const QVariant &a, const QVariant &b) {
         const auto left = a.toMap(), right = b.toMap();
@@ -99,6 +108,34 @@ QVariantList Account::devices() const
         return left["id"].toString() < right["id"].toString();
     });
     return list;
+}
+
+QVariantList Account::trustedDevices() const
+{
+    auto grants = m_profiles.grants(!online());
+    if (!online()) return grants;
+    for (auto &v : grants) {
+        auto grant = v.toMap();
+        for (const auto &item : m_devices) {
+            const auto row = item.toMap();
+            if (row["id"] == grant["id"]) {
+                grant["name"] = row["name"];
+                v = grant;
+                break;
+            }
+        }
+    }
+    return grants;
+}
+
+void Account::renameDevice(const QString &id, QString name)
+{
+    name = name.trimmed();
+    if (!m_deviceCards || !online())
+        return emit renameFinished(id, tr("请先升级账号服务器至 v0.9.0。"));
+    if (!validName(name))
+        return emit renameFinished(id, tr("请输入 1–48 位名称，不能含 < > & 或控制字符。"));
+    send({{"op", "renameDevice"}, {"id", id}, {"name", name}});
 }
 
 void Account::problem(const QString &reason)
@@ -116,11 +153,10 @@ void Account::login(QString address, QString pin, QString user, QString password
     user = user.trimmed().toLower();
     name = name.trimmed();
     static const QRegularExpression validUser(R"(\A[a-z0-9_.-]{3,32}\z)");
-    static const QRegularExpression invalidName(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>&])");
     if (!validUser.match(user).hasMatch()) return problem(tr("账号为 3–32 位英文字母、数字或 _ . -"));
     if (password.size() < 10 || password.size() > 128 || password.trimmed().isEmpty())
         return problem(tr("密码长度为 10–128 位，不能全为空格。"));
-    if (name.isEmpty() || name.size() > 48 || invalidName.match(name).hasMatch())
+    if (!validName(name))
         return problem(tr("请填写 1–48 位设备名称，不能含 < > & 或控制字符。"));
     if (!lan::initTls()) return problem(tr("OpenSSL 加密组件不可用。"));
     if (!m_profiles.select(pin, user) || m_profiles.publicKey().size() != 32)
@@ -139,6 +175,8 @@ void Account::connectService(QJsonObject credentials)
     m_login = std::move(credentials);
     m_login["user"] = m_user;
     m_login["name"] = m_name;
+    m_login["deviceCards"] = true;
+    m_login["keepName"] = m_name == m_profiles.settings()["name"].toString(m_session.machine());
     m_login["installation"] = hex(m_profiles.installationToken());
     m_login["token"] = hex(m_profiles.token());
     m_login["pub"] = hex(m_profiles.publicKey());
@@ -182,6 +220,8 @@ void Account::close(const QString &reason)
         socket->deleteLater();
     }
     m_devices.clear();
+    m_deviceCards = false;
+    m_wallpapers.stop();
     m_id.clear();
     m_number.clear();
     m_updatePort = 0;
@@ -227,10 +267,13 @@ void Account::handle(const QJsonObject &msg)
         const auto updatePort = msg["updatePort"].toInt();
         m_updatePort = updatePort > 0 && updatePort <= 65535 ? quint16(updatePort) : 0;
         m_updateLogin = msg["updateLogin"].toBool();
+        m_deviceCards = msg["deviceCards"].toBool();
+        if (m_deviceCards && validName(msg["name"].toString())) m_name = msg["name"].toString();
         m_pulse.start(10000);
         m_timeout = QDeadlineTimer(31000);
         if (!m_profiles.remember(serverSettings(m_server, m_pin, m_user, m_name)))
             return close(tr("无法保存设备信息，已退出登录。"));
+        m_wallpapers.start(m_id, m_deviceCards);
         syncAvailability();
         emit changed();
     } else if (op == "prepareUpdate") {
@@ -265,7 +308,25 @@ void Account::handle(const QJsonObject &msg)
         m_timeout = QDeadlineTimer(31000);
     } else if (op == "devices") {
         m_devices = msg["list"].toArray().toVariantList();
+        for (const auto &value : std::as_const(m_devices)) {
+            const auto row = value.toMap();
+            const auto name = row["name"].toString();
+            if (row["id"] != m_id || m_name == name || !validName(name)) continue;
+            m_name = name;
+            if (!m_profiles.remember(serverSettings(m_server, m_pin, m_user, m_name)))
+                m_session.inform(tr("名称已同步，本机保存失败。"));
+        }
+        m_wallpapers.observe(m_devices);
         emit changed();
+    } else if (op == "renamed" && m_deviceCards) {
+        emit renameFinished(msg["id"].toString(), msg["error"].toString());
+    } else if (op == "cover" && m_deviceCards) {
+        m_wallpapers.receive(msg["id"].toString(),
+            QByteArray::fromBase64(msg["jpeg"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors));
+    } else if (op == "coverSaved" && m_deviceCards) {
+        m_wallpapers.uploadSaved();
+    } else if (op == "coverError" && m_deviceCards) {
+        m_wallpapers.uploadFailed();
     } else if (op == "error") {
         if (active() && !m_route) m_session.finish(msg["message"].toString());
         problem(msg["message"].toString());

@@ -29,6 +29,12 @@ Popup {
                 text: dialog.section; font.pixelSize: 22; font.weight: Font.DemiBold
                 color: "#172541"; anchors.verticalCenter: parent.verticalCenter
             }
+            Text {
+                objectName: "adminBadge"
+                visible: session.elevated && dialog.section === "常规设置"
+                text: "管理员模式"; font.pixelSize: 14; color: "#965615"
+                anchors.verticalCenter: parent.verticalCenter
+            }
         }
         Column {
             visible: dialog.section === "常规设置"

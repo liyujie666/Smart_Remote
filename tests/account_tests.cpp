@@ -38,6 +38,103 @@ class AccountTests final : public QObject {
 private slots:
     void initTestCase() { QVERIFY(lan::initTls()); }
 
+    void windowsWallpaper()
+    {
+        // Optional local check, no output image or path is logged or transmitted.
+        if (!qEnvironmentVariableIsSet("SR_TEST_WALLPAPER")) QSKIP("Opt-in Windows wallpaper check");
+        const auto data = Wallpapers::thumbnail(Wallpapers::primaryWallpaper());
+        QVERIFY(!data.isEmpty() && data.size() <= 40960);
+        QCOMPARE(Wallpapers::decode(data).size(), QSize(640, 360));
+    }
+
+    void cardSync()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        const auto hostPath = hub.tmp.filePath("host.dat");
+        const auto prefs = hub.tmp.filePath("preferences.ini");
+        const auto red = hub.tmp.filePath("red.png"), blue = hub.tmp.filePath("blue.png");
+        QImage sample(903, 720, QImage::Format_RGB32);
+        sample.setText("Author", "private-original-metadata");
+        sample.fill(Qt::red);
+        QVERIFY(sample.save(red));
+        sample.fill(Qt::blue);
+        QVERIFY(sample.save(blue));
+        const auto data = Wallpapers::thumbnail(red);
+        QVERIFY(!data.isEmpty() && !data.contains("private-original-metadata"));
+        QVERIFY(Wallpapers::decode(QByteArray(40961, 'x')).isNull());
+        QVERIFY(Wallpapers::decode("not an image").isNull());
+        QVERIFY(Wallpapers::thumbnail("//server/share/test.jpg").isEmpty());
+        Session host(loop, 0, hostPath), viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        auto *a = host.account(), *b = viewer.account();
+        a->wallpapers()->configure([red] { return red; }, prefs);
+        b->wallpapers()->configure([blue] { return blue; });
+        hub.login(host, "Office", true);
+        QTRY_VERIFY(a->online());
+        const auto id = a->id(), number = a->deviceNumber();
+        hub.login(viewer, "Laptop");
+        QTRY_COMPARE(b->wallpapers()->images().size(), 2);
+        QTRY_COMPARE(a->wallpapers()->images().size(), 2);
+        auto image = [](Account *who, const QString &key) {
+            return who->wallpapers()->images().value(key).value<QImage>();
+        };
+        QVERIFY(image(a, b->id()).pixelColor(10, 10).blue() > 240);
+        QVERIFY(image(b, id).pixelColor(10, 10).red() > 240);
+        QSignalSpy replies(b, &Account::renameFinished);
+        b->renameDevice(id, " <oops> ");
+        QCOMPARE(replies.size(), 1);
+        QVERIFY(!replies.first().last().toString().isEmpty());
+        b->renameDevice(id, "  工位电脑  ");
+        QTRY_COMPARE(a->name(), "工位电脑");
+        QTRY_COMPARE(replies.size(), 2);
+        QVERIFY(replies.last().last().toString().isEmpty());
+        QCOMPARE(a->id(), id);
+        QCOMPARE(a->deviceNumber(), number);
+        QCOMPARE(Profiles(hostPath).settings()["name"].toString(), "工位电脑");
+        // A different login must not see or rename this account's devices.
+        Session outsider(loop, 0, hub.tmp.filePath("other.dat"));
+        auto *other = outsider.account();
+        other->login(hub.server(), hub.identity.pin(), "other", password, "third", true);
+        QTRY_COMPARE(other->devices().size(), 1);
+        QSignalSpy denied(other, &Account::renameFinished);
+        other->renameDevice(id, "wrong account");
+        QTRY_COMPARE(denied.size(), 1);
+        QVERIFY(!denied.first().last().toString().isEmpty());
+        QVERIFY(other->wallpapers()->images().isEmpty());
+        QCOMPARE(a->name(), "工位电脑");
+        // A wallpaper change must not be confused with a name or an identity change.
+        QVERIFY(sample.save(red));
+        a->wallpapers()->refresh();
+        QTRY_VERIFY(!image(b, id).isNull() && image(b, id).pixelColor(10, 10).blue() > 240);
+        a->logout();
+        QVERIFY(a->wallpapers()->images().isEmpty());
+        QTRY_VERIFY(!b->devices().first().toMap()["online"].toBool());
+        b->renameDevice(id, "离线改名");
+        QTRY_COMPARE(replies.size(), 3);
+        QVERIFY(replies.last().last().toString().isEmpty());
+        b->logout();
+        hub.login(viewer, "Laptop");
+        QTRY_COMPARE(b->wallpapers()->images().size(), 2);
+        QCOMPARE(b->devices().first().toMap()["name"].toString(), "离线改名");
+        hub.login(host, "工位电脑");
+        QTRY_COMPARE(a->id(), id);
+        QCOMPARE(a->name(), "离线改名");
+        QCOMPARE(a->deviceNumber(), number);
+        a->wallpapers()->setEnabled(false);
+        QTRY_VERIFY(!b->wallpapers()->images().contains(id));
+        QVERIFY(!a->wallpapers()->images().contains(id));
+        Wallpapers reloaded;
+        reloaded.configure([red] { return red; }, prefs);
+        QVERIFY(!reloaded.enabled());
+        a->wallpapers()->setEnabled(true);
+        QTRY_VERIFY(b->wallpapers()->images().contains(id));
+        a->logout();
+        QTRY_VERIFY(!b->devices().first().toMap()["online"].toBool());
+        b->remove(id);
+        QTRY_COMPARE(b->devices().size(), 1);
+        QVERIFY(!b->wallpapers()->images().contains(id));
+    }
+
     void campusAddressMigration()
     {
         QTemporaryDir tmp;
@@ -155,7 +252,8 @@ private slots:
         QVERIFY2(host.account()->online(), qPrintable(host.account()->error()));
         hub.login(viewer, "笔记本");
         QTRY_COMPARE(viewer.account()->devices().size(), 2);
-        QCOMPARE(viewer.account()->devices().first().toMap()["id"].toString(), viewer.account()->id());
+        QCOMPARE(viewer.account()->devices().first().toMap()["id"].toString(), host.account()->id());
+        QCOMPARE(viewer.account()->devices().last().toMap()["id"].toString(), viewer.account()->id());
         QStringList stages;
         connect(&host, &Session::routeChanged, this, [&] {
             if (host.state() == Session::Connecting && !stages.contains(host.routeLabel()))
@@ -325,10 +423,11 @@ private slots:
         QTRY_COMPARE(a->verificationCode().size(), 6);
         const auto initial = a->verificationCode();
         host.host("127.0.0.1");
-        QTRY_VERIFY(b->devices().last().toMap()["busy"].toBool());
+        QTRY_VERIFY(b->devices().first().toMap()["busy"].toBool());
+        QCOMPARE(b->devices().first().toMap()["id"].toString(), a->id());
         QVERIFY(a->verificationCode().isEmpty());
         host.stop();
-        QTRY_VERIFY(!b->devices().last().toMap()["busy"].toBool());
+        QTRY_VERIFY(!b->devices().first().toMap()["busy"].toBool());
         QTRY_COMPARE(a->verificationCode().size(), 6);
         const auto code = a->verificationCode();
         QVERIFY(code != initial);

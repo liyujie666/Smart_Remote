@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.8.2 LANGUAGES CXX)
+project(SmartRemote VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,7 +57,7 @@ endif()
 if(NOT WIN32)
     message(FATAL_ERROR "Use -DRELAY_ONLY=ON to build just the relay on this platform.")
 endif()
-find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2)
+find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2 Concurrent)
 set(FFMPEG_ROOT "D:/ffmpeg/ffmpeg-7.1-full_build-shared" CACHE PATH "FFmpeg 7.1 development files")
 find_path(AV_INCLUDE_DIR libavcodec/avcodec.h HINTS "${FFMPEG_ROOT}/include" REQUIRED NO_DEFAULT_PATH)
 foreach(component avcodec avutil swscale swresample)
@@ -73,6 +73,7 @@ add_library(remote_core STATIC
     src/streamcontrol.cpp src/streamcontrol.h
     src/devices.cpp src/devices.h
     src/account.cpp src/account.h
+    src/wallpaper.cpp src/wallpaper.h
     src/callroute.cpp src/callroute.h
     src/profiles.cpp src/profiles.h
     src/filetransfer.cpp src/filetransfer.h
@@ -100,13 +101,14 @@ target_compile_definitions(remote_core PRIVATE SMART_REMOTE_VERSION="${PROJECT_V
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
 target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
-    PRIVATE ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB} ole32 uuid crypt32 bcrypt OpenSSL::Crypto)
+    PRIVATE Qt6::Concurrent ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB} ole32 uuid crypt32 bcrypt user32 OpenSSL::Crypto)
 
 add_library(remote_desktop STATIC
     src/capture.cpp src/capture.h
     src/displaymode.cpp src/displaymode.h
     src/nativeinput.cpp src/nativeinput.h
     src/desktopview.cpp src/desktopview.h
+    src/devicecover.h
     src/systemtray.cpp src/systemtray.h
     src/bridge.cpp src/bridge.h
 )

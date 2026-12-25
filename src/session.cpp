@@ -25,7 +25,11 @@ QString preferencesPath()
 }
 }
 
-Session::Session() : Session(lan::interfaces(), wire::Port) { m_detectInterfaces = true; }
+Session::Session() : Session(lan::interfaces(), wire::Port)
+{
+    m_detectInterfaces = true;
+    m_account.wallpapers()->configure(Wallpapers::primaryWallpaper, preferencesPath());
+}
 
 Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &profile)
     : m_endpoints(std::move(endpoints)), m_port(port), m_account(*this, profile), m_peerUpdate(*this)
