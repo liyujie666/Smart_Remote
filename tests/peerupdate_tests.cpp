@@ -295,12 +295,24 @@ private slots:
         QSignalSpy resumed(&next, &Session::inputReceived);
         viewer.sendInput({wire::Input::Move, 0, 500, 600});
         QTRY_COMPARE(resumed.count(), 1);
+        const auto onlineWithState = [&](const QString &deviceId, bool busy) {
+            for (const auto &entry : viewer.account()->devices()) {
+                const auto row = entry.toMap();
+                if (row["id"].toString() == deviceId)
+                    return row["online"].toBool() && row["busy"].toBool() == busy;
+            }
+            return false;
+        };
+        if (account && mode != "accountExpiredLogin")
+            QTRY_VERIFY(onlineWithState(id, true));
         viewer.stop();
         QTRY_COMPARE(next.state(), Session::Idle);
         QVERIFY(!job->rolledBack());
         if (account && mode != "accountExpiredLogin") {
             QVERIFY(next.account()->online());
-            QTRY_VERIFY(!viewer.account()->devices().last().toMap().value("busy").toBool());
+            // The hub receives two independent presence updates. The last row
+            // is the viewer and can become idle before the host is callable.
+            QTRY_VERIFY(onlineWithState(id, false) && onlineWithState(viewer.account()->id(), false));
             viewer.account()->call(id);
             QTRY_COMPARE_WITH_TIMEOUT(next.state(), Session::Authorizing, 15000);
             next.reject();
