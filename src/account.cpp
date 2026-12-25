@@ -1,0 +1,292 @@
+#include "account.h"
+#include "callroute.h"
+#include "session.h"
+#include "relayprotocol.h"
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QNetworkProxy>
+#include <QRegularExpression>
+#include <QSslConfiguration>
+#include <algorithm>
+#include <utility>
+
+namespace {
+QString hex(const QByteArray &bytes) { return QString::fromLatin1(bytes.toHex()); }
+constexpr int LineLimit = 65536;
+}
+
+Account::Account(Session &session, const QString &profile) : m_session(session), m_profiles(profile)
+{
+    const auto settings = m_profiles.settings();
+    m_server = settings["server"].toString();
+    m_pin = settings["pin"].toString();
+    m_name = settings["name"].toString(session.machine());
+    m_user = settings["user"].toString();
+    connect(&m_pulse, &QTimer::timeout, this, [this] {
+        if (m_timeout.hasExpired()) return close(tr("账号服务响应超时，请重新登录。"));
+        if (online()) send({{"op", "ping"}});
+    });
+}
+
+Account::~Account()
+{
+    if (m_socket) m_socket->disconnect(this);
+    if (m_route) m_route->cancel();
+}
+
+QVariantList Account::devices() const
+{
+    QVariantList list;
+    for (const auto &value : m_devices) {
+        auto device = value.toMap();
+        device["trusted"] = m_profiles.trusted(device["id"].toString());
+        list.append(device);
+    }
+    const auto rank = [this](const QVariantMap &d) {
+        return d["id"].toString() == m_id ? 0 : d["online"].toBool() ? 1 : 2;
+    };
+    std::sort(list.begin(), list.end(), [rank](const QVariant &a, const QVariant &b) {
+        const auto left = a.toMap(), right = b.toMap();
+        if (rank(left) != rank(right)) return rank(left) < rank(right);
+        if (left["name"] != right["name"])
+            return left["name"].toString().localeAwareCompare(right["name"].toString()) < 0;
+        return left["id"].toString() < right["id"].toString();
+    });
+    return list;
+}
+
+void Account::problem(const QString &reason)
+{
+    m_error = reason;
+    emit changed();
+}
+
+void Account::login(QString address, QString pin, QString user, QString password, QString name, bool create)
+{
+    if (m_socket || m_session.state() != Session::Idle) return;
+    address = address.trimmed();
+    const auto endpoint = relay::parse(address.contains(':') ? address : address + ":45875");
+    if (!endpoint) return problem(tr("请输入正确的账号服务器地址。"));
+    pin = pin.trimmed().remove(':').remove(' ').toLower();
+    if (pin.size() != 64 || hex(QByteArray::fromHex(pin.toLatin1())) != pin)
+        return problem(tr("请粘贴服务器窗口显示的 64 位 SHA-256 指纹。"));
+    user = user.trimmed().toLower();
+    name = name.trimmed();
+    static const QRegularExpression validUser(R"(\A[a-z0-9_.-]{3,32}\z)");
+    static const QRegularExpression invalidName(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>&])");
+    if (!validUser.match(user).hasMatch()) return problem(tr("账号为 3–32 位英文字母、数字或 _ . -"));
+    if (password.size() < 10 || password.size() > 128 || password.trimmed().isEmpty())
+        return problem(tr("密码长度为 10–128 位，不能全为空格。"));
+    if (name.isEmpty() || name.size() > 48 || invalidName.match(name).hasMatch())
+        return problem(tr("请填写 1–48 位设备名称，不能含 < > & 或控制字符。"));
+    if (!lan::initTls()) return problem(tr("OpenSSL 加密组件不可用。"));
+    if (!m_profiles.select(pin, user) || m_profiles.publicKey().size() != 32)
+        return problem(tr("无法读取或保存本机设备凭据，请检查 Windows 用户和数据目录。"));
+    m_server = endpoint->display();
+    m_pin = pin;
+    m_user = user;
+    m_name = name;
+    m_login = {{"op", "login"}, {"user", user}, {"password", password}, {"name", name},
+               {"create", create}, {"token", hex(m_profiles.token())}, {"pub", hex(m_profiles.publicKey())}};
+    auto *socket = m_socket = new QSslSocket(this);
+    socket->setProxy(QNetworkProxy::NoProxy);
+    socket->setReadBufferSize(2 * LineLimit);
+    auto tls = QSslConfiguration::defaultConfiguration();
+    tls.setProtocol(QSsl::TlsV1_3);
+    tls.setPeerVerifyMode(QSslSocket::VerifyNone); // Authenticate by exact certificate pin below.
+    tls.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+    tls.setSslOption(QSsl::SslOptionDisableSessionPersistence, true);
+    socket->setSslConfiguration(tls);
+    connect(socket, &QSslSocket::encrypted, this, [this, socket] {
+        const auto cert = socket->peerCertificate();
+        const auto now = QDateTime::currentDateTimeUtc();
+        if (cert.isNull() || cert.effectiveDate() > now || cert.expiryDate() <= now ||
+            hex(cert.digest(QCryptographicHash::Sha256)) != m_pin)
+            return close(tr("服务器证书已过期或指纹不符，未发送登录信息。"));
+        send(std::exchange(m_login, {}));
+    });
+    connect(socket, &QSslSocket::readyRead, this, &Account::read);
+    connect(socket, &QSslSocket::disconnected, this, [this] { close(tr("账号连接已断开，请重新登录。")); });
+    connect(socket, &QSslSocket::errorOccurred, this, [this] {
+        close(online() ? tr("账号连接已中断，请重新登录。") : tr("无法连接账号服务，请检查地址、端口和网络。"));
+    });
+    m_timeout = QDeadlineTimer(15000);
+    m_pulse.start(1000);
+    problem({});
+    socket->connectToHostEncrypted(endpoint->host, endpoint->port, QIODevice::ReadWrite, QAbstractSocket::IPv4Protocol);
+}
+
+void Account::logout() { close({}); }
+
+void Account::close(const QString &reason)
+{
+    m_pulse.stop();
+    m_login = {};
+    if (auto *socket = std::exchange(m_socket, nullptr)) {
+        socket->disconnect(this);
+        socket->abort();
+        socket->deleteLater();
+    }
+    m_devices.clear();
+    m_id.clear();
+    if (active()) m_session.finish(reason.isEmpty() ? tr("已退出登录") : reason);
+    problem(reason);
+}
+
+void Account::send(QJsonObject msg)
+{
+    if (!m_socket || !m_socket->isEncrypted()) return;
+    const auto data = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
+    if (m_socket->bytesToWrite() + m_socket->encryptedBytesToWrite() > 2 * LineLimit ||
+        m_socket->write(data) != data.size()) close(tr("账号服务发送失败，请重新登录。"));
+}
+
+void Account::read()
+{
+    auto *s = m_socket;
+    if (!s || !s->isEncrypted()) return;
+    while (s == m_socket && s->canReadLine()) {
+        const auto line = s->readLine(LineLimit + 2);
+        const auto msg = QJsonDocument::fromJson(line).object();
+        if (!line.endsWith('\n') || msg.isEmpty()) return close(tr("账号服务消息无效。"));
+        handle(msg);
+    }
+    if (s == m_socket && s->bytesAvailable() >= LineLimit) close(tr("账号服务消息超长。"));
+}
+
+void Account::handle(const QJsonObject &msg)
+{
+    const auto op = msg["op"].toString();
+    if (op == "fatal") return close(msg["message"].toString());
+    if (!online()) {
+        if (op != "welcome" || msg["user"] != m_user || msg["id"] != m_profiles.id())
+            return close(tr("服务器返回的设备身份不符。"));
+        m_id = msg["id"].toString();
+        m_pulse.start(10000);
+        m_timeout = QDeadlineTimer(31000);
+        if (!m_profiles.remember({{"pin", m_pin}, {"server", m_server}, {"user", m_user}, {"name", m_name}}))
+            return close(tr("无法保存设备信息，已退出登录。"));
+        emit changed();
+    } else if (op == "pong") {
+        m_timeout = QDeadlineTimer(31000);
+    } else if (op == "devices") {
+        m_devices = msg["list"].toArray().toVariantList();
+        emit changed();
+    } else if (op == "error") {
+        if (active() && !m_route) m_session.finish(msg["message"].toString());
+        problem(msg["message"].toString());
+    } else if (op == "begin") {
+        begin(msg);
+    } else if (m_route && msg["sid"] == m_sid) {
+        if (op == "end") {
+            m_sid.clear();
+            m_session.finish(msg["message"].toString());
+        } else m_route->message(msg);
+    }
+}
+
+void Account::call(const QString &id)
+{
+    if (!online() || m_session.state() != Session::Idle || active()) return;
+    for (const auto &value : std::as_const(m_devices)) {
+        const auto item = value.toMap();
+        if (item["id"].toString() != id || id == m_id || !item["online"].toBool()) continue;
+        m_peerId = id;
+        m_session.m_peer = item["name"].toString();
+        m_session.clearNotice();
+        problem({});
+        m_session.transition(Session::Connecting);
+        send({{"op", "call"}, {"id", id}});
+        return;
+    }
+    problem(tr("请选择其他在线设备。"));
+}
+
+void Account::begin(const QJsonObject &msg)
+{
+    const auto sid = msg["sid"].toString();
+    const auto peer = msg["id"].toString();
+    const bool host = msg["host"].toBool();
+    if (m_route || peer == m_id ||
+        (host ? m_session.state() != Session::Idle || m_session.m_locked :
+                m_session.state() != Session::Connecting || peer != m_peerId))
+        return send({{"op", "end"}, {"sid", sid}});
+    m_peerId = peer;
+    m_peerName = msg["name"].toString();
+    m_peerKey = QByteArray::fromHex(msg["pub"].toString().toLatin1());
+    m_sid = sid;
+    m_host = host;
+    const auto key = m_profiles.sessionKey(m_peerKey, QByteArray::fromHex(msg["secret"].toString().toLatin1()),
+                                           m_sid, m_peerId, host);
+    if (key.isEmpty() || !m_profiles.reload() ||
+        (host && m_profiles.trusted(peer) && !m_profiles.trusted(peer, m_peerKey)))
+        return m_session.finish(tr("设备身份验证失败。"));
+    m_session.clearNotice();
+    m_session.m_peer = m_peerName + "  ·  " + peer.right(12);
+    m_route = new CallRoute(this, m_session.m_endpoints, m_session.m_port, m_socket->peerAddress(),
+                            m_socket->peerPort(), key, host, QHostAddress(msg["observed"].toString()));
+    connect(m_route, &CallRoute::signalPeer, this, [this](QJsonObject event) {
+        event["sid"] = m_sid;
+        send(event);
+    });
+    connect(m_route, &CallRoute::stageChanged, &m_session, &Session::routeChanged);
+    connect(m_route, &CallRoute::failed, this, [this] {
+        m_session.finish(tr("设备连接失败，请检查网络及服务器中继。"));
+    });
+    connect(m_route, &CallRoute::established, this, [this](QSslSocket *s) {
+        s->setParent(&m_session);
+        m_session.attach(s);
+        if (m_host) {
+            if (m_session.m_locked || !m_profiles.reload()) return m_session.finish(tr("本机暂时无法接收控制请求。"));
+            if (trusted()) m_session.grant(true, false);
+            else m_session.transition(Session::Authorizing);
+        } else m_session.transition(Session::Waiting);
+        // Grant can arrive on the desktop socket before the signal-channel commit.
+        if (m_session.m_socket == s && s->bytesAvailable()) m_session.receive();
+    });
+    m_session.transition(Session::Connecting);
+    if (m_route) m_route->start();
+}
+
+QString Account::stage() const { return m_route ? m_route->stage() : QString(); }
+
+void Account::end()
+{
+    const auto sid = std::exchange(m_sid, {});
+    if (auto *route = std::exchange(m_route, nullptr)) route->cancel();
+    m_host = false;
+    m_peerId.clear();
+    m_peerName.clear();
+    m_peerKey.clear();
+    if (!sid.isEmpty()) send({{"op", "end"}, {"sid", sid}});
+}
+
+bool Account::trusted() const
+{
+    return m_host && m_peerKey.size() == 32 && m_profiles.trusted(m_peerId, m_peerKey);
+}
+
+bool Account::grant()
+{
+    if (!m_host || !m_profiles.grant(m_peerId, m_peerName, m_peerKey)) return false;
+    emit changed();
+    return true;
+}
+
+void Account::revoke(QString id)
+{
+    if (id.isEmpty()) return;
+    const bool saved = m_profiles.revoke(id, !online());
+    if (m_host && id == m_peerId) m_session.finish(tr("已结束被控会话"));
+    if (!saved) return close(tr("无法保存撤销操作，已退出登录。请在重新登录前重试撤销。"));
+    problem({});
+    m_session.inform(tr("已撤销此设备对本机的免确认控制权限"));
+}
+
+void Account::remove(const QString &id)
+{
+    if (!online() || id == m_id) return;
+    if (m_profiles.trusted(id)) revoke(id);
+    if (online()) send({{"op", "remove"}, {"id", id}});
+}

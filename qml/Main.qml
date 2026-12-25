@@ -9,7 +9,7 @@ ApplicationWindow {
     height: 700
     minimumWidth: viewing ? 740 : 858
     minimumHeight: viewing ? 430 : 540
-    title: viewing ? session.peer + "  ·  Smart Remote" :
+    title: viewing ? session.peer + "  ·  " + session.routeLabel + "  ·  Smart Remote" :
            session.state === Session.Sharing ? (session.controlAllowed ? "远程控制中" : "屏幕共享中") +
                (session.audioAllowed ? " · 声音共享中" : "") + "  ·  Smart Remote" :
            "Smart Remote  ·  远程协助"
@@ -45,11 +45,12 @@ ApplicationWindow {
         function onStateChanged() {
             help.close()
             controls.close()
-            if (session.state === Session.Authorizing) {
+            if (session.state === Session.Authorizing ||
+                (session.state === Session.Sharing && session.accountSession && session.trustedPeer)) {
                 if (root.visibility === Window.Minimized) root.showNormal()
                 root.raise()
                 root.requestActivate()
-                root.alert(30000)
+                root.alert(session.state === Session.Authorizing ? 30000 : 5000)
             }
             if (session.state === Session.Viewing) {
                 root.paused = false
@@ -82,8 +83,10 @@ ApplicationWindow {
             height: root.full ? 0 : 58
             color: "#182033"
             Row {
+                id: peerStats
                 anchors.left: parent.left
                 anchors.leftMargin: 20
+                width: Math.max(0, viewerBar.width - viewerActions.width - 46)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 12
                 Rectangle {
@@ -92,20 +95,23 @@ ApplicationWindow {
                 }
                 Text {
                     text: session.peer
-                    width: Math.min(implicitWidth, Math.max(80, root.width - viewerActions.width - (root.width > 1040 ? 450 : 290)))
+                    textFormat: Text.PlainText
+                    width: Math.min(implicitWidth, Math.max(0, peerStats.width - summary.implicitWidth - 32))
                     elide: Text.ElideMiddle
                     color: "white"
-                    font.family: "Consolas"
+                    font.family: session.accountSession ? "Microsoft YaHei UI" : "Consolas"
                     font.pixelSize: 17
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
+                    id: summary
                     color: "#afbed8"
                     font.family: "Segoe UI"
                     font.pixelSize: 13
                     anchors.verticalCenter: parent.verticalCenter
-                    text: (root.width > 1040 ? root.frameLabel + "    " : "") + root.rateLabel
-                        + (root.width > 1040 ? "    " + session.backend + "    " + root.bitrateLabel : "")
+                    text: (session.accountSession ? session.routeLabel + "    " : "") +
+                          (peerStats.width > 600 ? root.frameLabel + "    " : "") + root.rateLabel +
+                          (peerStats.width > 600 ? "    " + session.backend + "    " + root.bitrateLabel : "")
                 }
             }
             Row {
@@ -214,7 +220,8 @@ ApplicationWindow {
                 color: "#f4f7ff"
                 font.family: "Segoe UI"
                 font.pixelSize: 13
-                text: root.frameLabel + "    " + root.rateLabel + "    " + root.bitrateLabel
+                text: (session.accountSession ? session.routeLabel + "    " : "") +
+                      root.frameLabel + "    " + root.rateLabel + "    " + root.bitrateLabel
             }
         }
         Button {
@@ -298,8 +305,8 @@ ApplicationWindow {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 16
-        width: toastText.implicitWidth + 40
-        height: 44
+        width: Math.min(parent.width - 32, toastText.implicitWidth + 40)
+        height: Math.max(44, toastText.implicitHeight + 20)
         radius: 12
         color: "#f2202c46"
         opacity: session.notice.length ? 1 : 0
@@ -308,6 +315,9 @@ ApplicationWindow {
         Text {
             id: toastText
             anchors.centerIn: parent
+            width: parent.width - 40
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
             text: session.notice
             textFormat: Text.PlainText
             color: "white"
@@ -321,7 +331,7 @@ ApplicationWindow {
         objectName: "help"
         anchors.centerIn: parent
         width: 550
-        height: 438
+        height: 486
         modal: true
         padding: 32
         focus: true
@@ -333,9 +343,10 @@ ApplicationWindow {
             Text { text: "远程连接指南"; font.pixelSize: 23; font.weight: Font.DemiBold; color: "#172541" }
             Repeater {
                 model: [
+                    "在「我的设备」填写账号服务器地址，核对服务器证书指纹，两台电脑登录同一账号后选择在线设备连接。",
+                    "首次连接由被控端确认。勾选信任并允许控制后，该设备今后可免确认控制本机。可在「受信任设备」撤销。",
                     "局域网直连时，两台电脑需在同一子网。共享方选择本机地址，点击“开启共享”。默认端口为 TCP " + session.port + "。",
-                    "公网中继需要部署 SmartRemoteRelay，详见 README。两端填同一中继地址，只有共享方填写接入密钥。",
-                    "控制方输入地址和一次性连接码。连接码有效期 5 分钟，请通过可信渠道核实对方身份后再授权。",
+                    "手动中继时，两端填写同一中继地址，共享方另填接入密钥。控制方需填写有效期 5 分钟的一次性连接码。",
                     "共享方可在主窗口结束共享，快捷键可用时按 Ctrl + Alt + F8 断开。控制方全屏时点击悬浮按钮展开菜单。"
                 ]
                 delegate: Row {

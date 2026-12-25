@@ -19,10 +19,11 @@ constexpr int MaxAttempts = 5;
 
 Session::Session() : Session(lan::interfaces(), wire::Port) {}
 
-Session::Session(QList<lan::Endpoint> endpoints, quint16 port)
-    : m_endpoints(std::move(endpoints)), m_port(port)
+Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &profile)
+    : m_endpoints(std::move(endpoints)), m_port(port), m_account(*this, profile)
 {
     m_clock.start();
+    connect(this, &Session::stateChanged, this, &Session::routeChanged);
     m_transfer.setTransport([this](const QByteArray &data) {
         return (m_state == Sharing || m_state == Viewing) && send(Type::File, data);
     }, [this] {
@@ -61,6 +62,19 @@ QStringList Session::addresses() const
 }
 
 QString Session::machine() const { return QSysInfo::machineHostName(); }
+
+QString Session::routeLabel() const
+{
+    if (accountSession() && m_account.stage().isEmpty()) return tr("请求连接");
+    if (viaRelay()) return tr("服务器中继");
+    if (m_account.stage() == "p2p") return tr("P2P 打洞直连");
+    return tr("局域网直连");
+}
+
+void Session::revokePeer()
+{
+    if (trustedPeer()) m_account.revoke(m_account.m_peerId);
+}
 
 void Session::refresh()
 {
@@ -292,10 +306,19 @@ void Session::encrypted()
     }
 }
 
-void Session::approve(bool control, bool audio)
+void Session::approve(bool control, bool audio, bool trust)
 {
     if (m_state != Authorizing) return;
     if (!remaining()) { reject(); return; }
+    if (trust && (!control || !accountSession() || !m_account.grant())) {
+        inform(tr("无法保存免确认授权，请取消勾选后重试。"));
+        return;
+    }
+    grant(control, audio);
+}
+
+void Session::grant(bool control, bool audio)
+{
     if (!send(Type::Grant, QByteArray(1, char((control ? 1 : 0) | (audio ? 2 : 0))))) return;
     m_control = control;
     m_audio = audio;
@@ -354,6 +377,7 @@ void Session::finish(const QString &reason)
 {
     m_server.close();
     dropSocket();
+    if (accountSession()) m_account.end();
     m_control = false;
     m_audio = m_muted = false;
     m_route = Direct;
@@ -573,7 +597,9 @@ void Session::inputBlocked()
 void Session::tick()
 {
     const auto now = m_clock.elapsed();
-    if (m_state == Listening && !remaining()) {
+    if (accountSession() && m_state == Connecting && seconds() >= 35) {
+        finish(tr("自动连接超时，请稍后再试。"));
+    } else if (m_state == Listening && !remaining()) {
         finish(tr("连接码已过期，共享已关闭。"));
     } else if (((m_state == Listening && m_route != Reply) || m_state == Connecting || m_state == Registering) && m_socket
                && now - m_handshakeAt > HandshakeMs) {

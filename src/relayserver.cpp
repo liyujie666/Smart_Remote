@@ -80,8 +80,10 @@ private:
         if (socket->bytesAvailable() != relay::RequestBytes) return stop();
         const auto data = socket->read(relay::RequestBytes);
         room = data.mid(5, relay::RoomBytes);
-        if (relay::validRegistration(data, challenge, server.key)) {
+        const bool ticket = server.tickets.contains(room);
+        if (relay::validRegistration(data, challenge, ticket ? server.tickets.value(room) : server.key)) {
             if (server.waiting.contains(room)) return stop();
+            if (ticket) server.tickets.remove(room);
             server.waiting.insert(room, this);
             phase = Waiting;
             timeout.start(310000);
@@ -124,7 +126,7 @@ RelayServer::RelayServer(QByteArray adminKey) : key(std::move(adminKey))
             int pending = 0;
             for (auto *peer : std::as_const(clients))
                 if (peer->pendingFrom(client->peerAddress())) ++pending;
-            if (pending < 8 && clients.size() < 128 && key.size() == 32)
+            if (pending < 8 && clients.size() < 128)
                 new RelayPeer(*this, client);
             else {
                 client->abort();
@@ -132,6 +134,18 @@ RelayServer::RelayServer(QByteArray adminKey) : key(std::move(adminKey))
             }
         }
     });
+}
+
+void RelayServer::allow(QByteArray room, QByteArray registrationKey)
+{
+    if (room.size() == relay::RoomBytes && registrationKey.size() == 32)
+        tickets.insert(room, registrationKey);
+}
+
+void RelayServer::remove(QByteArray room)
+{
+    tickets.remove(room);
+    if (auto *peer = waiting.value(room)) peer->stop();
 }
 
 RelayServer::~RelayServer()

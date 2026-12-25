@@ -5,6 +5,7 @@ TextField {
     id: root
     property string symbol: ""
     property bool secret: false
+    property string secretLabel: "连接码"
     property bool revealed: false
     property bool copyable: false
     implicitHeight: 52
@@ -40,7 +41,7 @@ TextField {
         anchors.verticalCenter: parent.verticalCenter
         symbol: root.copyable ? "copy" : root.revealed ? "hide" : "eye"
         kind: "quiet"
-        Accessible.name: root.copyable ? "复制" : root.revealed ? "隐藏连接码" : "显示连接码"
+        Accessible.name: root.copyable ? "复制" : (root.revealed ? "隐藏" : "显示") + root.secretLabel
         onClicked: {
             if (root.copyable) session.copy(root.text)
             else root.revealed = !root.revealed

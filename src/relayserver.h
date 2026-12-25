@@ -11,9 +11,12 @@ class RelayServer final : public QTcpServer {
 public:
     explicit RelayServer(QByteArray adminKey);
     ~RelayServer() override;
+    void allow(QByteArray room, QByteArray registrationKey);
+    void remove(QByteArray room);
 private:
     friend class RelayPeer;
     QByteArray key;
+    QHash<QByteArray, QByteArray> tickets;
     QHash<QByteArray, RelayPeer *> waiting;
     QSet<RelayPeer *> clients;
 };

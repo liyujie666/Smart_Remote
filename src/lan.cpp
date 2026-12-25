@@ -84,7 +84,7 @@ bool initTls()
 bool configure(QSslSocket *socket, const QByteArray &key, bool server)
 {
     const QSslCipher cipher(Suite);
-    if (key.size() != CodeLength || cipher.isNull() || QSslSocket::activeBackend() != "openssl")
+    if ((key.size() != CodeLength && key.size() != 32) || cipher.isNull() || QSslSocket::activeBackend() != "openssl")
         return false;
     socket->setProxy(QNetworkProxy::NoProxy);
     socket->setReadBufferSize(256 * 1024);

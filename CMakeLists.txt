@@ -1,11 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.4.1 LANGUAGES CXX)
+project(SmartRemote VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(RELAY_ONLY "Build the headless relay without the Windows client" OFF)
 find_package(Qt6 6.6 REQUIRED COMPONENTS Core Network)
+find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup()
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
@@ -16,11 +17,12 @@ else()
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
 endif()
 
-add_library(remote_route STATIC src/relayprotocol.cpp src/relayprotocol.h)
+add_library(remote_route STATIC src/relayprotocol.cpp src/relayprotocol.h src/punch.cpp src/punch.h)
 target_include_directories(remote_route PUBLIC src)
 target_link_libraries(remote_route PUBLIC Qt6::Network)
-add_library(remote_relay STATIC src/relayserver.cpp src/relayserver.h)
-target_link_libraries(remote_relay PUBLIC remote_route)
+add_library(remote_relay STATIC src/relayserver.cpp src/relayserver.h
+    src/directory.cpp src/directory.h src/identity.cpp src/identity.h)
+target_link_libraries(remote_relay PUBLIC remote_route PRIVATE OpenSSL::Crypto)
 add_executable(SmartRemoteRelay src/relaymain.cpp)
 target_link_libraries(SmartRemoteRelay PRIVATE remote_relay)
 if(RELAY_ONLY)
@@ -45,12 +47,15 @@ add_library(remote_core STATIC
     src/audio.cpp src/audio.h
     src/streamcontrol.cpp src/streamcontrol.h
     src/devices.cpp src/devices.h
+    src/account.cpp src/account.h
+    src/callroute.cpp src/callroute.h
+    src/profiles.cpp src/profiles.h
     src/filetransfer.cpp src/filetransfer.h
 )
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
 target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
-    PRIVATE ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB} ole32 uuid)
+    PRIVATE ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB} ole32 uuid crypt32 OpenSSL::Crypto)
 
 add_library(remote_desktop STATIC
     src/capture.cpp src/capture.h
@@ -70,16 +75,18 @@ qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    foreach(suite remote video audio filetransfer feature)
+    foreach(suite remote video audio filetransfer feature punch account directory)
         qt_add_executable(${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(${suite}_tests PRIVATE remote_core Qt6::Test)
         add_test(NAME ${suite}_tests COMMAND ${suite}_tests)
     endforeach()
     target_link_libraries(feature_tests PRIVATE remote_relay)
+    target_link_libraries(account_tests PRIVATE remote_relay)
+    target_link_libraries(directory_tests PRIVATE remote_relay)
 
     qt_add_executable(ui_tests tests/ui_tests.cpp)
     target_compile_definitions(ui_tests PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")
-    target_link_libraries(ui_tests PRIVATE remote_desktop Qt6::Test)
+    target_link_libraries(ui_tests PRIVATE remote_desktop remote_relay Qt6::Test)
     qt_add_resources(ui_tests "ui" PREFIX "/" FILES ${UI_FILES})
     add_test(NAME ui_tests COMMAND ui_tests)
     set_tests_properties(ui_tests PROPERTIES ENVIRONMENT

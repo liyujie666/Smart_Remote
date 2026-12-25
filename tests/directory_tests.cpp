@@ -1,0 +1,265 @@
+#include "directory.h"
+#include "identity.h"
+#include "punch.h"
+#include "relayprotocol.h"
+#include "relayserver.h"
+#include <QNetworkProxy>
+#include <QtTest>
+
+namespace {
+struct Hub {
+    RelayServer relay{QByteArray{}};
+    PunchServer punch;
+    Directory directory{relay, punch};
+    Hub() { directory.registrationOpen = true; }
+    bool start(const Identity &id, const QString &file)
+    {
+        if (!directory.setup(file, id.certificate, id.key)) return false;
+        // These tests exchange signalling only. The account integration tests
+        // reserve the matching UDP port and exercise the rendezvous itself.
+        if (relay.listen(QHostAddress::LocalHost, 0) && directory.listen(QHostAddress::LocalHost, 0))
+            return true;
+        qWarning() << "TCP listen failed" << relay.errorString() << directory.errorString();
+        return false;
+    }
+};
+
+QString randomHex() { return QString::fromLatin1(relay::nonce().toHex()); }
+
+QJsonObject login(QString user, bool create)
+{
+    return {{"op", "login"}, {"user", user}, {"password", "temporary-test-only"},
+            {"name", "设备 A"}, {"create", create}, {"token", randomHex()}, {"pub", randomHex()}};
+}
+
+class Client : public QSslSocket {
+    QList<QJsonObject> inbox;
+public:
+    bool dial(Hub &hub, const Identity &id)
+    {
+        connect(this, &QSslSocket::readyRead, this, [this] {
+            while (canReadLine()) inbox.append(QJsonDocument::fromJson(readLine()).object());
+        });
+        setProxy(QNetworkProxy::NoProxy);
+        setPeerVerifyMode(QSslSocket::VerifyNone);
+        setProtocol(QSsl::TlsV1_3);
+        connectToHostEncrypted("127.0.0.1", hub.directory.serverPort());
+        return QTest::qWaitFor([this] { return isEncrypted(); }, 5000)
+            && peerCertificate() == id.certificate;
+    }
+
+    void send(const QJsonObject &msg) { write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n'); }
+
+    QJsonObject next()
+    {
+        if (!QTest::qWaitFor([this] { return !inbox.isEmpty() || state() == UnconnectedState; }, 5000)
+            || inbox.isEmpty()) return {};
+        return inbox.takeFirst();
+    }
+
+    QString op() { return next()["op"].toString(); }
+
+    QString signIn(Hub &hub, const Identity &id, const QJsonObject &request)
+    {
+        if (!dial(hub, id)) return {};
+        send(request);
+        const auto reply = next();
+        if (reply["op"] != "welcome") return {};
+        return reply["id"].toString();
+    }
+};
+}
+
+class DirectoryTests final : public QObject {
+    Q_OBJECT
+    QTemporaryDir tmp;
+    Identity identity;
+private slots:
+    void initTestCase()
+    {
+        QVERIFY(tmp.isValid());
+        QVERIFY(QSslSocket::activeBackend() == "openssl" || QSslSocket::setActiveBackend("openssl"));
+        QVERIFY(identity.open(tmp.filePath("identity.pem")));
+    }
+
+    void databaseLocksPersistsAndRejectsCorruption()
+    {
+        const auto path = tmp.filePath("accounts.json");
+        auto request = login("Test_User", true);
+        QString storedId;
+        {
+            Hub first, second;
+            QVERIFY(first.start(identity, path));
+            QVERIFY(!second.start(identity, path));
+            Client c;
+            storedId = c.signIn(first, identity, request);
+            const auto token = QByteArray::fromHex(request["token"].toString().toLatin1());
+            const auto pub = QByteArray::fromHex(request["pub"].toString().toLatin1());
+            QCOMPARE(storedId.toLatin1(), QCryptographicHash::hash(token + pub, QCryptographicHash::Sha256).toHex());
+        }
+        {
+            Hub restarted;
+            restarted.directory.registrationOpen = false;
+            QVERIFY(restarted.start(identity, path));
+            request["user"] = "test_user";
+            request["name"] = "已改名";
+            request["create"] = false;
+            Client c;
+            QCOMPARE(c.signIn(restarted, identity, request), storedId);
+            const auto rows = c.next()["list"].toArray();
+            QCOMPARE(rows.size(), 1);
+            QCOMPARE(rows.first().toObject()["name"].toString(), QString("已改名"));
+        }
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        auto data = file.readAll();
+        QVERIFY(data.contains(storedId.toLatin1()));
+        for (const auto &key : {"password", "token", "pub"})
+            QVERIFY(!data.contains(request[key].toString().toLatin1()));
+        data.replace(storedId.toLatin1(), "bad-id");
+        QVERIFY(file.resize(0) && file.seek(0));
+        QCOMPARE(file.write(data), data.size());
+        file.close();
+        Hub invalid;
+        QVERIFY(!invalid.start(identity, path));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), data);
+    }
+
+    void loginPolicyMalformedMessagesAndThrottle()
+    {
+        Hub h;
+        QVERIFY(h.start(identity, tmp.filePath("policy.json")));
+        h.directory.registrationOpen = false;
+        for (const auto &msg : {login("name", true), QJsonObject{{"op", "call"}}, QJsonObject{}}) {
+            Client c;
+            QVERIFY(c.dial(h, identity));
+            c.send(msg);
+            QCOMPARE(c.op(), QString("fatal"));
+        }
+        Client large;
+        QVERIFY(large.dial(h, identity));
+        large.write(QByteArray(65537, 'x'));
+        QCOMPARE(large.op(), QString("fatal"));
+        h.directory.registrationOpen = true;
+        auto msg = login("name", true);
+        msg["pub"] = QString(64, '0');
+        Client invalid;
+        QVERIFY(invalid.dial(h, identity));
+        invalid.send(msg);
+        QCOMPARE(invalid.op(), QString("fatal"));
+        Client first;
+        QVERIFY(!first.signIn(h, identity, login("name", true)).isEmpty());
+        auto request = login("name", false);
+        request["password"] = "incorrect password";
+        for (int i = 0; i < 9; ++i) {
+            Client c;
+            QVERIFY(c.dial(h, identity));
+            c.send(request);
+            const auto result = c.next();
+            QCOMPARE(result["op"].toString(), QString("fatal"));
+            QVERIFY(result["message"].toString().contains(i < 8 ? "密码" : "频繁"));
+        }
+    }
+
+    void accountBoundPresenceAndCalls()
+    {
+        Hub h;
+        QVERIFY(h.start(identity, tmp.filePath("presence.json")));
+        Client a, b, third, duplicate;
+        auto first = login("team", true);
+        const auto aId = a.signIn(h, identity, first);
+        QVERIFY(!aId.isEmpty());
+        QCOMPARE(a.op(), QString("devices"));
+        first["create"] = false;
+        QVERIFY(duplicate.dial(h, identity));
+        duplicate.send(first);
+        QCOMPARE(duplicate.op(), QString("fatal"));
+
+        auto second = login("team", false);
+        const auto bId = b.signIn(h, identity, second);
+        QVERIFY(!bId.isEmpty() && bId != aId);
+        QCOMPARE(b.op(), QString("devices"));
+        const auto rows = a.next()["list"].toArray();
+        QCOMPARE(rows.size(), 2);
+        for (const auto row : rows) QVERIFY(row.toObject()["online"].toBool());
+        const auto thirdId = third.signIn(h, identity, login("other", true));
+        QVERIFY(!thirdId.isEmpty());
+        QCOMPARE(third.next()["list"].toArray().size(), 1);
+        for (const auto &id : {thirdId, aId}) {
+            a.send({{"op", "call"}, {"id", id}});
+            QCOMPARE(a.op(), QString("error"));
+        }
+        a.send({{"op", "remove"}, {"id", bId}});
+        QCOMPARE(a.op(), QString("error"));
+        a.send({{"op", "call"}, {"id", bId}});
+        const auto begin = a.next();
+        QCOMPARE(begin["op"].toString(), QString("begin"));
+        QCOMPARE(begin["observed"].toString(), QString("127.0.0.1"));
+        QCOMPARE(begin["pub"], second["pub"]);
+        QVERIFY(!begin["host"].toBool());
+        const auto sid = begin["sid"].toString();
+        const auto host = b.next();
+        QVERIFY(host["host"].toBool());
+        QCOMPARE(host["sid"].toString(), sid);
+        third.send({{"op", "end"}, {"sid", sid}});
+        third.send({{"op", "ping"}});
+        QCOMPARE(third.op(), QString("pong"));
+        b.send({{"op", "call"}, {"id", aId}});
+        QCOMPARE(b.op(), QString("error"));
+        b.send({{"op", "lan"}, {"sid", sid}, {"addresses", QJsonArray{"203.0.113.1"}}, {"port", 1}});
+        QCOMPARE(a.op(), QString("end"));
+        QCOMPARE(b.op(), QString("end"));
+
+        a.send({{"op", "call"}, {"id", bId}});
+        QCOMPARE(a.op(), QString("begin"));
+        QCOMPARE(b.op(), QString("begin"));
+        b.disconnectFromHost();
+        QCOMPARE(a.op(), QString("end"));
+        const auto updates = a.next()["list"].toArray();
+        QCOMPARE(updates.size(), 2);
+        for (const auto row : updates)
+            QCOMPARE(row.toObject()["online"].toBool(), row.toObject()["id"].toString() == aId);
+        a.send({{"op", "remove"}, {"id", bId}});
+        const auto remaining = a.next()["list"].toArray();
+        QCOMPARE(remaining.size(), 1);
+        QCOMPARE(remaining.first().toObject()["id"].toString(), aId);
+    }
+
+    void staleSignalsCannotSkipFallbackOrCommit()
+    {
+        Hub h;
+        QVERIFY(h.start(identity, tmp.filePath("stages.json")));
+        Client host, viewer;
+        const auto id = host.signIn(h, identity, login("devices", true));
+        QVERIFY(!id.isEmpty());
+        QCOMPARE(host.op(), QString("devices"));
+        QVERIFY(!viewer.signIn(h, identity, login("devices", false)).isEmpty());
+        QCOMPARE(host.op(), QString("devices"));
+        QCOMPARE(viewer.op(), QString("devices"));
+        viewer.send({{"op", "call"}, {"id", id}});
+        const auto sid = host.next()["sid"].toString();
+        QCOMPARE(viewer.next()["sid"].toString(), sid);
+        host.send({{"op", "lan"}, {"sid", sid}, {"addresses", QJsonArray{"127.0.0.1"}}, {"port", 45873}});
+        QCOMPARE(viewer.op(), QString("lan"));
+        host.send({{"op", "connected"}, {"sid", sid}, {"stage", "lan"}});
+        host.send({{"op", "next"}, {"sid", sid}, {"stage", "lan"}});
+        QCOMPARE(host.op(), QString("punch"));
+        QCOMPARE(viewer.op(), QString("punch"));
+        // Delayed LAN failure and success notifications must be ignored.
+        viewer.send({{"op", "next"}, {"sid", sid}, {"stage", "lan"}});
+        viewer.send({{"op", "connected"}, {"sid", sid}, {"stage", "lan"}});
+        viewer.send({{"op", "connected"}, {"sid", sid}, {"stage", "p2p"}});
+        viewer.send({{"op", "ping"}});
+        QCOMPARE(viewer.op(), QString("pong"));
+        host.send({{"op", "connected"}, {"sid", sid}, {"stage", "p2p"}});
+        QCOMPARE(host.op(), QString("commit"));
+        QCOMPARE(viewer.op(), QString("commit"));
+        viewer.send({{"op", "next"}, {"sid", sid}, {"stage", "p2p"}});
+        viewer.send({{"op", "end"}, {"sid", sid}});
+        QCOMPARE(host.op(), QString("end"));
+    }
+};
+
+QTEST_GUILESS_MAIN(DirectoryTests)
+#include "directory_tests.moc"

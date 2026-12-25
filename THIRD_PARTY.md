@@ -1,4 +1,4 @@
-# Smart Remote 0.4.1 使用的第三方组件
+# Smart Remote 0.5.0 使用的第三方组件
 
 当前 Windows x64 便携包使用动态链接库。下列文件位于程序目录的 `licenses` 子目录。
 
@@ -14,4 +14,4 @@ Qt 模块以独立 DLL 和插件形式部署。可替换为接口兼容的构建
 
 FFmpeg 的来源和各部分声明见 [Qt 6.9 的 FFmpeg 归属与许可清单](https://doc.qt.io/archives/qt-6.9/qtmultimedia-attribution-ffmpeg.html)、[FFmpeg 7.1.1 源码](https://github.com/FFmpeg/FFmpeg/tree/n7.1.1) 和 [FFmpeg 发布说明](https://ffmpeg.org/legal.html)。本项目编译时使用 7.1 开发头文件和导入库，打包时仅从 Qt 的 bin 目录取运行库。
 
-独立中继包只包含中继程序、Qt Core、Qt Network、MinGW 运行库及配套说明。以上清单对应本次构建，使用其他套件或运行库重新打包时请同步核对版本和随附的许可文件。
+独立服务端包包含账号与中继程序、Qt Core、Qt Network、Qt OpenSSL 插件、OpenSSL、VC 和 MinGW 运行库及配套说明。以上清单对应本次构建，使用其他套件或运行库重新打包时请同步核对版本和随附的许可文件。

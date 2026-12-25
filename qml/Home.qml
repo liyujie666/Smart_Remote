@@ -9,12 +9,15 @@ Item {
     signal helpRequested()
     signal filesRequested()
     property bool relayMode: false
+    property bool accountMode: false
+    Component.onCompleted: accountMode = session.account.pin.length > 0
     function joinPeer() {
         if (relayMode) session.joinRelay(remoteIp.text, codeInput.text)
         else session.join(remoteIp.text, codeInput.text)
     }
     function changeMode(viaRelay) {
-        if (relayMode === viaRelay) return
+        if (!accountMode && relayMode === viaRelay) return
+        accountMode = false
         relayMode = viaRelay
         remoteIp.clear()
         codeInput.clear()
@@ -64,7 +67,11 @@ Item {
                 codeInput.clear()
                 codeInput.revealed = false
             }
-            if (page.pending) allowAudio.checked = false
+            if (session.state === Session.Authorizing) {
+                allowAudio.checked = false
+                trustControl.checked = false
+            }
+            if (session.accountSession) page.accountMode = true
         }
     }
     StreamSettings { id: media }
@@ -87,7 +94,7 @@ Item {
         Rectangle { width: parent.width; anchors.bottom: parent.bottom; height: 1; color: "#e5eaf3" }
         Row {
             anchors.left: parent.left
-            anchors.leftMargin: 36
+            anchors.leftMargin: page.width < 950 ? 22 : 36
             anchors.verticalCenter: parent.verticalCenter
             spacing: 12
             Image { source: "mark.svg"; width: 37; height: 37; sourceSize: Qt.size(90,90) }
@@ -107,28 +114,44 @@ Item {
             spacing: page.width < 950 ? 4 : 12
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
-                width: 190; height: 40; radius: 12; color: "#eef2fa"
-                enabled: page.idle
+                width: 286; height: 40; radius: 12; color: "#eef2fa"
+                enabled: page.idle && !session.account.busy
                 Row {
                     anchors.centerIn: parent
                     RemoteButton {
+                        objectName: "accountMode"
+                        text: "我的设备"; width: 96; height: 34; font.pixelSize: 14
+                        kind: page.accountMode ? "primary" : "quiet"
+                        onClicked: {
+                            page.accountMode = true
+                            relaySecret.clear()
+                            codeInput.clear()
+                            session.clearNotice()
+                        }
+                        Rectangle {
+                            visible: session.account.online
+                            x: 7; y: 14; width: 6; height: 6; radius: 3
+                            color: page.accountMode ? "#62f5c3" : "#099b75"
+                        }
+                    }
+                    RemoteButton {
                         objectName: "lanMode"
                         text: "局域网"; width: 90; height: 34; font.pixelSize: 14
-                        kind: page.relayMode ? "quiet" : "primary"
+                        kind: !page.accountMode && !page.relayMode ? "primary" : "quiet"
                         onClicked: page.changeMode(false)
                     }
                     RemoteButton {
                         objectName: "relayMode"
                         text: "公网中继"; width: 94; height: 34; font.pixelSize: 14
-                        kind: page.relayMode ? "primary" : "quiet"
+                        kind: !page.accountMode && page.relayMode ? "primary" : "quiet"
                         onClicked: page.changeMode(true)
                     }
                 }
             }
             RemoteButton {
                 objectName: "deviceButton"
-                text: "我的设备"; kind: "quiet"
-                enabled: page.idle
+                text: "地址簿"; kind: "quiet"
+                enabled: page.idle && !session.account.busy
                 anchors.verticalCenter: parent.verticalCenter
                 onClicked: devices.open()
             }
@@ -162,8 +185,15 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: page.compact ? 4 : 15
 
+        AccountPanel {
+            id: accountPanel
+            anchors.fill: parent
+            visible: page.idle && page.accountMode
+            pad: page.pad
+        }
         Rectangle {
             id: hostCard
+            visible: !accountPanel.visible
             width: Math.round((parent.width - 24) * 0.48)
             height: parent.height
             radius: 21
@@ -188,10 +218,12 @@ Item {
                     anchors.topMargin: 9
                     width: parent.width
                     wrapMode: Text.Wrap
-                    text: page.listening ? "把右侧的地址和连接码发给可信任的人。" :
+                    text: page.sharing && session.trustedPeer ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
+                          page.listening ? "把右侧的地址和连接码发给可信任的人。" :
                           page.pending ? "在你确认前，对方无法看到或操作桌面。" :
                           page.sharing ? (session.controlAllowed ? "对方可查看主屏幕并操作鼠标和键盘。" : "对方仅可查看主屏幕。") :
                           page.registering ? "注册成功后将生成本次邀请。" :
+                          page.joining && session.accountSession ? "优先局域网直连，再尝试 P2P 打洞和服务器中继。" :
                           page.joining ? "对方确认后，你就能看到远程桌面。" :
                           page.relayMode ? "需要自建中继服务，接入密钥只供共享方使用。" :
                           "邀请对方查看或操作你的主屏幕。"
@@ -272,6 +304,7 @@ Item {
                     width: parent.width
                     height: page.fieldHeight
                     symbol: "key"; secret: true
+                    secretLabel: "接入密钥"
                     maximumLength: 64
                     inputMethodHints: Qt.ImhLatinOnly | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
                     placeholderText: "粘贴 64 位接入密钥"
@@ -316,7 +349,8 @@ Item {
                         Caption {
                             text: page.sharing ? "已共享 " + Math.floor(session.seconds / 60) + " 分 " + session.seconds % 60 + " 秒" :
                                   page.listening ? "连接码有效期  " + page.duration(session.remaining) :
-                                  page.pending ? session.remaining + " 秒后自动拒绝" : "等待远程响应"
+                                  page.pending ? session.remaining + " 秒后自动拒绝" :
+                                  session.accountSession ? session.routeLabel : "等待远程响应"
                             color: "#294fc4"
                         }
                     }
@@ -326,6 +360,7 @@ Item {
 
         Rectangle {
             id: rightCard
+            visible: !accountPanel.visible
             anchors.left: hostCard.right
             anchors.leftMargin: 24
             anchors.right: parent.right
@@ -445,48 +480,62 @@ Item {
                     anchors.topMargin: 10
                     width: parent.width
                     wrapMode: Text.Wrap
-                    text: page.pending && session.viaRelay ? "下方为中继地址，请另行核实对方身份。" :
+                    text: page.pending && session.accountSession ? "请核对同账号设备名称和 ID，陌生请求请拒绝。" :
+                          page.pending && session.viaRelay ? "下方为中继地址，请另行核实对方身份。" :
                           page.pending ? "请核对请求方的地址，陌生请求请直接拒绝。" :
                           page.sharing ? "你可以随时结束本次共享。" : "请保持窗口打开，也可以随时取消。"
                 }
                 Rectangle {
                     id: peerInfo
                     width: parent.width
-                    height: page.compact ? 48 : 66
+                    height: page.compact || (page.pending && session.accountSession) ? 48 : 66
                     radius: 12
                     color: "#f2f6ff"
                     anchors.top: peerHint.bottom
-                    anchors.topMargin: page.compact ? 12 : 20
+                    anchors.topMargin: page.compact || (page.pending && session.accountSession) ? 12 : 20
                     Row {
                         anchors.centerIn: parent
                         spacing: 12
                         Glyph { name: "monitor"; width: 26; ink: "#305fee"; anchors.verticalCenter: parent.verticalCenter }
                         Text {
                             text: page.registering ? session.address : session.peer
+                            textFormat: Text.PlainText
                             width: Math.min(implicitWidth, peerInfo.width - 68)
                             elide: Text.ElideMiddle
-                            font.family: "Consolas"; font.pixelSize: session.viaRelay ? 17 : 22; color: page.navy
+                            font.family: session.accountSession ? "Microsoft YaHei UI" : "Consolas"
+                            font.pixelSize: session.viaRelay || session.accountSession ? 17 : 22; color: page.navy
                         }
                     }
                 }
                 Column {
                     visible: page.pending
                     width: parent.width
-                    spacing: page.compact ? 6 : 12
+                    spacing: page.compact ? 6 : session.accountSession ? 9 : 12
                     anchors.bottom: parent.bottom
                     CheckBox {
                         id: allowAudio
                         objectName: "allowAudio"
-                        text: "同时共享系统声音"
+                        text: session.accountSession ? "仅本次同时共享系统声音" : "同时共享系统声音"
                         font.pixelSize: 14
+                    }
+                    CheckBox {
+                        id: trustControl
+                        objectName: "trustControl"
+                        visible: session.accountSession
+                        text: "信任此设备，今后可免确认控制本机"
+                        font.pixelSize: 14
+                        palette.highlight: "#305fee"
                     }
                     RemoteButton {
                         objectName: "allowControl"
-                        width: parent.width; text: "允许查看和控制"; symbol: "pointer"
-                        onClicked: session.approve(true, allowAudio.checked)
+                        width: parent.width; symbol: "pointer"
+                        text: trustControl.checked ? "允许控制并信任此设备" : "允许查看和控制"
+                        onClicked: session.approve(true, allowAudio.checked,
+                                                   session.accountSession && trustControl.checked)
                     }
                     RemoteButton {
                         objectName: "allowView"
+                        enabled: !trustControl.checked
                         width: parent.width; text: "仅允许查看"; symbol: "eye"; kind: "outline"
                         onClicked: session.approve(false, allowAudio.checked)
                     }
@@ -526,6 +575,12 @@ Item {
                         kind: "quiet"; height: 40
                         onClicked: session.stopAudio()
                     }
+                    RemoteButton {
+                        objectName: "revokePeer"
+                        visible: session.accountSession && session.trustedPeer
+                        text: "撤销并断开"; kind: "cancel"; height: 40; font.pixelSize: 14
+                        onClicked: session.revokePeer()
+                    }
                 }
                 BusyIndicator {
                     anchors.centerIn: parent
@@ -555,7 +610,13 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
             Glyph { name: "shield"; width: 17; ink: "#62779a"; anchors.verticalCenter: parent.verticalCenter }
-            Note { font.pixelSize: 13; text: (page.relayMode ? "自建中继" : "局域网直连") + "  ·  加密传输  ·  每次连接均需确认" }
+            Note {
+                font.pixelSize: 13
+                text: session.accountSession ? session.routeLabel + "  ·  加密传输  ·  " +
+                          (session.trustedPeer ? "已授权免确认控制" : "同账号连接") :
+                      page.idle && page.accountMode ? "自动连接  ·  局域网直连 → P2P 打洞 → 服务器中继" :
+                      (page.relayMode ? "自建中继" : "局域网直连") + "  ·  加密传输  ·  每次连接均需确认"
+            }
         }
         Note {
             anchors.right: parent.right

@@ -28,7 +28,7 @@ Popup {
     }
     onAboutToShow: edit(-1)
     Text {
-        text: "我的设备"
+        text: "地址簿"
         font.pixelSize: 23
         font.weight: Font.DemiBold
         color: "#172541"

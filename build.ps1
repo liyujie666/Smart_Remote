@@ -2,9 +2,10 @@ param(
     [string]$QtRoot = 'D:\Qt\6.9.1\mingw_64',
     [string]$FfmpegRoot = 'D:\ffmpeg\ffmpeg-7.1-full_build-shared',
     [string]$Tools = 'D:\Qt\Tools',
-    [string]$OpenSslBin = 'D:\MiniConda\Library\bin',
-    [string]$VcRuntimeBin = 'D:\MiniConda\Library\bin',
-    [switch]$Package
+    [string]$OpenSslBin = 'D:\MiniConda\pkgs\openssl-3.5.10-hbb43b14_0\Library\bin',
+    [string]$VcRuntimeBin = 'D:\MiniConda\pkgs\vc14_runtime-14.44.35208-h4927774_12\Library\bin',
+    [switch]$Package,
+    [string]$PackageDir = (Join-Path $PSScriptRoot 'dist')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,9 +13,10 @@ $compiler = Join-Path $Tools 'mingw1310_64'
 $qtBin = Join-Path $QtRoot 'bin'
 $ninja = Join-Path $Tools 'Ninja'
 $build = Join-Path $PSScriptRoot 'build'
-$outRoot = Join-Path $PSScriptRoot 'dist'
-$outputDir = Join-Path $outRoot 'SmartRemote'
-$relayDir = Join-Path $outRoot 'SmartRemoteRelay'
+$outRoot = $PackageDir
+$stage = Join-Path $outRoot ('package-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$outputDir = Join-Path $stage 'SmartRemote'
+$relayDir = Join-Path $stage 'SmartRemoteRelay'
 $sslDlls = @('libssl-3-x64.dll', 'libcrypto-3-x64.dll')
 $mediaDlls = @('avcodec-61.dll', 'avutil-59.dll', 'swscale-8.dll', 'swresample-5.dll')
 
@@ -25,7 +27,7 @@ function Assert-RemoteExit([string]$Step) {
 }
 
 foreach ($path in @("$qtBin\qmake.exe", "$compiler\bin\g++.exe", "$ninja\ninja.exe",
-        "$OpenSslBin\libssl-3-x64.dll", "$OpenSslBin\libcrypto-3-x64.dll")) {
+        "$OpenSslBin\libssl-3-x64.dll", "$OpenSslBin\libcrypto-3-x64.dll", "$OpenSslBin\..\include\openssl\evp.h")) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing dependency: $path" }
 }
 
@@ -43,6 +45,8 @@ try {
     $env:QT_FORCE_STDERR_LOGGING = '1'
     $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=ON',
         "-DFFMPEG_ROOT=$FfmpegRoot", '-DRELAY_ONLY=OFF',
+        "-DOPENSSL_ROOT_DIR=$OpenSslBin\..", "-DOPENSSL_INCLUDE_DIR:PATH=$OpenSslBin\..\include",
+        '-ULIB_EAY', '-USSL_EAY', '-UOPENSSL_CRYPTO_LIBRARY',
         "-DCMAKE_PREFIX_PATH=$QtRoot", "-DCMAKE_CXX_COMPILER=$compiler\bin\g++.exe")
     & cmake -S $PSScriptRoot -B $build @options
     Assert-RemoteExit 'Configure'
@@ -54,21 +58,9 @@ try {
 
     New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
     $exe = Join-Path $outputDir 'SmartRemote.exe'
-    try {
-        Copy-Item -LiteralPath "$build\SmartRemote.exe" -Destination $exe -Force
-    } catch [System.IO.IOException] {
-        if (($_.Exception.HResult -band 65535) -notin 32, 33, 1224) { throw }
-        # Leave the running client and its DLLs together. Keep the usual ZIP layout.
-        $version = (Get-Item -LiteralPath "$build\SmartRemote.exe").VersionInfo.FileVersion
-        $outputDir = Join-Path $outRoot "v$version\SmartRemote"
-        if (Test-Path -LiteralPath "$outputDir\SmartRemote.exe") {
-            $outputDir = Join-Path $outRoot ("v$version-" + (Get-Date -Format 'yyyyMMddHHmmss') + "\SmartRemote")
-        }
-        Write-Warning "Client in use. Deploying the new build to $outputDir"
-        New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
-        $exe = Join-Path $outputDir 'SmartRemote.exe'
-        Copy-Item -LiteralPath "$build\SmartRemote.exe" -Destination $exe -Force
-    }
+    # Always use fresh staging directories. Never archive an operator's live
+    # installation, which may contain account data or TLS private keys.
+    Copy-Item -LiteralPath "$build\SmartRemote.exe" -Destination $exe -Force
     Copy-Item -LiteralPath "$build\SmartRemoteRelay.exe" -Destination $outputDir -Force
     foreach ($dll in $mediaDlls) {
         Copy-Item -LiteralPath "$qtBin\$dll" -Destination $outputDir -Force
@@ -103,19 +95,30 @@ try {
     if (Test-Path -LiteralPath $vcLicense) {
         Copy-Item -LiteralPath $vcLicense -Destination "$notices\VC-Runtime.txt" -Force
     }
-    foreach ($file in @('README.md','THIRD_PARTY.md')) {
+    foreach ($file in @('README.md','THIRD_PARTY.md','Start-Campus.ps1')) {
         if (Test-Path -LiteralPath "$PSScriptRoot\$file") {
             Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination $outputDir -Force
         }
     }
     New-Item -ItemType Directory -Force -Path $relayDir | Out-Null
+    foreach ($dir in @($outputDir, $relayDir)) {
+        $screens = Join-Path $dir 'docs\screenshots'
+        New-Item -ItemType Directory -Path $screens -Force | Out-Null
+        Get-ChildItem -LiteralPath "$PSScriptRoot\docs\screenshots" -Filter '*.png' -File |
+            Copy-Item -Destination $screens
+    }
     foreach ($file in @('SmartRemoteRelay.exe','Qt6Network.dll','Qt6Core.dll',
             'libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll',
-            'qt.conf','README.md','THIRD_PARTY.md')) {
+            'qt.conf','README.md','THIRD_PARTY.md','Start-Campus.ps1') + $sslDlls) {
         Copy-Item -LiteralPath "$outputDir\$file" -Destination $relayDir -Force
     }
     New-Item -ItemType Directory -Force -Path "$relayDir\licenses" | Out-Null
-    foreach ($file in @('COPYING3','COPYING3.LIB','COPYING.RUNTIME','COPYING.MinGW-w64-runtime.txt','COPYING')) {
+    Copy-Item -LiteralPath "$outputDir\tls" -Destination "$relayDir\tls" -Recurse
+    if (Test-Path -LiteralPath "$outputDir\vcruntime140.dll") {
+        Copy-Item -LiteralPath "$outputDir\vcruntime140.dll" -Destination $relayDir
+    }
+    foreach ($file in @('COPYING3','COPYING3.LIB','COPYING.RUNTIME','COPYING.MinGW-w64-runtime.txt','COPYING','OpenSSL.txt','VC-Runtime.txt')) {
+        if (!(Test-Path -LiteralPath "$notices\$file")) { continue }
         Copy-Item -LiteralPath "$notices\$file" -Destination "$relayDir\licenses" -Force
     }
 
@@ -128,19 +131,20 @@ try {
     $env:QT_QPA_FONTDIR = $null
     & $exe --self-test | Out-Null
     Assert-RemoteExit 'Portable application self-test'
-    & "$relayDir\SmartRemoteRelay.exe" --help | Out-Null
+    & "$relayDir\SmartRemoteRelay.exe" --check --port 49574 --signal-port 49575
     Assert-RemoteExit 'Portable relay self-test'
     $relayZip = Join-Path $outRoot 'SmartRemoteRelay-Windows-x64.zip'
     Compress-Archive -LiteralPath $relayDir -DestinationPath $relayZip -Force
     $zip = Join-Path $outRoot 'SmartRemote-Windows-x64.zip'
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zip -Force
-    $sources = @('src','qml','tests','CMakeLists.txt','build.ps1','.gitignore','README.md','THIRD_PARTY.md') |
+    $sources = @('src','qml','tests','docs','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','README.md','THIRD_PARTY.md') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $sourceZip = Join-Path $outRoot 'SmartRemote-Source.zip'
     Compress-Archive -LiteralPath $sources -DestinationPath $sourceZip -Force
     Write-Host "Verified package: $zip"
     Write-Host "Portable client: $exe"
     Write-Host "Relay package: $relayZip"
+    Write-Host "Portable hub: $relayDir\SmartRemoteRelay.exe"
     Write-Host "Source package: $sourceZip"
 } finally {
     foreach ($key in $savedEnv.Keys) {

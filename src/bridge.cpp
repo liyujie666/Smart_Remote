@@ -105,10 +105,15 @@ bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *resul
         if (result) *result = 0;
         return true;
     }
-    if ((msg->message == WM_WTSSESSION_CHANGE &&
-        (msg->wParam == WTS_SESSION_LOCK || msg->wParam == WTS_CONSOLE_DISCONNECT
-         || msg->wParam == WTS_REMOTE_DISCONNECT)) ||
-        (msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND))
+    if (msg->message == WM_WTSSESSION_CHANGE) {
+        if (msg->wParam == WTS_SESSION_UNLOCK) m_session.m_locked = false;
+        if (msg->wParam == WTS_SESSION_LOCK || msg->wParam == WTS_CONSOLE_DISCONNECT
+            || msg->wParam == WTS_REMOTE_DISCONNECT) {
+            m_session.m_locked = true;
+            m_session.stop();
+        }
+    }
+    if (msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND)
         m_session.stop();
     return false;
 }

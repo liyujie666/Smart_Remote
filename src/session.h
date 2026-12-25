@@ -3,6 +3,7 @@
 #include "lan.h"
 #include "protocol.h"
 #include "devices.h"
+#include "account.h"
 #include "filetransfer.h"
 #include "streamcontrol.h"
 #include <QElapsedTimer>
@@ -34,7 +35,11 @@ class Session final : public QObject {
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
     Q_PROPERTY(QString machine READ machine CONSTANT)
     Q_PROPERTY(int port READ port CONSTANT)
-    Q_PROPERTY(bool viaRelay READ viaRelay NOTIFY stateChanged)
+    Q_PROPERTY(bool viaRelay READ viaRelay NOTIFY routeChanged)
+    Q_PROPERTY(Account* account READ account CONSTANT)
+    Q_PROPERTY(bool accountSession READ accountSession NOTIFY stateChanged)
+    Q_PROPERTY(QString routeLabel READ routeLabel NOTIFY routeChanged)
+    Q_PROPERTY(bool trustedPeer READ trustedPeer NOTIFY stateChanged)
     Q_PROPERTY(bool audioAllowed READ audioAllowed NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY audioChanged)
     Q_PROPERTY(FileTransfer* transfer READ transfer CONSTANT)
@@ -51,7 +56,7 @@ public:
     enum State { Idle, Listening, Authorizing, Sharing, Connecting, Waiting, Viewing, Registering };
     Q_ENUM(State)
     Session();
-    Session(QList<lan::Endpoint> endpoints, quint16 port);
+    Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &profile = {});
     ~Session() override;
 
     State state() const { return m_state; }
@@ -69,7 +74,11 @@ public:
     int port() const { return m_port; }
     quint16 listeningPort() const { return m_server.serverPort(); }
     bool canSendFrame() const;
-    bool viaRelay() const { return !m_relay.isEmpty(); }
+    Account *account() { return &m_account; }
+    bool accountSession() const { return m_account.active(); }
+    bool trustedPeer() const { return m_account.trusted(); }
+    bool viaRelay() const { return !m_relay.isEmpty() || m_account.stage() == "relay"; }
+    QString routeLabel() const;
     bool audioAllowed() const { return m_audio; }
     bool muted() const { return m_muted; }
     void setMuted(bool muted);
@@ -91,7 +100,8 @@ public:
     Q_INVOKABLE void join(const QString &ip, const QString &code);
     Q_INVOKABLE void hostRelay(const QString &address, const QString &adminHex);
     Q_INVOKABLE void joinRelay(const QString &address, const QString &code);
-    Q_INVOKABLE void approve(bool control, bool audio = false);
+    Q_INVOKABLE void approve(bool control, bool audio = false, bool trust = false);
+    Q_INVOKABLE void revokePeer();
     Q_INVOKABLE void configureVideo(int height, int fps, int mbps, int mode, bool adaptive);
     Q_INVOKABLE void stopAudio();
     Q_INVOKABLE void reject();
@@ -110,6 +120,7 @@ public:
 
 signals:
     void stateChanged();
+    void routeChanged();
     void addressesChanged();
     void statsChanged();
     void noticeChanged();
@@ -123,6 +134,8 @@ signals:
 
 private:
     friend class Bridge;
+    friend class Account;
+    void grant(bool control, bool audio);
     void deliverEncoded(const QByteArray &frame);
     void transition(State next);
     void incoming(qintptr fd);
@@ -153,6 +166,8 @@ private:
     StreamControl m_stream;
     FileTransfer m_transfer;
     Devices m_devices;
+    Account m_account;
+    bool m_locked = false;
     QString m_relay, m_backend;
     QByteArray m_room, m_adminKey;
     enum RoutePhase { Direct, Challenge, Reply, Paired } m_route = Direct;

@@ -1,14 +1,21 @@
+#include "account.h"
 #include "bridge.h"
 #include "capture.h"
 #include "codec.h"
 #include "desktopview.h"
+#include "directory.h"
+#include "identity.h"
 #include "nativeinput.h"
+#include "punch.h"
+#include "relayserver.h"
 #include "session.h"
+#include "testhub.h"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QPainter>
+#include <QTemporaryDir>
 #include <QtTest>
 #include <atomic>
 
@@ -28,6 +35,25 @@ class UiTests final : public QObject {
         if (!qEnvironmentVariableIsSet("SR_SCREENSHOTS")) return;
         QTest::qWait(250);
         QVERIFY(window->grabWindow().save(file));
+    }
+
+    // ListView delegates are visual children. QObject::findChild can miss them.
+    static QQuickItem *deviceAction(QQuickItem *item, const QString &name)
+    {
+        if (!item->isVisible()) return nullptr;
+        if (item->objectName() == name) return item;
+        for (auto *child : item->childItems())
+            if (auto *result = deviceAction(child, name)) return result;
+        return nullptr;
+    }
+
+    static void selectAction(QQuickWindow *window, const QString &name)
+    {
+        QTRY_VERIFY(deviceAction(window->contentItem(), name));
+        auto *item = deviceAction(window->contentItem(), name);
+        QVERIFY(item->isEnabled());
+        const auto point = item->mapToScene(item->boundingRect().center()).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, point);
     }
 private slots:
     void initTestCase()
@@ -162,6 +188,114 @@ private slots:
         QCOMPARE(host.state(), Session::Idle);
     }
 
+    void accountApprovalFlow()
+    {
+        // Real hub and TLS on loopback, private test profiles. Neither endpoint
+        // has a Bridge, so there is no desktop capture or native input injection.
+        QVERIFY(lan::initTls());
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        Identity identity;
+        QVERIFY(identity.open(tmp.filePath("identity.pem")));
+        RelayServer relay(QByteArray{});
+        QVERIFY(relay.listen(QHostAddress::LocalHost, 0));
+        PunchServer punch;
+        Directory directory(relay, punch);
+        directory.registrationOpen = true;
+        QVERIFY(directory.setup(tmp.filePath("accounts.json"), identity.certificate, identity.key));
+        QVERIFY(listenTestHub(directory, punch, QHostAddress::LocalHost));
+        const auto server = QString("127.0.0.1:%1").arg(directory.serverPort());
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0, tmp.filePath("host.dat"));
+        Session viewer(loop, 0, tmp.filePath("viewer.dat"));
+        QQmlApplicationEngine hostEngine, viewerEngine;
+        auto setup = [](QQmlApplicationEngine &engine, Session &session) {
+            engine.rootContext()->setContextProperty("session", &session);
+            engine.load(QUrl("qrc:/qml/Main.qml"));
+            return qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        };
+        auto *local = setup(hostEngine, host);
+        auto *remote = setup(viewerEngine, viewer);
+        QVERIFY(local && remote);
+        local->resize(local->minimumSize());
+        QTRY_VERIFY(local->isExposed() && remote->isExposed());
+        auto signIn = [&](QQuickWindow *window, Session &session, const QString &name, bool create) {
+            click(window, "accountMode");
+            auto fill = [window](const char *field, const QString &value) {
+                auto *item = window->findChild<QQuickItem *>(field);
+                return item && item->isVisible() && item->setProperty("text", value);
+            };
+            QVERIFY(fill("accountName", name));
+            QVERIFY(window->findChild<QQuickItem *>("accountServer")->property("text").toString().isEmpty());
+            if (create) {
+                preview(window, "account-login.png");
+                click(window, "accountToggle");
+            }
+            QVERIFY(fill("accountServer", server));
+            QVERIFY(fill("accountUser", "campus-lab"));
+            if (create) {
+                QVERIFY(fill("accountPin", "1234"));
+                QVERIFY(fill("accountPassword", "local-test-only"));
+                click(window, "accountSubmit");
+                QVERIFY(!session.account()->busy() && !session.account()->error().isEmpty());
+                QCOMPARE(window->findChild<QQuickItem *>("accountServer")->property("text").toString(), server);
+            }
+            QVERIFY(fill("accountPin", identity.pin()));
+            QVERIFY(fill("accountPassword", "local-test-only"));
+            click(window, "accountSubmit");
+            QVERIFY(window->findChild<QQuickItem *>("accountPassword")->property("text").toString().isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(session.account()->online(), 15000);
+        };
+        signIn(local, host, "实验室电脑", true);
+        QVERIFY(host.account()->online());
+        signIn(remote, viewer, "个人笔记本", false);
+        QVERIFY(viewer.account()->online());
+        const auto call = "accountCall_" + host.account()->id();
+        const auto remove = "accountRemove_" + viewer.account()->id();
+        QTRY_VERIFY(deviceAction(remote->contentItem(), call));
+        preview(remote, "account-devices.png");
+        selectAction(remote, call);
+        QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Authorizing, 15000);
+        auto *trust = local->findChild<QQuickItem *>("trustControl");
+        QVERIFY(trust && trust->isVisible() && !trust->property("checked").toBool());
+        preview(local, "account-request.png");
+        click(local, "trustControl");
+        click(local, "allowAudio");
+        QVERIFY(!local->findChild<QQuickItem *>("allowView")->isEnabled());
+        click(local, "allowControl");
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(viewer.controlAllowed() && viewer.audioAllowed());
+        click(remote, "disconnect");
+        QTRY_COMPARE(host.state(), Session::Idle);
+        host.clearNotice();
+        click(local, "trustedTab");
+        QTRY_VERIFY(deviceAction(local->contentItem(), "accountRevoke_" + viewer.account()->id()));
+        preview(local, "account-trusted.png");
+        click(local, "allDevicesTab");
+
+        selectAction(remote, call);
+        QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Viewing, 15000);
+        QVERIFY(viewer.controlAllowed() && !viewer.audioAllowed());
+        preview(local, "account-sharing.png");
+        click(local, "revokePeer");
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QCOMPARE(host.state(), Session::Idle);
+        selectAction(remote, call);
+        QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Authorizing, 15000);
+        QVERIFY(!trust->property("checked").toBool());
+        click(local, "refuse");
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        click(remote, "accountLogout");
+        QTRY_VERIFY(deviceAction(local->contentItem(), remove));
+        host.clearNotice();
+        preview(local, "account-offline.png");
+        selectAction(local, remove);
+        selectAction(local, remove);
+        QTRY_VERIFY(!deviceAction(local->contentItem(), remove));
+        click(local, "accountLogout");
+        QVERIFY(!host.account()->online());
+    }
+
     void controllerFlow()
     {
         const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
@@ -199,15 +333,30 @@ private slots:
         click(window, "closeFileTransfer");
         QTRY_VERIFY(view->interactive());
         released.clear();
+        input.clear();
+        // Qt may deliver a delayed hover move after the click. Verify the
+        // ordered button/key events independently of those move notifications.
+        const auto actions = [&input] {
+            QList<Input> result;
+            for (const auto &args : input) {
+                const auto event = args.first().value<Input>();
+                if (event.action != Input::Move) result.append(event);
+            }
+            return result;
+        };
         const auto center = view->mapToScene(view->boundingRect().center()).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, {}, center);
-        QTRY_VERIFY(input.size() >= 2);
-        QCOMPARE(input.last().first().value<Input>().action, Input::Up);
+        QTRY_COMPARE(actions().size(), 2);
+        QCOMPARE(actions().first().action, Input::Down);
+        QCOMPARE(actions().first().code, 1);
+        QCOMPARE(actions().last().action, Input::Up);
+        QCOMPARE(actions().last().code, 1);
         input.clear();
         QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, 30, 65, 0, "a");
         QCoreApplication::sendEvent(view, &press);
-        QTRY_VERIFY(!input.isEmpty());
-        QCOMPARE(input.last().first().value<Input>().code, 65);
+        QTRY_COMPARE(actions().size(), 1);
+        QCOMPARE(actions().first().action, Input::KeyDown);
+        QCOMPARE(actions().first().code, 65);
         view->setInteractive(false);
         QTRY_VERIFY(!released.isEmpty());
         click(window, "disconnect");

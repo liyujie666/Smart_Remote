@@ -1,0 +1,28 @@
+#pragma once
+#include <QJsonObject>
+#include <QVariantList>
+
+// One DPAPI-protected installation seed. Identities and grants are scoped to
+// the pinned server certificate and the canonical account name.
+class Profiles {
+public:
+    explicit Profiles(QString path);
+    QJsonObject settings() const { return data.value("settings").toObject(); }
+    bool select(const QString &pin, const QString &user);
+    bool remember(const QJsonObject &settings);
+    QByteArray token() const;
+    QByteArray publicKey() const;
+    QString id() const;
+    QByteArray sessionKey(const QByteArray &peerKey, const QByteArray &salt, const QString &sid,
+                          const QString &peerId, bool host) const;
+    bool trusted(const QString &id, const QByteArray &pub = {}) const;
+    QVariantList grants(bool all) const;
+    bool grant(const QString &id, const QString &name, const QByteArray &pub);
+    bool revoke(const QString &id, bool all);
+    bool reload();
+private:
+    bool save(QJsonObject next);
+    QByteArray derive(const QByteArray &purpose) const;
+    QJsonObject data;
+    QString path, scope;
+};

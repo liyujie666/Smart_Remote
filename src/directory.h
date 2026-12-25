@@ -1,0 +1,23 @@
+#pragma once
+#include <QSslCertificate>
+#include <QSslKey>
+#include <QTcpServer>
+#include <memory>
+
+class RelayServer;
+class PunchServer;
+
+// The control channel is separate from the desktop connection. One TLS
+// connection represents one authenticated, online device.
+class Directory final : public QTcpServer {
+public:
+    Directory(RelayServer &relay, PunchServer &punch);
+    ~Directory() override;
+    bool setup(QString dbFile, QSslCertificate cert, QSslKey key);
+    bool registrationOpen = false;
+    bool registrationLocalOnly = false;
+private:
+    void incomingConnection(qintptr fd) override;
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};

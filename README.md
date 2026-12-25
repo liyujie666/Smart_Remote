@@ -3,7 +3,8 @@
 <p align="center">Windows 10 / 11 x64 远程协助工具 · C++20 · Qt 6 / QML · FFmpeg</p>
 
 <p align="center">
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v0.4.1/SmartRemote-Windows-x64.zip"><strong>下载 v0.4.1 Windows x64 便携版</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemote-Windows-x64.zip"><strong>下载 v0.5.0 Windows x64 便携版</strong></a> ·
+  <a href="#同账号远程控制">同账号远程控制</a> ·
   <a href="https://github.com/liyujie666/Smart_Remote/releases/latest">最新 Release</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#功能展示">功能展示</a> ·
@@ -13,23 +14,77 @@
 
 Smart Remote 是一款用于远程排障和操作演示的 Windows 桌面应用，支持屏幕共享、键鼠控制、系统声音和双向文件传输。**两端使用同一个 `SmartRemote.exe`**。在首页左侧可以共享本机桌面，在右侧可以连接对方的电脑。
 
-同一局域网内可以直连，跨网络时可通过[自建中继](#公网中继)连接。被控端逐次确认访问请求，可以只分享画面，也可以进一步授权键鼠操作和系统声音。
+**「我的设备」** 支持同一账号下的在线设备、自动选路、首次确认和可撤销的免确认控制。也可以不登录，继续用「局域网」或「公网中继」发送一次性邀请。
 
-![Smart Remote 首页，左侧选择本机网卡并开启共享，右侧填写对方的地址和一次性连接码](docs/screenshots/home.png)
+![我的设备，显示在线状态、本机标记和远程控制入口](docs/screenshots/account-devices.png)
 
-## Release 下载
+## 同账号远程控制
 
-首次使用只需下载**客户端便携包**。在两台电脑上分别完整解压 ZIP，保留 DLL 和子目录，以普通用户身份运行 `SmartRemote.exe`。程序不安装后台服务，也不设置开机自启。
+两台电脑都使用 **v0.5.0**。完整解压客户端 ZIP，保留 DLL 和子目录。账号模式需要自建服务器，首次使用时手动填写服务器地址。只使用一次性连接码时，可直接跳到[快速开始](#快速开始)。
 
-| [v0.4.1 发布文件](https://github.com/liyujie666/Smart_Remote/releases/tag/v0.4.1) | 适用场景 |
+| [v0.5.0 发布文件](https://github.com/liyujie666/Smart_Remote/releases/tag/v0.5.0) | 用途 |
 | --- | --- |
-| [SmartRemote-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.4.1/SmartRemote-Windows-x64.zip) | 两端通用的桌面客户端，同时包含 `SmartRemoteRelay.exe`。 |
-| [SmartRemoteRelay-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.4.1/SmartRemoteRelay-Windows-x64.zip) | 供 Windows 服务器单独部署命令行中继。 |
-| [SmartRemote-Source.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.4.1/SmartRemote-Source.zip) | v0.4.1 发布时的源码快照，编译步骤见[构建与验证](#构建与验证)。 |
+| [SmartRemote-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemote-Windows-x64.zip) | 两台电脑都下载这个包，含桌面客户端、服务器和启动脚本。 |
+| [SmartRemoteRelay-Windows-x64.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemoteRelay-Windows-x64.zip) | 单独部署账号、信令、打洞协调和中继服务。 |
+| [SmartRemote-Source.zip](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemote-Source.zip) | 源码、测试、文档和构建脚本，详见[构建与验证](#构建与验证)。 |
 
-v0.4.1 沿用 v0.4.0 的 v2 协议。建议两端同时更新，以使用新版全屏菜单和被控端窗口改进。最新图文说明见[仓库首页](https://github.com/liyujie666/Smart_Remote#readme)。
+### 校园网部署
+
+以下步骤以一台同时运行服务器和客户端的电脑为例。请把示例中的 `192.168.1.20` 换成服务器实际使用的 IPv4 地址。
+
+1. 在服务器电脑的解压目录打开 PowerShell，执行 `.\Start-Campus.ps1 -BindAddress 192.168.1.20` 并保持窗口运行。**服务已在运行时无需重复启动。** 首次启动会生成服务器身份和空的账号库。窗口末尾的 64 位 SHA-256 指纹用于两台客户端核对服务器身份。
+2. 在同一台电脑打开 `SmartRemote.exe` →「我的设备」→「注册新账号」。填写服务器地址，例如 `192.168.1.20:45875`，粘贴服务器指纹。账号使用 3–32 位英文字母、数字、下划线、点或短横线，密码 10–128 位。本机名称可填「实验室电脑」。注册成功后自动登录。
+3. 在另一台电脑打开「我的设备」，填写相同的服务器地址和指纹，登录同一账号。本机名称可填「个人笔记本」。指纹应从服务器操作者处获取并核对。认证成功后记住上次的地址、指纹、账号和本机名称，**不保存密码**。
+4. 点击另一台在线设备的「远程控制」。被控端核对请求方名称和 ID 末 12 位，选择拒绝、仅查看或允许控制。30 秒无响应会拒绝。连接时以及会话期间，界面显示实际连接路径。
+
+校园网脚本只允许在服务器本机注册新账号，其他电脑可登录。等效启动命令如下。
+
+```powershell
+.\SmartRemoteRelay.exe --hub --bind 192.168.1.20 --register-local --port 45876
+```
+
+![账号登录页，左侧为服务地址和证书指纹，右侧为账号、密码与本机名称](docs/screenshots/account-login.png)
+
+账号界面截图来自本机双客户端测试。设备名、回环地址和临时端口均为演示数据，实际登录请以服务器窗口显示的信息为准。
+
+服务器地址变化时，用 `.\Start-Campus.ps1 -BindAddress 新地址`，同步更新两端的账号服务器地址。使用 `-Check` 可临时检查端口和 TLS 组件，检查后自行退出，不能与已占用这些端口的服务并行。前台服务按 Ctrl+C 停止。使用 `-Background` 可在后台运行，启动时显示 PID 和指纹，日志保存在 `%LOCALAPPDATA%\SmartRemoteRelay\logs`。需要停止时，在任务管理器「详细信息」中核对 PID 后结束对应进程。程序不会修改防火墙或设置开机自启。
+
+| 端口 | 用途 |
+| --- | --- |
+| 服务器 TCP 45875 | TLS 1.3 账号认证、设备注册、状态推送、心跳和连接信令。两端均须能访问。 |
+| 被控端 TCP 45873 | 局域网直连。只在尝试连接时短暂监听，接收通过地址检查的连接。 |
+| 服务器 UDP 45875 | 交换双方实测的 UDP 地址，客户端用同一临时端口向彼此发送探测和数据。UDP 不通可回退中继。 |
+| 服务器 TCP 45876 | 校园网脚本为账号中继使用此端口，以便和 TCP 45874 上已有的手动中继并存。两端均发起出站连接。 |
+
+服务器也可部署在双方可达的其他 IPv4 主机。用 `--signal-port` 同时指定账号 TCP 和打洞 UDP 端口，用 `--port` 指定中继 TCP 端口。客户端只需填账号端口，服务器会告知中继端口。仅传 `--hub` 默认关闭新账号注册。独立服务器可在受限网络中临时用 `--allow-register` 开放注册，完成注册后去掉该参数重启。没有设置 `SMART_REMOTE_RELAY_KEY` 时，账号中继可用，手动中继创建邀请不可用。
+
+### 无人值守授权
+
+| 首次请求 | 管理授权 |
+| --- | --- |
+| ![未勾选信任时每次手动确认](docs/screenshots/account-request.png) | ![在被控端撤销已授权设备](docs/screenshots/account-trusted.png) |
+
+- 被控端首次明确勾选「信任此设备，今后可免确认控制本机」并点击「允许控制并信任此设备」后，只有这个账号下对应的设备可免确认控制本机。授权是单向的。仅查看、手动邀请码和同名新设备均不会自动获得信任。
+- 免确认仅包含画面和键鼠。系统声音默认关闭，文件仍逐次确认。需要临时分享声音时，先撤销信任，再发起一次带声音的授权。
+- 被控端可在「我的设备」→「受信任设备」撤销，登出后也可用「管理本机授权」。共享时点「撤销并断开」会立即结束当前会话。仅点「结束共享」或按紧急断开键会保留授权。
+- 两端必须运行客户端并登录。锁屏、挂起或 Windows 会话断开会结束共享，不能操作锁屏、UAC 安全桌面或登录界面。服务断线时结束账号会话，需要重新登录。没有安装系统服务或绕过 Windows 登录。
+- 修改本机名称后重新登录即可更新名称。移除离线设备会清除本机对它的授权，设备仍可使用账号密码重新登录。其他被控电脑各自管理授权，设备丢失时应逐台撤销。
+
+### 连接、数据与排查
+
+1. **局域网直连**。先试同一私有 IPv4 子网。若服务器也在内网，允许尝试服务器实际观察到的对端内网地址，以支持有线和无线跨子网互通。地址不匹配、端口不可用或握手超时就进入下一步。
+2. **P2P 打洞**。信令服务分配短时凭据，双方通过服务端交换 UDP 地址，双向探测成功后直传。数据报经认证并按序重组，有窗口限制、确认和重传。服务器不转发这一阶段的桌面数据。对称 NAT、网络隔离或 UDP 限制可能阻止连接。
+3. **服务器中继**。信令服务临时授权一个房间。被控端注册完成后控制端加入，双方无需输入中继管理员密钥。两端在同一路径完成 TLS 验证后才能请求桌面权限。会话中断后重新连接会重新选路，不做会话中途的无缝切换。
+
+客户端每 10 秒发一次心跳。正常退出时立即推送离线状态，异常断网约 35 秒后判离线。同一账号最多登记 64 台设备。服务端使用带独立随机盐的 PBKDF2-HMAC-SHA256（60 万次）保存密码验证值，限制并发验证和登录频率。服务端目录默认为当前用户应用数据下的 `SmartRemoteRelay/hub`，可用 `--data` 指定。请限制访问，并在停服后一起备份 `accounts.json` 与含私钥的 `identity.pem`。指纹变化时先核实原因，换证后需重新确认设备授权。
+
+客户端使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 在本机应用数据目录保护 `account.dat` 中的设备凭据和授权。请勿复制该文件到其他设备。设备密钥按证书指纹和账号区分，桌面连接使用 X25519 密钥协商和每次会话的新随机值派生 TLS 预共享密钥。被控端会核对已信任的设备 ID 和公钥。账号服务器负责首次身份介绍，可见账号、设备名、地址及连接状态，应由可信管理员维护。
+
+登录不通时先检查服务器地址和证书指纹，在另一台电脑执行 `Test-NetConnection 192.168.1.20 -Port 45875`（替换为实际地址）。账号中继不通时检查 TCP 45876。TCP 可达性不能证明 UDP 打洞可用。校园内网地址通常无法从校外直接访问，校外使用需要双方都能访问的服务器。
 
 ## 快速开始
+
+下文介绍无需账号的手动邀请流程。
 
 以下步骤适用于同一 IPv4 子网内的两台电脑。双方在首页选择「局域网」。跨网络连接时先完成[公网中继配置](#公网中继)，再按相同流程授权。
 
@@ -75,13 +130,13 @@ v0.4.1 沿用 v0.4.0 的 v2 协议。建议两端同时更新，以使用新版�
 | 画质与高刷新率 | 默认 1080p、60 fps、12 Mbps，优先硬件编解码并开启弱网自适应。只采集主屏，可设 720p、1080p、1440p（2560 × 1440）上限。按比例缩小，竖屏交换长短边，小屏不放大。 |
 | 帧率与码率 | 目标帧率可选 15、30、60、90、120、144、165、180、240 fps，目标码率为 1–100 Mbps。共享方设定发送目标，双方各自选择本机编解码方式，设置在本次运行期间有效。实际帧率取决于硬件、画面变化和网络状况。 |
 | 系统声音 | 每次授权默认关闭。共享默认播放设备的系统混音，包含其他应用提示音，不采集麦克风。控制端可静音，被控端可停止声音共享。重新开启需建立新会话。 |
-| 我的设备 | 在首页添加、编辑、删除或选用常用设备。本机应用数据目录的 `devices.json` 最多保存 64 条别名、地址和连接方式。不会保存连接码或接入密钥，每次连接仍需重新授权。 |
+| 地址簿 | 在首页添加、编辑、删除或选用手动连接的常用地址。本机应用数据目录的 `devices.json` 最多保存 64 条别名、地址和连接方式。不会保存连接码或接入密钥，每次手动邀请仍需确认。 |
 | 文件传输 | 双方都能通过「文件」或「文件传输」发送普通文件，仅查看会话也支持。每次一个，单文件最大 2 GiB。接收方逐次确认文件名、大小和保存目录。文件面板打开期间暂停远程键鼠操作。 |
 | 文件保存 | 数据按 16 KiB 分块，先写入目标目录的临时文件，SHA-256 校验通过后再改名。拒绝不安全的文件名和路径，不覆盖同名文件，不自动打开。60 秒未确认或 30 秒无进展会取消，正常取消与断线会清理临时文件。 |
 
 ## 技术架构
 
-`SmartRemote.exe` 同时实现共享和控制两种角色。`Session` 管理连接状态与权限，`Bridge` 连接 Qt Quick 界面、媒体线程和 Windows 输入接口。双方共用一条 TLS/TCP 连接传输视频、音频、输入、帧确认和文件消息。跨网时，独立进程 `SmartRemoteRelay` 负责配对和转发。
+`SmartRemote.exe` 同时实现共享和控制两种角色。`Session` 管理连接状态与权限，`Bridge` 连接 Qt Quick 界面、媒体线程和 Windows 输入接口。双方共用一条 TLS 字节流传输视频、音频、输入、帧确认和文件消息。账号模式由 [Directory](src/directory.cpp) 和 [Account](src/account.cpp) 协调连接，[CallRoute](src/callroute.cpp) 按顺序选择 TCP、[UDP 打洞](src/punch.cpp) 或中继。[Profiles](src/profiles.cpp) 负责本机身份和信任记录。下图为手动邀请流程。
 
 ```mermaid
 sequenceDiagram
@@ -130,7 +185,7 @@ sequenceDiagram
 
 ### 在 Windows 服务器上启动
 
-解压[独立中继包](https://github.com/liyujie666/Smart_Remote/releases/download/v0.4.1/SmartRemoteRelay-Windows-x64.zip)，进入 `SmartRemoteRelay` 目录，或直接进入完整客户端目录。在可信的 PowerShell 终端中运行以下命令。第二行会显示本次启动用的接入密钥，请仅通过可信渠道交给共享方。
+解压[独立服务端包](https://github.com/liyujie666/Smart_Remote/releases/download/v0.5.0/SmartRemoteRelay-Windows-x64.zip)，进入 `SmartRemoteRelay` 目录，或直接进入完整客户端目录。在可信的 PowerShell 终端中运行以下命令。第二行会显示本次启动用的接入密钥，请仅通过可信渠道交给共享方。
 
 ```powershell
 $env:SMART_REMOTE_RELAY_KEY = .\SmartRemoteRelay.exe --generate-key
@@ -154,7 +209,7 @@ Write-Output $env:SMART_REMOTE_RELAY_KEY
 
 ### 单独编译中继
 
-中继代码仅依赖 Qt Core 和 Network。可以在安装 Qt 6.6+、CMake 3.24+ 及 C++20 工具链的主机上单独构建，Windows 已验证，其他操作系统未实测。
+服务端需要 Qt Core、Network、OpenSSL 3 开发文件及 Qt OpenSSL 后端。可以在安装 Qt 6.6+、CMake 3.24+ 及 C++20 工具链的主机上单独构建，Windows 已验证，其他操作系统未实测。
 
 ```sh
 cmake -S . -B build-relay -DRELAY_ONLY=ON -DCMAKE_BUILD_TYPE=Release
@@ -187,7 +242,7 @@ cmake --build build-relay --parallel
 .\build.ps1 -Package
 ```
 
-两种方式均构建 Release 并通过 CTest 运行 [6 组自动化测试](tests/)。加 `-Package` 后，脚本会在精简的 PATH 下自检，并在 `dist` 生成客户端、中继和源码三个 ZIP。
+两种方式均构建 Release 并通过 CTest 运行 [9 组自动化测试](tests/)。OpenSSL 目录需要配套的头文件和导入库。加 `-Package` 后，脚本会在精简的 PATH 下自检，并在 `dist` 生成客户端、服务端和源码三个 ZIP。也可传入 `-PackageDir` 指定其他输出目录。打包使用独立暂存目录。
 
 ### 客户端自检
 
@@ -213,6 +268,8 @@ Remove-Item Env:SR_STREAM_BENCHMARK, Env:SR_VIDEO_BENCHMARK
 `ui_tests::syntheticThroughput` 用合成运动色块、两个媒体线程、真实编解码和本机 TLS 回环。每档预热 1 秒，随后统计 10 秒的收帧率及帧间隔。`video_tests::motionAndTiming` 单独统计编解码调用耗时。二者都不读取真实桌面，不评价真实公网或显示器端到端延迟。
 
 ### 双机验收清单
+
+账号模式先检查同账号设备互见、离线推送、错误指纹拒绝和不同账号隔离。依次用同网段、不同网络但允许 UDP、限制 UDP 且无 TCP 直连的环境，核对实际路径和画面，确认首次拒绝、首次授权、免确认重连和撤销后再次弹窗。回环测试与模拟丢包测试无法替代实际双机和 NAT 验收。
 
 1. 分别用局域网和两个不同网络下的自建中继测试。验证错误连接码、过期码、拒绝、仅查看、允许控制、紧急断开、断线后的按键释放。
 2. 在持续变化的桌面上各运行 1080p60、1440p60 和高刷档，观察至少一分钟的后端、帧率、码率与 RTT。检查画面四角、黑边和焦点。真实操作延迟需单独计时。
