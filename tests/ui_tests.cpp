@@ -40,6 +40,14 @@ class UiTests final : public QObject {
         QVERIFY(window->grabWindow().save(file));
     }
 
+    static void waitForUpdateLayout(QQuickWindow *window)
+    {
+        // The popup resizes and recenters after the network reply changes its content.
+        QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+        window->update();
+        QTRY_VERIFY(!frames.isEmpty());
+    }
+
     // ListView delegates are visual children. QObject::findChild can miss them.
     static QQuickItem *deviceAction(QQuickItem *item, const QString &name)
     {
@@ -141,6 +149,7 @@ private slots:
         click(window, "updateButton");
         QTRY_COMPARE(updater.phase(), Updater::Failed);
         QTRY_VERIFY(window->findChild<QObject *>("updatePanel")->property("visible").toBool());
+        waitForUpdateLayout(window);
         preview(window, "update-error.png");
         click(window, "closeUpdate");
         QTRY_VERIFY(!window->findChild<QObject *>("updatePanel")->property("visible").toBool());
@@ -184,20 +193,20 @@ private slots:
         QTRY_VERIFY(window->isExposed());
         updater.check();
         QTRY_COMPARE(updater.phase(), Updater::Available);
-        QTest::qWait(60);
+        waitForUpdateLayout(window);
         click(window, "updateButton");
-        QTest::qWait(60);
+        waitForUpdateLayout(window);
         preview(window, "update-offer.png");
         click(window, "closeUpdate");
         QCOMPARE(network.requests.size(), 1);
         QCOMPARE(updater.phase(), Updater::Available);
         network.body = releaseFile("SmartRemote-Setup-x64.exe");
         click(window, "updateButton");
-        QTest::qWait(60);
+        waitForUpdateLayout(window);
         click(window, "updateAction");
         QVERIFY2(updater.phase() != Updater::Failed, qPrintable(updater.error()));
         QTRY_COMPARE(updater.phase(), Updater::Ready);
-        QTest::qWait(60);
+        waitForUpdateLayout(window);
         preview(window, "update-ready.png");
         click(window, "closeUpdate");
         QCOMPARE(updater.phase(), Updater::Available);
