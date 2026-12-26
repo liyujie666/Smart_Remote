@@ -19,7 +19,7 @@ Popup {
     }
     Text {
         y: 38; font.pixelSize: 14; color: "#5e6c85"
-        text: "这些设备可直接控制本机。撤销后，下次连接需要你确认。"
+        text: "仅列出单独授权的设备。撤销后，该设备下次连接需要确认。"
     }
     ListView {
         id: list
@@ -28,7 +28,7 @@ Popup {
         ScrollBar.vertical: ScrollBar {}
         Text {
             anchors.centerIn: parent; visible: !list.count
-            font.pixelSize: 14; color: "#5e6c85"; text: "暂无受信任设备"
+            font.pixelSize: 14; color: "#5e6c85"; text: "暂无单独授权的设备"
         }
         delegate: Item {
             id: peer

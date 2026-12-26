@@ -113,6 +113,13 @@ QVariantList Account::devices() const
     return list;
 }
 
+void Account::setAllowSameAccountControl(bool enabled)
+{
+    if (!m_profiles.setAllowSameAccountControl(enabled))
+        m_session.inform(tr("无法保存同账号免确认设置，请检查本机数据目录后重试。"));
+    emit changed();
+}
+
 void Account::setDevicePinned(const QString &id, bool pinned)
 {
     if (!online() || id == m_id) return;
@@ -588,7 +595,8 @@ void Account::begin(const QJsonObject &msg)
         m_session.attach(s);
         if (m_host) {
             if (m_session.m_locked || !m_profiles.reload()) return m_session.finish(tr("本机暂时无法接收控制请求。"));
-            if (m_session.trustedPeer()) m_session.grant(true, false);
+            m_autoGranted = canAutoGrant();
+            if (m_autoGranted || trusted()) m_session.grant(true, false);
             else m_session.transition(Session::Authorizing);
         } else m_session.transition(Session::Waiting);
         // Grant can arrive on the desktop socket before the signal-channel commit.
@@ -651,13 +659,26 @@ void Account::end()
 {
     const auto sid = std::exchange(m_sid, {});
     if (auto *route = std::exchange(m_route, nullptr)) route->cancel();
-    m_host = m_assist = false;
+    m_host = m_assist = m_autoGranted = false;
     m_target.clear();
     m_peerId.clear();
     emit assistanceChanged();
     m_peerName.clear();
     m_peerKey.clear();
     if (!sid.isEmpty()) send({{"op", "end"}, {"sid", sid}});
+}
+
+bool Account::canAutoGrant() const
+{
+    // A normal call is scoped to the signed-in user's device list by the hub.
+    // Never let the default override a revoked grant or a pinned public key.
+    if (!m_host || m_assist || m_session.elevated() || !online() || !allowSameAccountControl()
+        || m_peerKey.size() != 32 || m_peerId == m_id || m_profiles.trusted(m_peerId)
+        || m_profiles.requiresConfirmation(m_peerId)) return false;
+    return std::any_of(m_devices.cbegin(), m_devices.cend(), [this](const QVariant &value) {
+        const auto device = value.toMap();
+        return device["id"] == m_peerId && device["online"].toBool();
+    });
 }
 
 bool Account::trusted() const
@@ -685,6 +706,11 @@ void Account::revoke(QString id)
 void Account::remove(const QString &id)
 {
     if (!online() || id == m_id) return;
-    if (m_profiles.trusted(id)) revoke(id);
-    if (online()) send({{"op", "remove"}, {"id", id}});
+    for (const auto &value : std::as_const(m_devices)) {
+        const auto device = value.toMap();
+        if (device["id"] != id || device["online"].toBool()) continue;
+        revoke(id);
+        if (online()) send({{"op", "remove"}, {"id", id}});
+        return;
+    }
 }

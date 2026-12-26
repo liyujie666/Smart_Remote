@@ -81,11 +81,24 @@ Popup {
         Column {
             visible: dialog.section === "安全设置"
             width: parent.width; spacing: 15
-            Hint { text: "同账号设备需在首次连接时授权。普通授权不包括管理员控制，管理员授权允许对方操作高权限窗口，请谨慎授予。" }
-            Hint { text: "通过设备 ID 发起的协助每次都要确认。验证码 5 分钟内有效，验证成功后立即失效。" }
+            CheckBox {
+                objectName: "allowSameAccountControl"
+                text: "允许同账号设备免确认控制本机"
+                checked: session.account.allowSameAccountControl
+                font.pixelSize: 15; palette.highlight: "#305fee"
+                onToggled: session.account.allowSameAccountControl = checked
+            }
+            Hint {
+                text: "仅限普通模式。开启后，新登录同一账号的设备首次连接也能直接操作本机。关闭后，仅单独信任的设备可免确认。"
+            }
+            Hint {
+                color: session.elevated ? "#934608" : "#526582"
+                text: (session.elevated ? "本机正在以管理员身份运行。" : "") +
+                      "管理员控制需单独授权。通过设备 ID 发起的协助每次都要确认。"
+            }
             RemoteButton {
                 objectName: "manageTrust"; kind: "outline"; height: 42; font.pixelSize: 14
-                text: "管理免确认授权  ·  " + session.account.trustedDevices.length
+                text: "管理单独授权  ·  " + session.account.trustedDevices.length
                 onClicked: { dialog.close(); dialog.trustRequested() }
             }
         }

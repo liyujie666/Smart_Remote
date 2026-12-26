@@ -14,6 +14,9 @@ public:
     bool select(const QString &pin, const QString &user);
     bool remember(const QJsonObject &settings);
     bool forgetLogin(const QString &ticket);
+    bool allowSameAccountControl() const;
+    bool setAllowSameAccountControl(bool enabled);
+    bool requiresConfirmation(const QString &id) const;
     bool devicePinned(const QString &id) const;
     bool setDevicePinned(const QString &id, bool pinned);
     QByteArray token() const;
@@ -28,6 +31,7 @@ public:
     bool revoke(const QString &id, bool all);
     bool reload();
 private:
+    bool ensureProfile();
     bool save(QJsonObject next);
     QByteArray derive(const QByteArray &purpose) const;
     QJsonObject data;

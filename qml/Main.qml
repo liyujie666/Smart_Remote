@@ -100,7 +100,7 @@ ApplicationWindow {
             controls.close()
             displayMenu.close()
             if (session.state === Session.Authorizing ||
-                (session.state === Session.Sharing && session.accountSession && session.trustedPeer)) {
+                (session.state === Session.Sharing && (session.autoGranted || session.trustedPeer))) {
                 root.showFromTray()
                 root.alert(session.state === Session.Authorizing ? 30000 : 5000)
             }
@@ -538,10 +538,10 @@ ApplicationWindow {
                     ["怎么用自建中继？", "共享方选择「公网中继」，填写中继地址和接入密钥。只把中继地址和连接码发给对方。"],
                     ["怎么更换账号服务器？", "先退出登录，在「自定义服务器」中填写地址和管理员提供的证书指纹。"]
                 ] : session.state === Session.Idle ? [
-                    ["怎么连接自己的电脑？", "两台电脑登录同一账号，在设备卡片上点「连接」。首次连接时，在另一台电脑上确认。"],
+                    ["怎么连接自己的电脑？", "两台电脑登录同一账号，点设备卡片上的「连接」。普通模式默认免确认，管理员控制需单独授权。"],
                     ["怎么请别人帮忙？", "双方登录后，在「远程协助」点「开启接收」。只把 ID 和验证码发给信任的人，核对后再允许。"],
                     ["怎么帮别人？", "在「远程协助」输入对方的设备 ID 和验证码，点「发起协助」，等对方确认。"],
-                    ["怎么收回控制权限？", "点右上角的账户图标，打开「受信任设备」。找到那台电脑，点「撤销授权」。"]
+                    ["怎么收回控制权限？", "在「设置 → 安全设置」关闭同账号免确认。已单独信任的设备可在「管理单独授权」中撤销。"]
                 ] : [
                     ["怎么结束共享？", "在这个窗口点「结束共享」。快捷键可用时，也可以按 Ctrl + Alt + F8。"],
                     ["只想让对方看屏幕？", "收到请求时选「仅允许查看」。不认识的请求请直接拒绝。"]

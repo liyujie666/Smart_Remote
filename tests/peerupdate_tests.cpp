@@ -166,6 +166,8 @@ private slots:
         auto *job = viewer.peerUpdate();
         job->m_localVersion = mode == "wrongVersion" ? "1.9.9" : release->version;
         if (account) {
+            // This fixture explicitly shares audio, so ask for manual approval.
+            host.account()->setAllowSameAccountControl(false);
             directory.registrationOpen = true;
             QVERIFY(identity.open(dir.filePath("identity.pem")));
             QVERIFY(directory.setup(dir.filePath("accounts.json"), identity.certificate, identity.key));
@@ -310,6 +312,7 @@ private slots:
         QVERIFY(!job->rolledBack());
         if (account && mode != "accountExpiredLogin") {
             QVERIFY(next.account()->online());
+            QVERIFY(!next.account()->allowSameAccountControl());
             // The hub receives two independent presence updates. The last row
             // is the viewer and can become idle before the host is callable.
             QTRY_VERIFY(onlineWithState(id, false) && onlineWithState(viewer.account()->id(), false));

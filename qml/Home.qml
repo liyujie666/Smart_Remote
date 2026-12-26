@@ -435,6 +435,7 @@ Item {
                           "管理员控制可操作高权限窗口并临时切换主屏分辨率。" :
                           "允许控制后，对方可操作键鼠并临时切换主屏分辨率。") +
                           (updateAllowed ? "对方还可发起官方更新并重连。" : "仅查看不允许这些操作。") :
+                          page.sharing && session.autoGranted ? "同账号设备已免确认控制本机。撤销并断开后，该设备下次连接需要确认。" :
                           page.sharing && session.trustedPeer ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
                           page.listening ? "把右侧的地址和连接码发给可信任的人。" :
                           page.sharing ? (session.controlAllowed ? "对方可查看主屏幕并操作鼠标和键盘。" : "对方仅可查看主屏幕。") :
@@ -796,7 +797,7 @@ Item {
                     }
                     RemoteButton {
                         objectName: "revokePeer"
-                        visible: session.accountSession && session.trustedPeer
+                        visible: session.autoGranted || session.trustedPeer
                         text: "撤销并断开"; kind: "cancel"; height: 40; font.pixelSize: 14
                         onClicked: session.revokePeer()
                     }

@@ -146,7 +146,7 @@ QString Session::routeLabel() const
 
 void Session::revokePeer()
 {
-    if (trustedPeer()) m_account.revoke(m_account.m_peerId);
+    if (autoGranted() || trustedPeer()) m_account.revoke(m_account.m_peerId);
 }
 
 void Session::refresh()

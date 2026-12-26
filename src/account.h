@@ -31,6 +31,7 @@ class Account final : public QObject {
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(Wallpapers *wallpapers READ wallpapers CONSTANT)
     Q_PROPERTY(bool deviceCards READ deviceCards NOTIFY changed)
+    Q_PROPERTY(bool allowSameAccountControl READ allowSameAccountControl WRITE setAllowSameAccountControl NOTIFY changed)
     Q_PROPERTY(QVariantList trustedDevices READ trustedDevices NOTIFY changed)
 public:
     Account(Session &session, const QString &profile);
@@ -58,6 +59,8 @@ public:
     Q_INVOKABLE void setDevicePinned(const QString &id, bool pinned);
     Wallpapers *wallpapers() { return &m_wallpapers; }
     bool deviceCards() const { return m_deviceCards; }
+    bool allowSameAccountControl() const { return m_profiles.allowSameAccountControl(); }
+    void setAllowSameAccountControl(bool enabled);
     Q_INVOKABLE void renameDevice(const QString &id, QString name);
     Q_INVOKABLE void login(QString server, QString pin, QString user, QString password, QString name, bool create,
                            bool rememberLogin = true);
@@ -102,6 +105,7 @@ private:
     void end();
     bool active() const { return !m_peerId.isEmpty(); }
     bool trusted() const;
+    bool canAutoGrant() const;
     bool grant();
     QString stage() const;
 
@@ -124,6 +128,7 @@ private:
     QString m_updateRequest;
     QByteArray m_peerKey;
     bool m_host = false;
+    bool m_autoGranted = false;
     QString m_number, m_code, m_offer, m_target;
     QDeadlineTimer m_codeDeadline;
     QTimer m_countdown;

@@ -330,6 +330,7 @@ private slots:
         QVERIFY(hub.start(udp, address));
         Session host(lanAvailable ? local : QList<lan::Endpoint>{}, 0, hub.tmp.filePath("host.dat"));
         Session viewer(local, 0, hub.tmp.filePath("viewer.dat"));
+        host.account()->setAllowSameAccountControl(false);
         hub.login(host, "实验室电脑", true);
         QTRY_VERIFY(!host.account()->busy());
         QVERIFY2(host.account()->online(), qPrintable(host.account()->error()));
@@ -384,6 +385,112 @@ private slots:
                 if (!v.toMap()["online"].toBool()) return true;
             return false;
         }());
+    }
+
+    void sameAccountAutoControl_data() { routes_data(); }
+
+    void sameAccountAutoControl()
+    {
+        QFETCH(bool, lanAvailable);
+        QFETCH(bool, udp);
+        QFETCH(QString, route);
+        Hub hub;
+        QVERIFY(hub.start(udp));
+        Session first(lanAvailable ? loop : QList<lan::Endpoint>{}, 0, hub.tmp.filePath("first.dat"));
+        Session second(lanAvailable ? loop : QList<lan::Endpoint>{}, 0, hub.tmp.filePath("second.dat"));
+        hub.login(first, "desktop", true);
+        QTRY_VERIFY(first.account()->online());
+        hub.login(second, "laptop");
+        QTRY_COMPARE(first.account()->devices().size(), 2);
+        QTRY_COMPARE(second.account()->devices().size(), 2);
+        auto connectAndStop = [&](Session &host, Session &viewer) {
+            QVERIFY(host.account()->allowSameAccountControl());
+            bool prompted = false;
+            QObject watch;
+            connect(&host, &Session::stateChanged, &watch, [&] {
+                if (host.state() == Session::Authorizing) prompted = true;
+            });
+            viewer.account()->call(host.account()->id());
+            QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Viewing, 15000);
+            QVERIFY(!prompted);
+            QCOMPARE(host.state(), Session::Sharing);
+            QCOMPARE(host.routeLabel(), route);
+            QVERIFY(host.autoGranted() && !host.trustedPeer() && !viewer.autoGranted());
+            QVERIFY(host.account()->trustedDevices().isEmpty());
+            QVERIFY(viewer.controlAllowed() && !viewer.audioAllowed());
+            QSignalSpy inputs(&host, &Session::inputReceived);
+            viewer.sendInput({wire::Input::Move, 0, 64, 128});
+            QTRY_COMPARE(inputs.size(), 1);
+            viewer.stop();
+            QTRY_COMPARE(host.state(), Session::Idle);
+            QVERIFY(!host.autoGranted());
+        };
+        connectAndStop(first, second);
+        connectAndStop(second, first);
+    }
+
+    void sameAccountPreferenceAndRevocation()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        const auto file = hub.tmp.filePath("host.dat");
+        Session host(loop, 0, file), viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        auto *a = host.account(), *b = viewer.account();
+        a->setAllowSameAccountControl(false); // May be configured before first sign-in.
+        QVERIFY(!Profiles(file).allowSameAccountControl());
+        hub.login(host, "lab", true);
+        QTRY_VERIFY(a->online());
+        hub.login(viewer, "home");
+        QTRY_COMPARE(b->devices().size(), 2);
+        QVERIFY(!a->allowSameAccountControl() && b->allowSameAccountControl());
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(false);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(!viewer.controlAllowed() && !host.autoGranted());
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        a->call(b->id());
+        QTRY_COMPARE(host.state(), Session::Viewing);
+        QVERIFY(viewer.autoGranted());
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        a->setAllowSameAccountControl(true);
+        // Even the same two devices must use the consent screen via a code.
+        a->setAssistance(true);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        b->assist(a->deviceNumber(), a->verificationCode());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        QVERIFY(!host.autoGranted() && a->assistanceSession());
+        host.reject();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        a->setAssistance(false);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.autoGranted());
+        host.revokePeer();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(a->allowSameAccountControl() && a->trustedDevices().isEmpty());
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true, false, true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.trustedPeer() && !host.autoGranted());
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.trustedPeer() && !host.autoGranted());
+        a->revoke(b->id());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.reject();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        a->setAllowSameAccountControl(false);
+        a->logout();
+        Session reopened(loop, 0, file);
+        QVERIFY(!reopened.account()->allowSameAccountControl());
     }
 
     void assistanceRoutes_data() { routes_data(); }
@@ -579,6 +686,7 @@ private slots:
         QString hostId;
         {
             Session host(loop, 0, file);
+            host.account()->setAllowSameAccountControl(false);
             hub.login(host, "lab", true);
             QTRY_VERIFY(host.account()->online());
             hostId = host.account()->id();

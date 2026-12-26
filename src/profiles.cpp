@@ -69,12 +69,39 @@ bool Profiles::save(QJsonObject next)
 bool Profiles::select(const QString &pin, const QString &user)
 {
     scope = pin + "/" + user;
+    return ensureProfile();
+}
+
+bool Profiles::ensureProfile()
+{
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
     QLockFile lock(path + ".lock");
     if (!lock.tryLock(100)) return false;
     if (!QFileInfo::exists(path) && data.isEmpty())
         return save({{"seed", QString::fromLatin1(relay::nonce().toHex())}});
     return reload();
+}
+
+bool Profiles::allowSameAccountControl() const
+{
+    // Local to this installation, independent of the last login or hub.
+    const auto value = data.value("allowSameAccountControl");
+    return value.isUndefined() || value.toBool();
+}
+
+bool Profiles::setAllowSameAccountControl(bool enabled)
+{
+    if (data.isEmpty() && !ensureProfile()) return false;
+    QLockFile lock(path + ".lock");
+    if (!lock.tryLock(100) || !reload()) return false;
+    auto next = data;
+    next["allowSameAccountControl"] = enabled;
+    return save(next);
+}
+
+bool Profiles::requiresConfirmation(const QString &id) const
+{
+    return data["grants"].toObject()[scope].toObject()[id].toObject()["requireConfirmation"].toBool();
 }
 
 bool Profiles::remember(const QJsonObject &settings)
@@ -183,10 +210,12 @@ QVariantList Profiles::grants(bool all) const
     for (auto i = scopes.begin(); i != scopes.end(); ++i) {
         if (!all && i.key() != scope) continue;
         const auto peers = i.value().toObject();
-        for (auto p = peers.begin(); p != peers.end(); ++p)
+        for (auto p = peers.begin(); p != peers.end(); ++p) {
+            if (p.value().toObject()["requireConfirmation"].toBool()) continue;
             list.append(QVariantMap{{"id", p.key()}, {"user", i.key().section('/', 1)},
                                      {"administrator", p.value().toObject()["administrator"].toBool()},
                                      {"name", p.value().toObject()["name"].toString()}});
+        }
     }
     return list;
 }
@@ -206,14 +235,15 @@ bool Profiles::grant(const QString &id, const QString &name, const QByteArray &p
 bool Profiles::revoke(const QString &id, bool all)
 {
     QLockFile lock(path + ".lock");
-    if (!lock.tryLock(100) || !reload()) return false;
+    if (id.size() != 64 || (!all && scope.isEmpty()) || !lock.tryLock(100) || !reload()) return false;
     auto next = data, scopes = data["grants"].toObject();
-    for (const auto &key : scopes.keys()) {
-        if (!all && key != scope) continue;
+    for (const auto &key : all ? scopes.keys() : QStringList{scope}) {
         auto peers = scopes[key].toObject();
-        peers.remove(id);
-        if (peers.isEmpty()) scopes.remove(key);
-        else scopes[key] = peers;
+        if (all && !peers.contains(id)) continue;
+        // Deleting the grant alone would silently restore the account default.
+        // Only a fresh, explicit grant for this identity replaces this exception.
+        peers[id] = QJsonObject{{"requireConfirmation", true}};
+        scopes[key] = peers;
     }
     next["grants"] = scopes;
     return save(next);

@@ -46,6 +46,7 @@ class Session final : public QObject {
     Q_PROPERTY(bool accountSession READ accountSession NOTIFY stateChanged)
     Q_PROPERTY(QString routeLabel READ routeLabel NOTIFY routeChanged)
     Q_PROPERTY(bool trustedPeer READ trustedPeer NOTIFY stateChanged)
+    Q_PROPERTY(bool autoGranted READ autoGranted NOTIFY stateChanged)
     Q_PROPERTY(bool audioAllowed READ audioAllowed NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY audioChanged)
     Q_PROPERTY(FileTransfer* transfer READ transfer CONSTANT)
@@ -99,6 +100,7 @@ public:
     Account *account() { return &m_account; }
     bool accountSession() const { return m_account.active(); }
     bool trustedPeer() const { return m_account.trusted(); }
+    bool autoGranted() const { return m_account.m_autoGranted; }
     bool viaRelay() const { return !m_relay.isEmpty() || m_account.stage() == "relay"; }
     QString routeLabel() const;
     bool audioAllowed() const { return m_audio; }
