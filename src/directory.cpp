@@ -37,6 +37,11 @@ public:
     using QSslSocket::QSslSocket;
     QString user, id, name, pub, sid;
     QString installation, number, offer;
+    DeviceInfo info;
+    // Capabilities belong to this authenticated connection only. A new
+    // connection (including a saved login) must declare them again.
+    QString platform;
+    bool canHost = true;
     QByteArray code, lastCode;
     QDeadlineTimer codeDeadline;
     bool accepting = false, manualBusy = false;
@@ -148,17 +153,25 @@ struct Directory::Impl {
         }
     }
 
-    void broadcast(const QString &user)
+    void broadcast(const QString &user, Peer *only = nullptr)
     {
         const auto &devices = db.accounts().constFind(user)->devices;
         const auto tags = db.coverTags(user);
+        const auto details = db.deviceDetails(user);
         QJsonArray list;
         QList<Peer *> recipients;
         for (auto i = devices.cbegin(); i != devices.cend(); ++i) {
             auto *p = online.value(user + '/' + i.key());
-            if (p) recipients.append(p);
-            QJsonObject row{{"id", i.key()}, {"name", i.value()}, {"online", p != nullptr},
-                            {"busy", p && p->busy()}};
+            if (p && (!only || only == p)) recipients.append(p);
+            auto row = details.value(i.key());
+            row["id"] = i.key();
+            row["name"] = i.value();
+            row["online"] = p != nullptr;
+            row["busy"] = p && p->busy();
+            if (p) {
+                row["platform"] = p->platform;
+                row["canHost"] = p->canHost;
+            }
             if (tags.contains(i.key())) row["cover"] = tags.value(i.key());
             list.append(row);
         }
@@ -237,11 +250,40 @@ struct Directory::Impl {
         const auto pub = binary(msg["pub"].toString());
         const bool create = msg["create"].toBool();
         const bool resume = msg["op"] == "resumeLogin" || msg["op"] == "resumeUpdate";
+        // Older desktop clients send neither field. Reject malformed values
+        // instead of silently upgrading e.g. the string "false" to a host.
+        static const QRegularExpression platformName(R"(\A[A-Za-z][A-Za-z0-9_.-]{0,31}\z)");
+        p->platform = msg.contains("platform") ? msg["platform"].toString() : QStringLiteral("windows");
+        if (!platformName.match(p->platform).hasMatch() ||
+            (msg.contains("canHost") && !msg["canHost"].isBool()))
+            return p->fail("无效的设备平台或被控能力。");
+        p->platform = p->platform.toLower();
+        const bool mobile = p->platform == "android" || p->platform == "ios" || p->platform == "harmonyos";
+        p->canHost = !mobile && msg["canHost"].toBool(true);
         if (msg.contains("installation")) {
             const auto credential = binary(msg["installation"].toString());
             if (credential.isEmpty() || credential == QByteArray(32, 0))
                 return p->fail("本机设备凭据无效。");
             p->installation = hex(QCryptographicHash::hash(credential, QCryptographicHash::Sha256));
+        }
+        if (msg.contains("deviceType") || msg.contains("deviceKey")) {
+            const auto type = msg["deviceType"].toString();
+            if (type != "computer" && type != "phone" && type != "tablet")
+                return p->fail("设备类型无效。");
+            p->info.details = {{"platform", p->platform}, {"deviceType", type}};
+            for (const auto field : {"brand", "model", "system"}) {
+                if (!msg.contains(field)) continue;
+                const auto value = msg[field].toString();
+                if (!HubStore::validName(value)) return p->fail("设备信息无效。");
+                p->info.details[field] = value;
+            }
+            if (msg.contains("deviceKey")) {
+                const auto key = binary(msg["deviceKey"].toString());
+                if (key.isEmpty() || key == QByteArray(32, 0) || p->installation.isEmpty())
+                    return p->fail("设备标识无效。");
+                p->info.locator = hex(QCryptographicHash::hash(
+                    user.toUtf8() + '/' + p->platform.toUtf8() + '/' + key, QCryptographicHash::Sha256));
+            }
         }
         p->name = msg["name"].toString().trimmed();
         p->cards = msg["deviceCards"].toBool();
@@ -318,11 +360,20 @@ struct Directory::Impl {
             error = "账号或密码错误。";
         }
         if (error.isEmpty()) {
-            if (alreadyOnline(p, user))
+            // Only a successful password login may replace an offline row.
+            // Never match a model, a display name, or a partial identity.
+            auto previous = db.previousIdentity(user, p->info.locator);
+            if (previous == p->id) previous.clear();
+            const auto retiring = user + '/' + previous;
+            if (alreadyOnline(p, user) || online.contains(retiring) || updateLogins.contains(retiring))
                 error = "本设备已登录，请关闭重复运行的客户端。";
-            else if (!account.devices.contains(p->id) && account.devices.size() >= HubStore::DeviceLimit)
+            else if (previous.isEmpty() && !account.devices.contains(p->id) && account.devices.size() >= HubStore::DeviceLimit)
                 error = "设备数已达上限，请先移除离线设备。";
             else {
+                if (!previous.isEmpty()) {
+                    const auto oldName = account.devices.take(previous);
+                    if (p->keepName) p->name = oldName;
+                }
                 // An unchanged sign-in field must not undo a rename made while offline.
                 if (p->keepName && account.devices.contains(p->id))
                     p->name = account.devices.value(p->id);
@@ -330,7 +381,8 @@ struct Directory::Impl {
                 if (p->rememberLogin) ticket = relay::nonce();
                 const auto loginDigest = ticket.isEmpty() ? QByteArray{} :
                     QCryptographicHash::hash(ticket, QCryptographicHash::Sha256);
-                if (!db.enroll(user, account, p->id, p->installation, p->number, loginDigest, owner.loginLifetimeMs))
+                if (!db.enroll(user, account, p->id, p->installation, p->number,
+                               loginDigest, owner.loginLifetimeMs, p->info, previous))
                     error = "无法保存账号或设备信息。";
             }
         }
@@ -352,7 +404,7 @@ struct Directory::Impl {
         if (!p->number.isEmpty()) byNumber.insert(p->number, p);
         QJsonObject reply{{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number},
                           {"deviceCards", p->cards}, {"name", p->name}, {"savedLogin", true},
-                          {"updatePort", int(relay.serverPort())}, {"updateLogin", !p->number.isEmpty()}};
+                          {"updatePort", int(relay.serverPort())}, {"updateLogin", p->canHost && !p->number.isEmpty()}};
         if (!ticket.isEmpty()) reply["loginTicket"] = hex(ticket);
         p->send(reply);
         broadcast(user);
@@ -377,6 +429,9 @@ struct Directory::Impl {
             return p->fail("账号服务暂时不可用，请稍后重试。", "loginRetry");
         if (result != HubStore::LoginResult::Accepted)
             return p->fail("自动登录已过期或失效，请输入密码。", "loginInvalid");
+        // A resumed client may publish details for its own enrollment only.
+        // On conflict leave the existing row untouched and keep the rotated ticket usable.
+        db.saveDetails(user, p->id, p->info);
         welcome(p, user, next);
     }
 
@@ -410,7 +465,7 @@ struct Directory::Impl {
         const auto room = binary(msg["room"].toString());
         const auto key = binary(msg["key"].toString());
         const auto request = binary(msg["request"].toString());
-        bool ok = (host || (manual && !reserve)) && (legacy || !request.isEmpty()) &&
+        bool ok = p->canHost && (host || (manual && !reserve)) && (legacy || !request.isEmpty()) &&
             !p->number.isEmpty() && allow("update:" + p->user, 6);
         if (ok && reserve) {
             ok = host && !call->updateReserved && !room.isEmpty() && !key.isEmpty() &&
@@ -446,7 +501,7 @@ struct Directory::Impl {
 
     void issue(Peer *p)
     {
-        if (!p->accepting || p->busy() || p->closing || !peers.contains(p)) return;
+        if (!p->canHost || !p->accepting || p->busy() || p->closing || !peers.contains(p)) return;
         invalidate(p);
         const auto lock = attempts.constFind("lock:" + p->number);
         if (lock != attempts.cend() && !lock->until.hasExpired()) {
@@ -477,7 +532,7 @@ struct Directory::Impl {
             viewer->errorReply("暂时无法连接，请核对设备 ID、最新验证码及对方的协助状态。");
         };
         if (!device.match(number).hasMatch() || !digits.match(code).hasMatch() ||
-            !host || host == viewer || host->closing || !host->accepting ||
+            !host || host == viewer || host->closing || !host->canHost || !host->accepting ||
             host->code.isEmpty() || host->codeDeadline.hasExpired() || host->busy() || viewer->busy())
             return failed();
         // The counter is shared across all callers. Refreshing or reconnecting
@@ -498,6 +553,9 @@ struct Directory::Impl {
 
     void start(Peer *host, Peer *viewer, bool assistance)
     {
+        // Ignore role fields on call, assist and subsequent route messages.
+        // Neither path may reserve a session for a viewer-only target.
+        if (!host->canHost) return viewer->errorReply("对方设备仅支持发起远控。");
         // Single event thread. Consume the offer before sending either begin.
         const auto offer = host->offer;
         invalidate(host);
@@ -541,6 +599,8 @@ struct Directory::Impl {
         }
         if (op == "ping") {
             p->expiry = QDeadlineTimer(HeartbeatMs);
+            if (msg["refresh"].toBool() && p->cards && allow("refresh:" + p->user, 20))
+                broadcast(p->user, p);
             return p->send({{"op", "pong"}});
         }
         if (op == "renameDevice" && p->cards) {
@@ -601,6 +661,10 @@ struct Directory::Impl {
             p->accepting = msg["enabled"].toBool();
             invalidate(p);
             if (!p->accepting) return;
+            if (!p->canHost) {
+                p->accepting = false;
+                return p->send({{"op", "offerDenied"}, {"message", "本设备不支持接收远程协助。"}});
+            }
             if (!allow("refresh:" + p->number, 12)) {
                 p->accepting = false;
                 return p->send({{"op", "offerDenied"}, {"message", "刷新过于频繁，请稍后重新开启协助。"}});

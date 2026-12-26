@@ -74,6 +74,9 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         if (!m_switching && !m_resumeAfterAcks && !m_input.apply(event)) m_session.inputBlocked();
     };
     connect(&session, &Session::inputReceived, this, forwardInput);
+    connect(&session, &Session::textReceived, this, [this](const QString &text) {
+        if (m_switching || m_resumeAfterAcks || !m_input.applyText(text)) m_session.inputBlocked();
+    });
     connect(&session, &Session::filePanelInput, this, [this, forwardInput](const wire::Input &event) {
         if (m_switching || m_resumeAfterAcks) return;
         switch (m_input.panelAction(event)) {

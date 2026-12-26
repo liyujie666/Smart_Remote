@@ -28,6 +28,15 @@ struct Hub {
 
 QString randomHex() { return QString::fromLatin1(relay::nonce().toHex()); }
 
+QJsonObject device(const QJsonObject &message, const QString &id)
+{
+    if (message["op"] == "devices") {
+        for (const auto &row : message["list"].toArray())
+            if (row.toObject()["id"] == id) return row.toObject();
+    }
+    return {};
+}
+
 QJsonObject login(QString user, bool create)
 {
     return {{"op", "login"}, {"user", user}, {"password", "temporary-test-only"},
@@ -126,6 +135,86 @@ private slots:
         QVERIFY(!invalid.start(identity, path));
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), data);
+    }
+
+    void reinstallationReplacesOnlyMatchingOfflineDevice()
+    {
+        const auto path = tmp.filePath("reinstall.json");
+        auto phone = login("family", true);
+        phone["installation"] = randomHex();
+        phone["deviceKey"] = randomHex();
+        phone["platform"] = "android";
+        phone["deviceType"] = "phone";
+        phone["brand"] = "荣耀";
+        phone["model"] = "X50 (ALI-AN00)";
+        phone["system"] = "Android 14";
+        phone["rememberLogin"] = phone["deviceCards"] = true;
+        auto reinstall = phone;
+        reinstall["token"] = randomHex();
+        reinstall["pub"] = randomHex();
+        reinstall["installation"] = randomHex();
+        reinstall["name"] = "新安装";
+        reinstall["create"] = false;
+        reinstall["keepName"] = true;
+        QJsonObject original;
+        {
+            Hub hub;
+            QVERIFY(hub.start(identity, path));
+            Client client;
+            QVERIFY(client.dial(hub, identity));
+            client.send(phone);
+            original = client.next();
+            QCOMPARE(original["op"], "welcome");
+            const auto row = device(client.next(), original["id"].toString());
+            QCOMPARE(row["deviceType"], "phone");
+            QCOMPARE(row["number"], original["number"]);
+            QVERIFY(!row.contains("deviceKey") && !row.contains("locator"));
+            Client duplicate;
+            QVERIFY(duplicate.dial(hub, identity));
+            duplicate.send(reinstall);
+            QCOMPARE(duplicate.op(), "fatal");
+        }
+        Hub restarted;
+        QVERIFY(restarted.start(identity, path));
+        auto twin = reinstall;
+        twin["token"] = randomHex();
+        twin["installation"] = randomHex();
+        twin["deviceKey"] = randomHex();
+        Client other;
+        const auto otherId = other.signIn(restarted, identity, twin);
+        QVERIFY(!otherId.isEmpty());
+        const auto before = other.next();
+        QCOMPARE(before["list"].toArray().size(), 2);
+        const auto offline = device(before, original["id"].toString());
+        QCOMPARE(offline["brand"], "荣耀");
+        QCOMPARE(offline["model"], "X50 (ALI-AN00)");
+        QCOMPARE(offline["system"], "Android 14");
+        QCOMPARE(offline["online"], false);
+        QVERIFY(!offline.contains("canHost"));
+        Client replacement;
+        QVERIFY(replacement.dial(restarted, identity));
+        replacement.send(reinstall);
+        const auto current = replacement.next();
+        QCOMPARE(current["op"], "welcome");
+        QVERIFY(current["id"] != original["id"]);
+        QCOMPARE(current["number"], original["number"]);
+        QCOMPARE(current["name"], phone["name"]);
+        const auto after = replacement.next();
+        QCOMPARE(after["list"].toArray().size(), 2);
+        QVERIFY(device(after, original["id"].toString()).isEmpty());
+        QCOMPARE(device(after, otherId)["online"], true);
+        QCOMPARE(device(after, current["id"].toString())["canHost"], false);
+        phone.remove("password");
+        phone["op"] = "resumeLogin";
+        phone["create"] = false;
+        phone["loginTicket"] = original["loginTicket"];
+        Client retired;
+        QVERIFY(retired.dial(restarted, identity));
+        retired.send(phone);
+        QCOMPARE(retired.next()["code"], "loginInvalid");
+        replacement.send({{"op","ping"}, {"refresh",true}});
+        QCOMPARE(replacement.op(), "devices");
+        QCOMPARE(replacement.op(), "pong");
     }
 
     void coversStayWithTheAuthenticatedDevice()
@@ -456,7 +545,7 @@ private slots:
     void updateLogin_data()
     {
         QTest::addColumn<QString>("mode");
-        for (auto *mode : {"once", "expired", "removed", "passwordLogin"})
+        for (auto *mode : {"once", "expired", "removed", "passwordLogin", "viewerOnly"})
             QTest::newRow(mode) << QString::fromLatin1(mode);
     }
 
@@ -514,24 +603,177 @@ private slots:
             regular.disconnectFromHost();
             QCOMPARE(observer.op(), "devices");
         }
-        if (mode == "once") {
+        if (mode == "once" || mode == "viewerOnly") {
             for (auto field : {"ticket", "token", "installation", "pub", "user", "name"}) {
                 auto wrong = resume;
                 wrong[field] = field == QString("user") || field == QString("name") ? "other" : randomHex();
                 denied(wrong);
             }
             Client restored;
+            if (mode == "viewerOnly") {
+                resume["platform"] = "desktop";
+                resume["canHost"] = false;
+            }
             QVERIFY(restored.dial(hub, identity));
             restored.send(resume);
             const auto result = restored.next();
             QCOMPARE(result["op"], "welcome");
             QCOMPARE(result["id"], welcome["id"]);
             QCOMPARE(result["number"], welcome["number"]);
-            QCOMPARE(observer.op(), "devices");
+            QCOMPARE(device(observer.next(), welcome["id"].toString())["canHost"], mode == "once");
+            QCOMPARE(restored.op(), "devices");
+            restored.send({{"op", "offer"}, {"enabled", true}});
+            QCOMPARE(restored.op(), mode == "once" ? "code" : "offerDenied");
             restored.disconnectFromHost();
             QCOMPARE(observer.op(), "devices");
         }
         denied(resume); // consumed, expired, revoked, or superseded
+    }
+
+    void viewerOnlyDevices()
+    {
+        Hub hub;
+        QVERIFY(hub.start(identity, tmp.filePath("viewer-only.json")));
+        auto request = login("roles", true);
+        request["installation"] = randomHex();
+        request["platform"] = "Android";
+        request["canHost"] = false;
+        request["rememberLogin"] = true;
+        Client phone, pc, outside;
+        QVERIFY(phone.dial(hub, identity));
+        phone.send(request);
+        const auto welcome = phone.next();
+        QCOMPARE(welcome["op"], "welcome");
+        QCOMPARE(welcome["updateLogin"], false);
+        const auto id = welcome["id"].toString();
+        QCOMPARE(device(phone.next(), id)["canHost"], false);
+
+        auto desktop = login("roles", false);
+        desktop["installation"] = randomHex();
+        const auto pcId = pc.signIn(hub, identity, desktop);
+        QVERIFY(!pcId.isEmpty());
+        const auto list = pc.next();
+        QCOMPARE(device(list, id)["canHost"], false);
+        QCOMPARE(device(list, id)["platform"], "android");
+        QCOMPARE(device(list, pcId)["platform"], "windows");
+        QCOMPARE(device(list, pcId)["canHost"], true);
+        QCOMPARE(phone.op(), "devices");
+
+        pc.send({{"op", "call"}, {"id", id}, {"canHost", true}, {"platform", "windows"}});
+        QCOMPARE(pc.op(), "error");
+        phone.send({{"op", "offer"}, {"enabled", true}, {"canHost", true}});
+        QCOMPARE(phone.op(), "offerDenied");
+        auto other = login("outside", true);
+        other["installation"] = randomHex();
+        QVERIFY(outside.dial(hub, identity));
+        outside.send(other);
+        const auto guest = outside.next();
+        QCOMPARE(guest["op"], "welcome");
+        QCOMPARE(outside.op(), "devices");
+        outside.send({{"op", "assist"}, {"number", welcome["number"]}, {"code", "000000"}});
+        QCOMPARE(outside.op(), "error");
+        phone.send({{"op", "manual"}, {"busy", true}});
+        QCOMPARE(phone.op(), "devices");
+        QCOMPARE(device(pc.next(), id)["canHost"], false);
+        phone.send({{"op", "prepareUpdate"}, {"sid", ""}, {"request", randomHex()}});
+        QCOMPARE(phone.next()["accepted"], false);
+        phone.send({{"op", "manual"}, {"busy", false}});
+        QCOMPARE(phone.op(), "devices"); // no code can be issued on returning to idle
+        QCOMPARE(device(pc.next(), id)["busy"], false);
+        phone.send({{"op", "call"}, {"id", pcId}});
+        const auto begin = phone.next();
+        QCOMPARE(begin["op"], "begin");
+        QCOMPARE(begin["host"], false);
+        QCOMPARE(pc.next()["host"], true);
+        QCOMPARE(device(phone.next(), id)["busy"], true);
+        QCOMPARE(pc.op(), "devices");
+        phone.send({{"op", "end"}, {"sid", begin["sid"]}});
+        QCOMPARE(pc.op(), "end");
+        QCOMPARE(pc.op(), "devices");
+        QCOMPARE(phone.op(), "devices");
+
+        phone.disconnectFromHost();
+        const auto offline = device(pc.next(), id);
+        QCOMPARE(offline["online"], false);
+        QVERIFY(!offline.contains("platform") && !offline.contains("canHost"));
+        request["create"] = false;
+        request["op"] = "resumeLogin";
+        request["loginTicket"] = welcome["loginTicket"];
+        request.remove("password");
+        Client resumed;
+        QCOMPARE(resumed.signIn(hub, identity, request), id);
+        QCOMPARE(device(pc.next(), id)["canHost"], false);
+        QCOMPARE(resumed.op(), "devices");
+        pc.send({{"op", "call"}, {"id", id}});
+        QCOMPARE(pc.op(), "error");
+        resumed.send({{"op", "offer"}, {"enabled", true}});
+        QCOMPARE(resumed.op(), "offerDenied");
+        // A viewer-only login must still be able to initiate cross-account assistance.
+        outside.send({{"op", "offer"}, {"enabled", true}});
+        const auto offer = outside.next();
+        QCOMPARE(offer["op"], "code");
+        resumed.send({{"op", "assist"}, {"number", guest["number"]}, {"code", offer["code"]}});
+        const auto started = resumed.next();
+        QCOMPARE(started["op"], "begin");
+        QCOMPARE(started["assist"], true);
+        QCOMPARE(started["host"], false);
+        const auto invited = outside.next();
+        QCOMPARE(invited["host"], true);
+        QCOMPARE(invited["offer"], offer["offer"]);
+        QCOMPARE(invited["sid"], started["sid"]);
+        resumed.send({{"op", "end"}, {"sid", started["sid"]}});
+        QCOMPARE(outside.op(), "devices");
+        QCOMPARE(outside.op(), "end");
+        QCOMPARE(outside.op(), "code");
+        QCOMPARE(device(resumed.next(), id)["busy"], true);
+        QCOMPARE(device(resumed.next(), id)["busy"], false);
+    }
+
+    void capabilityFields()
+    {
+        Hub hub;
+        QVERIFY(hub.start(identity, tmp.filePath("capabilities.json")));
+        const auto enroll = login("caps", true);
+        for (const auto &bad : QList<QJsonObject>{
+                 {{"platform", ""}}, {{"platform", 17}}, {{"platform", "Android\n"}},
+                 {{"platform", QString(33, 'a')}}, {{"canHost", "false"}},
+                 {{"canHost", 0}}, {{"canHost", QJsonValue::Null}}}) {
+            auto request = enroll;
+            for (auto it = bad.begin(); it != bad.end(); ++it) request[it.key()] = it.value();
+            Client client;
+            QVERIFY(client.dial(hub, identity));
+            client.send(request);
+            QCOMPARE(client.op(), "fatal");
+        }
+        Client old;
+        QVERIFY(!old.signIn(hub, identity, enroll).isEmpty());
+        QCOMPARE(old.op(), "devices");
+        auto request = login("caps", false);
+        request["canHost"] = false;
+        Client limited;
+        const auto limitedId = limited.signIn(hub, identity, request);
+        QVERIFY(!limitedId.isEmpty());
+        QCOMPARE(device(old.next(), limitedId)["canHost"], false);
+        old.send({{"op", "call"}, {"id", limitedId}});
+        QCOMPARE(old.op(), "error");
+        // Reconnect the same id as an old client. Nothing was stored in SQLite.
+        limited.disconnectFromHost();
+        QCOMPARE(old.op(), "devices");
+        request.remove("canHost");
+        Client legacy;
+        QCOMPARE(legacy.signIn(hub, identity, request), limitedId);
+        QCOMPARE(device(old.next(), limitedId)["canHost"], true);
+        for (bool explicitHost : {false, true}) {
+            Client mobile;
+            auto android = login("caps", false);
+            android["platform"] = "android";
+            if (explicitHost) android["canHost"] = true;
+            const auto id = mobile.signIn(hub, identity, android);
+            QVERIFY(!id.isEmpty());
+            QCOMPARE(device(old.next(), id)["canHost"], false);
+            mobile.disconnectFromHost();
+            QCOMPARE(old.op(), "devices");
+        }
     }
 
     void accountBoundPresenceAndCalls()

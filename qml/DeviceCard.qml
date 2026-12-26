@@ -12,7 +12,10 @@ Rectangle {
     signal detailsRequested()
     objectName: "deviceCard_" + device.id
     readonly property bool compact: listMode || width < 380 || height < 264
-    readonly property string icon: /笔记本|laptop|notebook/i.test(device.name) ? "laptop" : "monitor"
+    DeviceInfo { id: details; device: card.device }
+    readonly property string icon: details.icon
+    readonly property string summary: (listMode ? [details.label, details.brand, details.model, details.system] :
+                                       [details.label, details.system]).filter(value => !!value).join(" · ")
     radius: listMode ? 12 : 16
     color: "white"
     Rectangle {
@@ -39,7 +42,7 @@ Rectangle {
         anchors.top: photo.bottom; anchors.bottom: parent.bottom; width: parent.width
         Rectangle {
             id: iconTile
-            visible: card.width >= 300
+            visible: card.width >= 245
             x: card.compact ? 12 : 20; anchors.verticalCenter: parent.verticalCenter
             width: card.compact ? 34 : 42; height: width; radius: 10; color: "#f3f5f9"
             Glyph { anchors.centerIn: parent; name: card.icon; width: card.compact ? 20 : 23; ink: "#384863" }
@@ -47,7 +50,7 @@ Rectangle {
         Text {
             id: title
             x: iconTile.visible ? iconTile.x + iconTile.width + (card.compact ? 9 : 12) : 14
-            y: (info.height - height) / 2 - (card.listMode ? 0 : 11)
+            y: (info.height - height) / 2 - (card.listMode ? (card.summary ? 9 : 0) : 11)
             width: (card.listMode ? status.x : connectButton.visible ? connectButton.x : more.x) - x - 8
             text: card.device.name; textFormat: Text.PlainText
             elide: Text.ElideMiddle; font.pixelSize: card.compact ? 15 : 17
@@ -68,17 +71,30 @@ Rectangle {
             }
             Text {
                 font.pixelSize: 13; color: "#5e6c85"
-                text: card.device.busy ? "忙碌" : card.device.online ? "在线" : "离线"
+                text: card.device.busy ? "忙碌" : !card.device.online ? "离线" :
+                      card.device.canHost === false ? "在线 · 仅主控" : "在线"
             }
             Text {
                 visible: !!card.device.pinned
                 font.pixelSize: 13; color: "#305fee"; text: "·  置顶"
             }
         }
+        Text {
+            objectName: "deviceSummary_" + card.device.id
+            x: card.listMode ? title.x : status.x + status.width + 8
+            width: card.listMode ? title.width : Math.max(0, title.x + title.width - x)
+            y: (info.height - height) / 2 + (card.listMode ? 10 : 12)
+            text: card.summary; textFormat: Text.PlainText
+            visible: width >= 30 && !!text
+            elide: Text.ElideRight; font.pixelSize: 12; color: "#697b95"
+            ToolTip.visible: summaryHover.hovered && truncated
+            ToolTip.text: text
+            HoverHandler { id: summaryHover }
+        }
         RemoteButton {
             id: connectButton
             objectName: "accountCall_" + card.device.id
-            visible: card.device.online && !card.device.busy
+            visible: card.device.online && !card.device.busy && card.device.canHost !== false
             anchors.right: more.left; anchors.rightMargin: card.compact ? 4 : 6
             anchors.verticalCenter: parent.verticalCenter
             text: "连接"; width: card.compact ? 62 : 80; height: card.compact ? 34 : 38

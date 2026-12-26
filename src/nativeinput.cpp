@@ -1,5 +1,7 @@
 #include "nativeinput.h"
 #include <utility>
+#include <QString>
+#include <vector>
 #include <windows.h>
 #include <dwmapi.h>
 
@@ -267,6 +269,27 @@ NativeInput::PanelAction NativeInput::panelAction(const Input &in)
     if ((in.action == Input::Down && in.code == 1)
         || (in.action == Input::KeyDown && in.code == VK_ESCAPE)) return PanelAction::Dismiss;
     return PanelAction::Ignore;
+}
+
+bool NativeInput::applyText(const QString &text)
+{
+    // Respect injected test backends, and never deliver a line while a remote
+    // modifier is held. Send both halves of surrogate pairs in the same batch.
+    if (!m_native || !m_keys.isEmpty() || text.isEmpty() || text.size() > wire::MaxTextBytes / 2)
+        return false;
+    std::vector<INPUT> events;
+    events.reserve(text.size() * 2);
+    for (const auto ch : text) {
+        INPUT key{};
+        key.type = INPUT_KEYBOARD;
+        key.ki.wScan = ch.unicode();
+        key.ki.dwFlags = KEYEVENTF_UNICODE;
+        events.push_back(key);
+        key.ki.dwFlags |= KEYEVENTF_KEYUP;
+        events.push_back(key);
+    }
+    const auto count = UINT(events.size());
+    return SendInput(count, events.data(), sizeof(INPUT)) == count;
 }
 
 bool NativeInput::apply(const Input &in)

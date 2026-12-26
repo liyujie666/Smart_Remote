@@ -1,5 +1,6 @@
 #pragma once
 #include <QLockFile>
+#include <QJsonObject>
 #include <QMap>
 #include <QSqlDatabase>
 #include <memory>
@@ -7,6 +8,13 @@
 struct AccountRecord {
     QByteArray salt, digest;
     QMap<QString, QString> devices; // account-scoped identity -> display name
+};
+
+// The locator is account-scoped and never part of a directory response.
+// It cannot authenticate a session or resume an old installation's login.
+struct DeviceInfo {
+    QString locator;
+    QJsonObject details;
 };
 
 class HubStore {
@@ -20,7 +28,11 @@ public:
     const QMap<QString, AccountRecord> &accounts() const { return users; }
     bool enroll(const QString &user, const AccountRecord &record, const QString &id,
                 const QString &installation, QString &number,
-                const QByteArray &loginDigest = {}, qint64 lifetimeMs = 0);
+                const QByteArray &loginDigest = {}, qint64 lifetimeMs = 0,
+                const DeviceInfo &info = {}, const QString &replaces = {});
+    QString previousIdentity(const QString &user, const QString &locator) const;
+    QMap<QString, QJsonObject> deviceDetails(const QString &user) const;
+    bool saveDetails(const QString &user, const QString &id, const DeviceInfo &info);
     enum class LoginResult { Accepted, Invalid, Unavailable };
     LoginResult rotateLogin(const QString &user, const QString &id, const QString &installation,
                             const QByteArray &digest, const QByteArray &replacement, qint64 lifetimeMs,

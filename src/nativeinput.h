@@ -23,6 +23,7 @@ public:
     enum class PanelAction { Forward, Dismiss, Ignore };
     PanelAction panelAction(const wire::Input &event);
     bool apply(const wire::Input &event);
+    bool applyText(const QString &text);
     void release();
 private:
     struct FramePress {

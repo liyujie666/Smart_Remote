@@ -169,6 +169,7 @@ signals:
     void showStreamStatsChanged();
     void adminRestartRequested();
     void inputReceived(const wire::Input &input);
+    void textReceived(const QString &text);
     void filePanelInput(const wire::Input &input);
     void releaseRequested();
 

@@ -15,6 +15,7 @@
 #include "testupdates.h"
 #include "updater.h"
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlProperty>
 #include <QQuickStyle>
@@ -886,6 +887,35 @@ private slots:
         QCOMPARE(host.state(), Session::Idle);
     }
 
+    void mobileDeviceCards()
+    {
+        QQmlApplicationEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/qml/DeviceCard.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QVariantMap device{{"id", "mobile"}, {"name", "个人笔记本"}, {"online", true},
+                           {"busy", false}, {"platform", "android"}, {"canHost", false},
+                           {"deviceType", "phone"}, {"brand", "HONOR"}, {"model", "X50"},
+                           {"system", "Android 14"}};
+        QScopedPointer<QObject> card(component.createWithInitialProperties({
+            {"device", device}, {"image", QImage{}}, {"listMode", true}, {"width", 640}, {"height", 58}
+        }));
+        QVERIFY2(card, qPrintable(component.errorString()));
+        QCOMPARE(card->property("icon").toString(), "phone");
+        QCOMPARE(card->property("summary").toString(), "手机 · HONOR · X50 · Android 14");
+        auto *call = card->findChild<QQuickItem *>("accountCall_mobile");
+        QVERIFY(call && !call->isVisible());
+        device["deviceType"] = "tablet";
+        QVERIFY(card->setProperty("device", device));
+        QCOMPARE(card->property("icon").toString(), "tablet");
+        QVERIFY(card->property("summary").toString().startsWith("平板"));
+        QVERIFY(!call->isVisible());
+        // Legacy desktop hubs omit capabilities and device metadata.
+        QVERIFY(card->setProperty("device", QVariantMap{{"id", "mobile"}, {"name", "旧设备"},
+                                                        {"online", true}, {"busy", false}}));
+        QCOMPARE(card->property("icon").toString(), "devices");
+        QVERIFY(call->isVisible());
+    }
+
     void devicePagination()
     {
         QVERIFY(lan::initTls());
@@ -966,6 +996,13 @@ private slots:
         selectAction(window, "deviceDetails_" + pinned);
         QTRY_VERIFY(window->findChild<QObject *>("deviceDialog")->property("opened").toBool());
         waitForLayout(window);
+        const auto detail = [&](const QString &name) {
+            const auto *field = window->findChild<QObject *>(name);
+            return field ? field->property("value").toString() : QString{};
+        };
+        QCOMPARE(detail("deviceTypeDetail"), "电脑");
+        QVERIFY(detail("deviceSystemDetail").startsWith("Windows"));
+        QCOMPARE(detail("deviceNumberDetail").remove(' '), peers[ids.indexOf(pinned)]->account()->deviceNumber());
         click(window, "pinDevice");
         QTRY_COMPARE(account->devices().first().toMap()["id"].toString(), pinned);
         Profiles saved(profile);

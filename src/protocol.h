@@ -3,18 +3,22 @@
 #include <QByteArray>
 #include <QMetaType>
 #include <QSize>
+#include <QString>
 #include <optional>
 
 namespace wire {
 constexpr quint16 Port = 45873;
 constexpr int MaxJpeg = 4 * 1024 * 1024;
 constexpr int HeaderSize = 8;
+constexpr int MaxTextBytes = 2048; // 1024 UTF-16 code units, big endian
 
 enum class Type : quint8 {
     Grant = 1, Deny, Frame, FrameAck, Input, Release, Ping, Pong, InputBlocked,
     Audio, File, AudioStopped, DisplayLimit, DesktopMode, DesktopResult,
-    HostVersion, RequestUpdate, UpdateStatus, Restart, RestartAck
+    HostVersion, RequestUpdate, UpdateStatus, Restart, RestartAck, Text
 };
+
+std::optional<QString> decodeText(QByteArrayView bytes);
 
 // Two physical pixel dimensions. A zero pair removes the viewer's limit.
 QByteArray encodeDisplayLimit(QSize limit);

@@ -113,6 +113,10 @@ bool HubStore::open(const QString &legacyFile, OpenMode mode)
                   " tag TEXT NOT NULL, jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 4 AND 40960),"
                   " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
                   " REFERENCES user_devices(username,identity) ON DELETE CASCADE)")
+        && q.exec("CREATE TABLE IF NOT EXISTS device_details (username TEXT NOT NULL, identity TEXT NOT NULL,"
+                  " locator TEXT, details TEXT NOT NULL, UNIQUE(username,locator),"
+                  " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
+                  " REFERENCES user_devices(username,identity) ON DELETE CASCADE)")
         && q.exec("CREATE TABLE IF NOT EXISTS saved_logins (username TEXT NOT NULL, identity TEXT NOT NULL,"
                   " digest BLOB NOT NULL CHECK(length(digest)=32), issued_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,"
                   " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
@@ -208,13 +212,82 @@ QString HubStore::allocate(const QString &installation)
     return {};
 }
 
+QString HubStore::previousIdentity(const QString &user, const QString &locator) const
+{
+    if (locator.isEmpty()) return {};
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT identity FROM device_details WHERE username=? AND locator=?")) return {};
+    q.addBindValue(user);
+    q.addBindValue(locator);
+    return q.exec() && q.next() ? q.value(0).toString() : QString{};
+}
+
+QMap<QString, QJsonObject> HubStore::deviceDetails(const QString &user) const
+{
+    QMap<QString, QJsonObject> result;
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT u.identity,i.details,d.number FROM user_devices u "
+                   "LEFT JOIN device_details i USING(username,identity) "
+                   "LEFT JOIN devices d USING(installation) WHERE u.username=?")) return {};
+    q.addBindValue(user);
+    if (!q.exec()) return {};
+    while (q.next()) {
+        auto fields = QJsonDocument::fromJson(q.value(1).toByteArray()).object();
+        if (!q.value(2).isNull()) fields["number"] = q.value(2).toString();
+        result.insert(q.value(0).toString(), fields);
+    }
+    return result;
+}
+
+bool HubStore::saveDetails(const QString &user, const QString &id, const DeviceInfo &info)
+{
+    if (info.details.isEmpty()) return true;
+    QSqlQuery q(db);
+    if (!q.prepare("INSERT INTO device_details(username,identity,locator,details) VALUES(?,?,NULLIF(?,''),?) "
+                   "ON CONFLICT(username,identity) DO UPDATE SET "
+                   "locator=COALESCE(excluded.locator,locator),details=excluded.details")) return false;
+    q.addBindValue(user);
+    q.addBindValue(id);
+    q.addBindValue(info.locator);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(info.details).toJson(QJsonDocument::Compact)));
+    return q.exec();
+}
+
 bool HubStore::enroll(const QString &user, const AccountRecord &record, const QString &id,
                       const QString &installation, QString &number,
-                      const QByteArray &loginDigest, qint64 lifetimeMs)
+                      const QByteArray &loginDigest, qint64 lifetimeMs,
+                      const DeviceInfo &info, const QString &replaces)
 {
     if (!db.transaction()) return false;
     auto rollback = qScopeGuard([this] { db.rollback(); });
     if (!users.contains(user) && !insertUser(user, record)) return false;
+    if (!replaces.isEmpty()) {
+        if (installation.isEmpty() || replaces == id || previousIdentity(user, info.locator) != replaces)
+            return false;
+        QSqlQuery retire(db);
+        if (!retire.prepare("SELECT installation FROM user_devices WHERE username=? AND identity=?")) return false;
+        retire.addBindValue(user);
+        retire.addBindValue(replaces);
+        if (!retire.exec() || !retire.next()) return false;
+        const auto old = retire.value(0).toString();
+        retire.finish();
+        // Delete only the retired enrollment. Its saved ticket, metadata and
+        // thumbnail expire atomically, never transfer trust to the new keys.
+        if (!retire.prepare("DELETE FROM user_devices WHERE username=? AND identity=?")) return false;
+        retire.addBindValue(user);
+        retire.addBindValue(replaces);
+        if (!retire.exec() || retire.numRowsAffected() != 1) return false;
+        // Preserve the public assistance number only for an exclusive binding.
+        // A shared installation (another account) keeps its original number.
+        if (!retire.prepare("UPDATE devices SET installation=? WHERE installation=? "
+                            "AND NOT EXISTS(SELECT 1 FROM user_devices WHERE installation=?) "
+                            "AND NOT EXISTS(SELECT 1 FROM devices WHERE installation=?)")) return false;
+        retire.addBindValue(installation);
+        retire.addBindValue(old);
+        retire.addBindValue(old);
+        retire.addBindValue(installation);
+        if (!retire.exec()) return false;
+    }
     if (!installation.isEmpty()) {
         number = allocate(installation);
         if (number.isEmpty()) return false;
@@ -232,6 +305,7 @@ bool HubStore::enroll(const QString &user, const AccountRecord &record, const QS
     q.addBindValue(record.devices.value(id));
     q.addBindValue(installation);
     if (!q.exec() || q.numRowsAffected() != 1) return false;
+    if (!saveDetails(user, id, info)) return false;
     // A password login replaces any earlier grant, including when the user
     // opts out or logs in with a client that predates saved logins.
     if (loginDigest.isEmpty()) {

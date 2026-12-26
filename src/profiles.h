@@ -21,6 +21,7 @@ public:
     bool setDevicePinned(const QString &id, bool pinned);
     QByteArray token() const;
     QByteArray installationToken() const;
+    QString deviceKey() const;
     QByteArray publicKey() const;
     QString id() const;
     QByteArray sessionKey(const QByteArray &peerKey, const QByteArray &salt, const QString &sid,
@@ -35,5 +36,5 @@ private:
     bool save(QJsonObject next);
     QByteArray derive(const QByteArray &purpose) const;
     QJsonObject data;
-    QString path, scope;
+    QString path, scope, profileNamespace;
 };

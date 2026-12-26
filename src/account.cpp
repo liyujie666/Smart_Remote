@@ -7,7 +7,9 @@
 #include <QJsonDocument>
 #include <QNetworkProxy>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSslConfiguration>
+#include <QSysInfo>
 #include <algorithm>
 #include <utility>
 
@@ -19,6 +21,25 @@ bool validName(const QString &name)
     static const QRegularExpression unsafe(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>&])");
     return !name.isEmpty() && name.size() <= 48 && name == name.trimmed()
         && name.isValidUtf16() && !unsafe.match(name).hasMatch();
+}
+const QVariantMap &windowsInfo()
+{
+    static const auto info = [] {
+        QVariantMap fields{{"platform", "windows"}, {"deviceType", "computer"}, {"canHost", true}};
+        const QSettings bios(R"(HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS)", QSettings::NativeFormat);
+        const auto add = [&](const QString &key, QString value) {
+            static const QRegularExpression placeholder(
+                R"(\A(?:system (?:manufacturer|product name)|to be filled by o\.e\.m\.?|default string|none|unknown|n/a|o\.e\.m\.)\z)",
+                QRegularExpression::CaseInsensitiveOption);
+            value = value.simplified().left(48).trimmed();
+            if (validName(value) && !placeholder.match(value).hasMatch()) fields.insert(key, value);
+        };
+        add("brand", bios.value("SystemManufacturer").toString());
+        add("model", bios.value("SystemProductName").toString());
+        add("system", QSysInfo::prettyProductName());
+        return fields;
+    }();
+    return info;
 }
 bool validNumber(const QString &value)
 {
@@ -93,6 +114,11 @@ QVariantList Account::devices() const
     for (const auto &value : m_devices) {
         auto device = value.toMap();
         const auto id = device["id"].toString();
+        if (id == m_id) {
+            // The local details also work with hubs predating device metadata.
+            device.insert(windowsInfo());
+            if (!m_number.isEmpty()) device["number"] = m_number;
+        }
         device["trusted"] = m_profiles.trusted(id);
         device["administrator"] = m_profiles.trusted(id, {}, true);
         device["pinned"] = m_profiles.devicePinned(id);
@@ -141,6 +167,8 @@ QVariantList Account::trustedDevices() const
             const auto row = item.toMap();
             if (row["id"] == grant["id"]) {
                 grant["name"] = row["name"];
+                grant["deviceType"] = row["deviceType"];
+                grant["platform"] = row["platform"];
                 v = grant;
                 break;
             }
@@ -231,6 +259,10 @@ void Account::connectService(QJsonObject credentials)
     m_login = std::move(credentials);
     m_login["user"] = m_user;
     m_login["name"] = m_name;
+    for (const auto &[key, value] : windowsInfo().asKeyValueRange())
+        m_login[key] = QJsonValue::fromVariant(value);
+    const auto deviceKey = m_profiles.deviceKey();
+    if (!deviceKey.isEmpty()) m_login["deviceKey"] = deviceKey;
     m_login["deviceCards"] = true;
     m_login["keepName"] = m_name == m_profiles.settings()["name"].toString(m_session.machine());
     m_login["installation"] = hex(m_profiles.installationToken());
@@ -537,6 +569,7 @@ void Account::call(const QString &id)
     for (const auto &value : std::as_const(m_devices)) {
         const auto item = value.toMap();
         if (item["id"].toString() != id || id == m_id || !item["online"].toBool()) continue;
+        if (!item.value("canHost", true).toBool()) return problem(tr("该设备仅支持发起远控。"));
         m_peerId = id;
         m_session.m_peer = item["name"].toString();
         m_session.clearNotice();

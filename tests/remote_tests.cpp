@@ -198,6 +198,83 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
+    void mobileTextFraming()
+    {
+        Message message{};
+        for (auto header : {"5352021500000000", "5352021500000003", "5352021500000802"}) {
+            auto bytes = QByteArray::fromHex(header);
+            QCOMPARE(take(bytes, message), Result::Invalid);
+        }
+        for (int size : {0, 3, MaxTextBytes + 2}) {
+            const QByteArray bytes(size, 'A');
+            QVERIFY(pack(Type::Text, bytes).isEmpty());
+            QVERIFY(!decodeText(bytes));
+        }
+        const QByteArray line(MaxTextBytes, 'A');
+        auto bytes = pack(Type::Text, line);
+        QCOMPARE(bytes.first(HeaderSize), QByteArray::fromHex("5352021500000800"));
+        bytes += pack(Type::Ping);
+        QCOMPARE(take(bytes, message), Result::Ready);
+        QCOMPARE(message.type, Type::Text);
+        QCOMPARE(message.payload, line);
+        QVERIFY(decodeText(message.payload));
+        QCOMPARE(take(bytes, message), Result::Ready);
+        QCOMPARE(message.type, Type::Ping);
+        QVERIFY(bytes.isEmpty());
+        for (auto bad : {"0000", "000d", "000a", "0009", "007f", "0085", "2028", "2029",
+                         "dc00", "d800", "d8000020", "d800d800"})
+            QVERIFY(!decodeText(QByteArray::fromHex(bad)));
+    }
+
+    void mobileText_data()
+    {
+        QTest::addColumn<bool>("control");
+        QTest::addColumn<bool>("negotiated");
+        QTest::addColumn<bool>("valid");
+        QTest::newRow("committed-line") << true << true << true;
+        QTest::newRow("view-only") << false << true << true;
+        QTest::newRow("legacy") << true << false << true;
+        QTest::newRow("malformed") << true << true << false;
+    }
+
+    void mobileText()
+    {
+        QFETCH(bool, control);
+        QFETCH(bool, negotiated);
+        QFETCH(bool, valid);
+        Session host(endpoints, 0);
+        host.host(loop);
+        QSslSocket viewer;
+        QVERIFY(lan::configure(&viewer, lan::normalizeCode(host.code()), false));
+        auto tls = viewer.sslConfiguration();
+        QList<QByteArray> protocols{"smartremote-display/1"};
+        if (negotiated) protocols.prepend("smartremote-text/1");
+        tls.setAllowedNextProtocols(protocols);
+        viewer.setSslConfiguration(tls);
+        viewer.connectToHostEncrypted(loop, host.listeningPort());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(control);
+        QVERIFY(host.displayNegotiated() && !host.canSwitchDisplay());
+        QSignalSpy texts(&host, &Session::textReceived);
+        QSignalSpy keys(&host, &Session::inputReceived);
+        const auto line = QByteArray::fromHex(valid ? "00614f60d83dde00" : "0061d800");
+        QVERIFY(viewer.write(pack(Type::Text, line)) > 0);
+        if (control && negotiated && valid) {
+            QTRY_COMPARE(texts.size(), 1);
+            QCOMPARE(texts.front().front().toString(), QStringLiteral("a\u4f60\U0001f600"));
+            host.transfer()->setPanelOpen(true);
+            QSignalSpy releases(&host, &Session::releaseRequested);
+            QVERIFY(viewer.write(pack(Type::Text, line) + pack(Type::Release)) > 0);
+            QTRY_COMPARE(releases.size(), 1);
+            QCOMPARE(texts.size(), 1);
+            QCOMPARE(host.state(), Session::Sharing);
+        } else {
+            QTRY_COMPARE(host.state(), Session::Idle);
+            QVERIFY(texts.isEmpty());
+        }
+        QVERIFY(keys.isEmpty());
+    }
+
     void version061OnlyNegotiatesVideo()
     {
         Session host(endpoints, 0);

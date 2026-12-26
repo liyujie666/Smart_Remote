@@ -628,6 +628,16 @@ bool Session::handle(const wire::Message &msg)
             emit releaseRequested();
             return true;
         }
+        if (msg.type == Type::Text && m_socket && lan::supportsText(*m_socket)) {
+            const auto text = wire::decodeText(msg.payload);
+            if (!text) return false;
+            if (m_peerUpdate.busy() || m_transfer.inputBlocked()) {
+                inputBlocked();
+                return true;
+            }
+            emit textReceived(*text);
+            return true;
+        }
         if (msg.type == Type::Input) {
             const auto event = wire::Input::decode(msg.payload);
             if (!event) return false;

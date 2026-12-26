@@ -4,6 +4,11 @@
 
 namespace wire {
 namespace {
+bool validTextSize(qsizetype size)
+{
+    return size > 0 && size <= MaxTextBytes && size % 2 == 0;
+}
+
 bool validSize(Type type, quint32 size)
 {
     switch (type) {
@@ -21,6 +26,7 @@ bool validSize(Type type, quint32 size)
     case Type::Audio: return size == audio::PacketBytes;
     case Type::File: return size >= 9 && size <= 16393;
     case Type::Input: return size == 8;
+    case Type::Text: return validTextSize(size);
     case Type::Deny:
     case Type::FrameAck:
     case Type::Release:
@@ -37,6 +43,21 @@ bool validDisplay(QSize size)
     return size.width() >= 64 && size.height() >= 64
         && size.width() <= 16384 && size.height() <= 16384;
 }
+}
+
+std::optional<QString> decodeText(QByteArrayView bytes)
+{
+    if (!validTextSize(bytes.size())) return std::nullopt;
+    QString text(bytes.size() / 2, Qt::Uninitialized);
+    qFromBigEndian<quint16>(bytes.data(), text.size(), text.data());
+    if (!text.isValidUtf16()) return std::nullopt;
+    // Editing keys, including Enter, travel separately from a committed line.
+    for (const auto ch : text) {
+        const auto u = ch.unicode();
+        if (u < 0x20 || (u >= 0x7f && u < 0xa0) || u == 0x2028 || u == 0x2029)
+            return std::nullopt;
+    }
+    return text;
 }
 
 QByteArray encodeDisplayLimit(QSize limit)
