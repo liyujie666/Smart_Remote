@@ -1,0 +1,121 @@
+#include <sr/wire.h>
+#include "check.h"
+#include <algorithm>
+#include <charconv>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string_view>
+#include <vector>
+
+using namespace sr::wire;
+
+namespace {
+using Buffer = std::vector<std::uint8_t>;
+
+Buffer unpack(const std::string &hex, std::size_t zeros)
+{
+    CHECK(!hex.empty() && hex.size() % 2 == 0 && zeros <= MaxFrame);
+    Buffer data(hex.size() / 2 + zeros);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const char *first = hex.data() + i;
+        const auto result = std::from_chars(first, first + 2, data[i / 2], 16);
+        CHECK(result.ec == std::errc() && result.ptr == first + 2);
+    }
+    return data;
+}
+
+void fields(std::string_view name, Message msg)
+{
+    const auto b = msg.payload;
+    if (msg.type == Type::Input) {
+        const auto event = decodeInput(b);
+        const auto kind = name.substr(6);
+        const bool valid = kind == "move" || kind == "down" || kind == "up" || kind == "wheel"
+            || kind == "wheelMin" || kind == "wheelMax" || kind == "keyDown" || kind == "keyUp";
+        CHECK(event.has_value() == valid);
+        if (event) CHECK(std::ranges::equal(encodeInput(*event), b));
+        if (kind == "wheel") CHECK(event->value == -120 && event->x == 258 && event->y == 772);
+    } else if (msg.type == Type::DisplayLimit) {
+        const auto size = decodeDisplayLimit(b);
+        CHECK(size.has_value() == (name != "limit.halfZero" && name != "limit.tooSmall" && name != "limit.tooLarge"));
+        if (size) {
+            const auto encoded = encodeDisplayLimit(*size);
+            CHECK(encoded && std::ranges::equal(*encoded, b));
+        }
+    } else if (msg.type == Type::Grant) {
+        const auto grant = decodeGrant(b);
+        CHECK(grant.has_value() == (name != "grant.badBits"));
+        if (grant) CHECK(encodeGrant(*grant) == b[0]);
+    } else if (msg.type == Type::Audio) {
+        CHECK(validAudio(b) == (name == "audio.silence"));
+    }
+}
+}
+
+int main(int argc, char **argv)
+try {
+    CHECK(argc == 2);
+    std::ifstream file(argv[1]);
+    CHECK(file);
+    std::string line;
+    int ready = 0, invalid = 0, partial = 0;
+    Buffer stream;
+    while (std::getline(file, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream row(line);
+        std::string name, expected, hex;
+        std::size_t zeros = 0;
+        CHECK(row >> name >> expected >> hex);
+        row >> zeros;
+        const auto packet = unpack(hex, zeros);
+        Bytes bytes(packet);
+        Message msg{};
+        for (std::size_t i = 0; i < std::min(bytes.size(), std::size_t(HeaderSize)); ++i) {
+            auto prefix = bytes.first(i);
+            CHECK(take(prefix, msg) == Result::NeedMore && prefix.size() == i);
+        }
+        const auto result = take(bytes, msg);
+        if (expected == "Ready") {
+            CHECK(result == Result::Ready && bytes.empty());
+            auto prefix = Bytes(packet).first(packet.size() - 1);
+            CHECK(take(prefix, msg) == Result::NeedMore && prefix.size() == packet.size() - 1);
+            const auto header = encodeHeader(msg.type, msg.payload.size());
+            CHECK(header && std::ranges::equal(*header, Bytes(packet).first(HeaderSize)));
+            CHECK(std::ranges::equal(msg.payload, Bytes(packet).subspan(HeaderSize)));
+            fields(name, msg);
+            stream.insert(stream.end(), packet.begin(), packet.end());
+            ++ready;
+        } else {
+            CHECK(bytes.size() == packet.size() && bytes.data() == packet.data());
+            if (expected == "NeedMore") {
+                CHECK(result == Result::NeedMore);
+                ++partial;
+            } else {
+                CHECK(expected == "Invalid" && result == Result::Invalid);
+                if (name.starts_with("size.")) {
+                    const auto length = std::stoul(hex.substr(8), nullptr, 16);
+                    CHECK(!encodeHeader(Type(packet[3]), length));
+                }
+                ++invalid;
+            }
+        }
+    }
+    CHECK(ready == 56 && partial == 4 && invalid == 37);
+    Bytes rest(stream);
+    for (int i = 0; i < ready; ++i) {
+        Message msg{};
+        const auto before = rest.size();
+        CHECK(take(rest, msg) == Result::Ready);
+        CHECK(rest.size() + msg.payload.size() + HeaderSize == before);
+    }
+    CHECK(rest.empty());
+    CHECK(!decodeGrant({}) && !decodeInput({}) && !decodeDisplayLimit({}) && !validAudio({}));
+    CHECK(!encodeDisplayLimit({-1, 0}) && !encodeDisplayLimit({16385, 64}));
+    CHECK(!encodeHeader(Type::Frame, std::size_t(-1)));
+    std::cout << "SR/2: " << ready << " ready, " << partial << " partial, " << invalid << " invalid\n";
+    return 0;
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

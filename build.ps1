@@ -154,7 +154,7 @@ try {
     Compress-Archive -LiteralPath $relayDir -DestinationPath $relayZip -Force
     $zip = Join-Path $outRoot 'SmartRemote-Windows-x64.zip'
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zip -Force
-    $sources = @('src','qml','tests','docs','release','deploy','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','.gitattributes','README.md','THIRD_PARTY.md') |
+    $sources = @('src','sdk','qml','tests','docs','release','deploy','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','.gitattributes','README.md','THIRD_PARTY.md') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $sourceZip = Join-Path $outRoot 'SmartRemote-Source.zip'
     foreach ($item in $sources) {
