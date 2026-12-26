@@ -12,6 +12,11 @@
 #include <cstdio>
 
 namespace {
+#ifdef SR_FROZEN_RELEASE
+constexpr bool frozenRelease = true;
+#else
+constexpr bool frozenRelease = false;
+#endif
 const QString ip = QStringLiteral("127.0.0.1");
 const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
 const QString lanRoute = QStringLiteral("局域网直连");
@@ -104,6 +109,8 @@ private slots:
         QVERIFY(host.select(pin, "lab") && viewer.select(pin, "lab"));
         QVERIFY(host.id() == writer.account()->id());
         QVERIFY(host.grant(viewer.id(), "viewer", viewer.publicKey(), false));
+        if (setup["otherGrant"].toBool())
+            QVERIFY(host.grant(QString(64, 'b'), "other", relay::nonce(), true));
         if (setup["revoked"].toBool()) QVERIFY(host.revoke(viewer.id(), false));
         QVERIFY(host.trusted(viewer.id(), viewer.publicKey()) != setup["revoked"].toBool());
         writer.account()->disconnectForRestart();
@@ -311,15 +318,16 @@ private:
             QCOMPARE(stages, expected);
         }
         if (observe) {
-            // v0.10.1 removed revoked grants without a denial marker. Record
-            // the upgrade behavior separately, and never send a frame or input.
+            // Only the original release pair may reproduce the unsafe upgrade.
             QVERIFY(!host.trustedPeer());
-            if (host.state() == Session::Sharing) {
-                QVERIFY(viewerVersion == "0.10.1" && hostVersion == "0.11.0");
+            if (frozenRelease && viewerVersion == "0.10.1" && hostVersion == "0.11.0") {
+                QCOMPARE(host.state(), Session::Sharing);
                 QVERIFY(host.property("autoGranted").toBool() && host.controlAllowed() && !host.audioAllowed());
                 qWarning("v0.10.1 deletion -> v0.11.0 default granted control without a prompt");
             } else {
-                QVERIFY(prompted && !host.controlAllowed());
+                QCOMPARE(host.state(), Session::Authorizing);
+                QVERIFY(prompted && !host.property("autoGranted").toBool());
+                QVERIFY(!host.controlAllowed() && !host.audioAllowed() && !host.canSendFrame());
                 qInfo("Reopened profile requires confirmation");
             }
             host.stop();
@@ -486,13 +494,17 @@ private slots:
     void profileMigration_data()
     {
         QTest::addColumn<bool>("revoked");
-        QTest::newRow("trusted") << false;
-        QTest::newRow("revoked") << true;
+        QTest::addColumn<bool>("otherGrant");
+        QTest::newRow("trusted") << false << false;
+        QTest::newRow("revoked") << true << false;
+        if (!frozenRelease)
+            QTest::newRow("revoked-with-other-grant") << true << true;
     }
 
     void profileMigration()
     {
         QFETCH(bool, revoked);
+        QFETCH(bool, otherGrant);
         Hub hub;
         QVERIFY(hub.start());
         QProcess writer;
@@ -500,7 +512,7 @@ private slots:
         writer.setProcessChannelMode(QProcess::MergedChannels);
         writer.start(viewerExe, {"--write-profile"});
         QVERIFY(writer.waitForStarted(5000));
-        const QJsonObject args{{"writer", viewerVersion}, {"revoked", revoked},
+        const QJsonObject args{{"writer", viewerVersion}, {"revoked", revoked}, {"otherGrant", otherGrant},
                                {"port", int(hub.directory.serverPort())}, {"pin", hub.identity.pin()},
                                {"password", hub.password}};
         const auto line = QJsonDocument(args).toJson(QJsonDocument::Compact) + '\n';
@@ -520,12 +532,25 @@ private slots:
         QTRY_VERIFY(a->online());
         const auto renewed = Profiles(path).settings()["loginTicket"].toString();
         QVERIFY(!ticket.isEmpty() && !renewed.isEmpty() && renewed != ticket);
-        if (revoked && !a->trustedDevices().isEmpty()) {
-            QVERIFY(hostVersion == "0.10.1" && viewerVersion == "0.11.0");
+        if (otherGrant) {
+            QCOMPARE(a->trustedDevices().size(), 1);
+            const auto remaining = a->trustedDevices().first().toMap();
+            QCOMPARE(remaining["id"].toString(), QString(64, 'b'));
+            QVERIFY(remaining["administrator"].toBool());
+        } else if (revoked && !a->trustedDevices().isEmpty()) {
+            QVERIFY(frozenRelease && hostVersion == "0.10.1" && viewerVersion == "0.11.0");
             qWarning("v0.10.1 lists the v0.11.0 confirmation marker as a grant entry");
         }
         exchange(reader, hub.dir.path(), revoked ? ObserveRevoke : Trusted,
                  HostStops, SameAccount, lanRoute, &hub);
+        if (QTest::currentTestFailed() || !revoked || frozenRelease) return;
+        const auto peer = peerDevice(a)["id"].toString();
+        a->disconnectForRestart();
+        Session reopened(loop, 0, path);
+        reopened.account()->autoLogin();
+        QTRY_VERIFY(reopened.account()->online());
+        exchange(reopened, hub.dir.path(), ObserveRevoke, HostStops, SameAccount, lanRoute, &hub);
+        QCOMPARE(peerDevice(reopened.account())["id"].toString(), peer);
     }
 
     void revokeAndReopen()
@@ -573,11 +598,11 @@ int main(int argc, char **argv)
         return QTest::qExec(&peer, QStringList{args.front(), args[1] == "--viewer" ? "exchange" : "writeProfile"});
     }
     InteropTests host;
-    if (args.size() == 5 && args[1] == "--pair") {
+    if (args.size() >= 5 && args[1] == "--pair") {
         host.hostVersion = args[2];
         host.viewerVersion = args[3];
         host.viewerExe = QFileInfo(args[4]).absoluteFilePath();
-        return QTest::qExec(&host, QStringList{args.front()});
+        return QTest::qExec(&host, QStringList{args.front()} + args.mid(5));
     }
     Session local(loop, 0);
     host.hostVersion = host.viewerVersion = local.peerUpdate()->localVersion();
