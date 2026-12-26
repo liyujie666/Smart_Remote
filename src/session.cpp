@@ -758,10 +758,10 @@ void Session::reportDesktopMode(QSize requested, QSize actual, bool success)
 
 void Session::configureVideo(int height, int fps, int mbps, int mode, bool adaptive)
 {
-    if (m_state != Idle || (height != 720 && height != 1080 && height != 1440)
-        || fps < 15 || fps > 240 || mbps < 1 || mbps > 100 || mode < 0 || mode > 2)
-        return;
-    m_stream.reset({height, fps, mbps * 1000, mode == 0, mode == 2}, adaptive);
+    if (m_state != Idle) return;
+    const auto s = sr::session::VideoSettings::fromOptions(height, fps, mbps, mode);
+    if (!s) return;
+    m_stream.reset({s->height, s->fps, s->bitrateKbps, s->hardware, s->jpegOnly}, adaptive);
     emit profileChanged();
     emit statsChanged();
 }

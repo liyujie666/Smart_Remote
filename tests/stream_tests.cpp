@@ -1,5 +1,6 @@
 #include "streamcontrol.h"
 #include <QtTest>
+#include <QQueue>
 #include <algorithm>
 #include <cmath>
 
