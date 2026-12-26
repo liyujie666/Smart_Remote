@@ -6,6 +6,7 @@
 #include "account.h"
 #include "filetransfer.h"
 #include "streamcontrol.h"
+#include <sr/viewer.h>
 #include "peerupdate.h"
 #include <QElapsedTimer>
 #include <QQueue>
@@ -76,7 +77,7 @@ public:
     QString address() const { return viaRelay() ? m_relay : m_local.address.toString(); }
     QString peer() const { return m_peer; }
     QString code() const { return m_code; }
-    bool controlAllowed() const { return m_control; }
+    bool controlAllowed() const { return m_state == Viewing ? m_viewer.control() : m_hostControl; }
     int exitRemaining() const { return m_exitRemaining; }
     Q_INVOKABLE bool requestExit();
     Q_INVOKABLE void cancelExit();
@@ -91,7 +92,7 @@ public:
     int remaining() const;
     int seconds() const { return int((m_clock.elapsed() - m_since) / 1000); }
     int fps() const { return m_fps; }
-    int latency() const { return m_latency; }
+    int latency() const { return m_viewer.latency(); }
     QString notice() const { return m_notice; }
     QString machine() const;
     int port() const { return m_port; }
@@ -103,7 +104,7 @@ public:
     bool autoGranted() const { return m_account.m_autoGranted; }
     bool viaRelay() const { return !m_relay.isEmpty() || m_account.stage() == "relay"; }
     QString routeLabel() const;
-    bool audioAllowed() const { return m_audio; }
+    bool audioAllowed() const { return m_state == Viewing ? m_viewer.audio() : m_hostAudio; }
     bool muted() const { return m_muted; }
     void setMuted(bool muted);
     FileTransfer *transfer() { return &m_transfer; }
@@ -111,7 +112,7 @@ public:
     Devices *devices() { return &m_devices; }
     codec::VideoSettings videoSettings() const;
     bool displayNegotiated() const { return m_displayNegotiated; }
-    bool canSwitchDisplay() const { return m_desktopNegotiated && m_control; }
+    bool canSwitchDisplay() const { return m_desktopNegotiated && controlAllowed(); }
     QSize desktopPixels() const { return m_desktopPixels; }
     int targetHeight() const { return m_stream.target().height; }
     int targetFps() const { return m_stream.target().fps; }
@@ -179,6 +180,7 @@ private:
     void syncAvailability() { m_account.syncAvailability(); }
     void grant(bool control, bool audio);
     void deliverEncoded(const QByteArray &frame);
+    void completeFrame(sr::session::Viewer::FrameId frame);
     void flushAudio();
     void transition(State next);
     void incoming(qintptr fd);
@@ -201,18 +203,19 @@ private:
     QSslSocket *m_socket = nullptr;
     QTimer m_tick;
     QElapsedTimer m_clock;
-    qint64 m_since = 0, m_handshakeAt = 0, m_lastPeer = 0, m_pingAt = 0;
+    qint64 m_since = 0, m_handshakeAt = 0, m_lastPeer = 0;
     qint64 m_sampleAt = 0, m_lastWarning = -5000, m_videoBytes = 0;
     qint64 m_nextFileChunk = 0;
     qint64 m_exitDeadline = 0;
     int m_exitRemaining = 0;
-    int m_fps = 0, m_frames = 0, m_latency = -1, m_failures = 0;
-    bool m_control = false, m_pingPending = false, m_audio = false, m_muted = false;
+    int m_fps = 0, m_frames = 0, m_failures = 0;
+    bool m_hostControl = false, m_hostAudio = false, m_muted = false;
     int m_throughput = 0;
     struct AudioPacket { QByteArray data; qint64 expires; };
     QQueue<AudioPacket> m_pendingAudio;
     QTimer m_audioRetry;
     StreamControl m_stream;
+    sr::session::Viewer m_viewer;
     bool m_followDisplay = false, m_displayNegotiated = false;
     bool m_showStreamStats = true;
     bool m_elevated = false, m_adminPending = false, m_desktopNegotiated = false;

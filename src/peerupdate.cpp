@@ -347,7 +347,6 @@ bool PeerUpdate::recover()
     if (m_phase == Restarting) {
         m_phase = Reconnecting;
         if (s.accountSession()) s.account()->end();
-        s.m_control = s.m_audio = false;
         s.m_route = Session::Direct;
         s.m_relay = m_relay;
         s.transition(Session::Connecting);

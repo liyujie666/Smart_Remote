@@ -12,12 +12,11 @@
 #include <utility>
 
 using wire::Type;
+using sr::session::Viewer;
 namespace {
 constexpr int InviteSeconds = 300;
-constexpr int ConsentSeconds = 30;
+constexpr int ConsentSeconds = Viewer::ConsentSeconds;
 constexpr int ExitSeconds = 15;
-constexpr int HandshakeMs = 8000;
-constexpr int LivenessMs = 10000;
 constexpr int MaxAttempts = 5;
 QString preferencesPath()
 {
@@ -47,7 +46,7 @@ Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &pr
         if (!m_socket || !m_pendingAudio.isEmpty() || queuedBytes() >= 65536 || now < m_nextFileChunk)
             return false;
         // Leave room for the interactive stream on a congested connection.
-        const int delay = m_state == Sharing ? m_stream.delay() : m_latency;
+        const int delay = m_state == Sharing ? m_stream.delay() : latency();
         const auto level = std::max(m_state == Sharing ? m_stream.level() : 0,
                                     delay > 180 ? 4 : delay > 90 ? 2 : 0);
         m_nextFileChunk = now + (level ? 8LL << level : 0);
@@ -177,16 +176,23 @@ void Session::copy(const QString &text)
 
 void Session::transition(State next)
 {
+    const auto now = m_clock.elapsed();
+    if (next == Connecting && !m_account.m_host) {
+        m_viewer.begin(now, accountSession());
+    } else if (next == Waiting) {
+        if (!m_socket || !m_viewer.connected(now, {lan::supportsDesktopMode(*m_socket),
+                lan::supportsPeerUpdate(*m_socket), m_peerUpdate.reconnecting()}))
+            return finish(tr("连接状态异常，已断开。"));
+    } else if (next != Viewing) {
+        m_viewer.stop();
+    }
     m_state = next;
     if (next == Idle) m_peerUpdate.reset();
     cancelExit();
-    m_since = m_clock.elapsed();
+    m_since = now;
     m_lastPeer = m_sampleAt = m_since;
-    m_pingAt = m_since - 2000;
     m_lastWarning = m_since - 5000;
     m_frames = m_fps = 0;
-    m_latency = -1;
-    m_pingPending = false;
     m_videoBytes = m_throughput = 0;
     m_audioRetry.stop();
     m_pendingAudio.clear();
@@ -286,6 +292,7 @@ void Session::relayRead()
             s->flush();
             if (m_socket == s) s->startServerEncryption();
         } else {
+            m_viewer.begin(m_handshakeAt, false);
             s->startClientEncryption();
         }
     }
@@ -419,8 +426,8 @@ void Session::approve(bool control, bool audio, bool trust, bool trustAdmin)
 void Session::grant(bool control, bool audio)
 {
     if (!send(Type::Grant, QByteArray(1, char(sr::wire::encodeGrant({control, audio}))))) return;
-    m_control = control;
-    m_audio = audio;
+    m_hostControl = control;
+    m_hostAudio = audio;
     transition(Sharing);
     m_peerUpdate.announce();
 }
@@ -517,8 +524,8 @@ void Session::finish(const QString &reason)
     m_server.close();
     dropSocket();
     if (accountSession()) m_account.end();
-    m_control = false;
-    m_audio = m_muted = false;
+    m_hostControl = false;
+    m_hostAudio = m_muted = false;
     m_route = Direct;
     m_adminKey.clear();
     m_room.clear();
@@ -576,27 +583,26 @@ void Session::receive()
 bool Session::handle(const wire::Message &msg)
 {
     const auto now = m_clock.elapsed();
+    if ((m_state == Waiting || m_state == Viewing)
+        && !m_viewer.receive({msg.type, wire::bytes(msg.payload)}, now)) return false;
     if (m_state == Waiting) {
         if (msg.type == Type::Deny) {
             finish(tr("对方拒绝了请求或未及时确认。"));
             return true;
         }
-        if (msg.type != Type::Grant || quint8(msg.payload[0]) > 3) return false;
         if (m_peerUpdate.reconnecting()) {
-            if (!(msg.payload[0] & 1)) return false;
             m_peerUpdate.m_phase = PeerUpdate::Verifying;
             m_peerUpdate.m_version.clear();
             emit m_peerUpdate.changed();
+            if (m_state != Waiting || m_viewer.phase() != Viewer::Phase::Viewing) return true;
         }
-        m_control = msg.payload[0] & 1;
-        m_audio = msg.payload[0] & 2;
         transition(Viewing);
         return true;
     }
     if ((m_state == Viewing || m_state == Sharing) && msg.type == Type::File)
         return m_transfer.receive(msg.payload);
     if (msg.type >= Type::HostVersion && msg.type <= Type::RestartAck)
-        return m_control && m_socket && lan::supportsPeerUpdate(*m_socket) && m_peerUpdate.receive(msg);
+        return controlAllowed() && m_socket && lan::supportsPeerUpdate(*m_socket) && m_peerUpdate.receive(msg);
     if (m_state == Sharing) {
         if (msg.type == Type::Ping) {
             m_lastPeer = now;
@@ -614,7 +620,7 @@ bool Session::handle(const wire::Message &msg)
             if (!m_displayTimer.isActive()) m_displayTimer.start();
             return true;
         }
-        if (!m_control) return false;
+        if (!m_hostControl) return false;
         // Never interpret a v0.6.1 video limit as permission to change Windows.
         if (msg.type == Type::DesktopMode && m_desktopNegotiated) {
             const auto requested = wire::decodeDisplayLimit(msg.payload);
@@ -663,27 +669,21 @@ bool Session::handle(const wire::Message &msg)
             }
             return true;
         }
-        if (msg.type == Type::Pong && m_pingPending) {
-            m_lastPeer = now;
-            m_latency = int(now - m_pingAt);
-            m_pingPending = false;
-            return true;
-        }
-        if (msg.type == Type::Audio && m_audio && audio::validPacket(msg.payload)) {
+        if (msg.type == Type::Pong) return true;
+        if (msg.type == Type::Audio) {
             if (!m_muted) emit audioReceived(msg.payload);
             return true;
         }
-        if (msg.type == Type::AudioStopped && m_audio) {
-            m_audio = false;
+        if (msg.type == Type::AudioStopped) {
             emit audioChanged();
             return true;
         }
-        if (msg.type == Type::Frame && m_stream.push(now, msg.payload.size(), false)) {
+        if (msg.type == Type::Frame) {
             m_videoBytes += msg.payload.size();
             emit frameReceived(msg.payload);
             return true;
         }
-        if (msg.type == Type::InputBlocked && m_control) {
+        if (msg.type == Type::InputBlocked) {
             inform(tr("Windows 未接受输入。请切回普通窗口。如需操作提升权限的任务管理器，请被控端在首页开启管理员模式后重新连接。"));
             return true;
         }
@@ -717,10 +717,14 @@ void Session::deliverEncoded(const QByteArray &frame)
 
 void Session::frameDecoded()
 {
-    if (m_state != Viewing || !m_stream.ack(m_clock.elapsed())) return;
+    completeFrame(m_viewer.oldestFrame());
+}
+
+void Session::completeFrame(Viewer::FrameId frame)
+{
+    if (m_state != Viewing || !m_viewer.decoded(frame, m_clock.elapsed())) return;
     ++m_frames;
-    send(Type::FrameAck);
-    m_peerUpdate.frameDecoded();
+    if (send(Type::FrameAck)) m_peerUpdate.frameDecoded();
 }
 
 codec::VideoSettings Session::videoSettings() const
@@ -786,7 +790,7 @@ void Session::setBackend(const QString &backend)
 
 void Session::sendAudio(const QByteArray &packet)
 {
-    if (m_state != Sharing || !m_audio || !audio::validPacket(packet)) return;
+    if (m_state != Sharing || !m_hostAudio || !audio::validPacket(packet)) return;
     // A single large video frame can briefly fill Qt's socket buffer. Give
     // audio first use of the next free space, but never replay a long backlog.
     constexpr int slotsAvailable = 3;
@@ -797,7 +801,7 @@ void Session::sendAudio(const QByteArray &packet)
 
 void Session::flushAudio()
 {
-    while (m_state == Sharing && m_audio && !m_pendingAudio.isEmpty()) {
+    while (m_state == Sharing && m_hostAudio && !m_pendingAudio.isEmpty()) {
         if (m_pendingAudio.head().expires <= m_clock.elapsed()) {
             m_pendingAudio.dequeue();
         } else if (queuedBytes() >= m_stream.audioQueueLimit()) {
@@ -810,15 +814,15 @@ void Session::flushAudio()
 
 void Session::setMuted(bool muted)
 {
-    if (m_state != Viewing || !m_audio || m_muted == muted) return;
+    if (m_state != Viewing || !m_viewer.audio() || m_muted == muted) return;
     m_muted = muted;
     emit audioChanged();
 }
 
 void Session::stopAudio()
 {
-    if (m_state != Sharing || !m_audio) return;
-    m_audio = false;
+    if (m_state != Sharing || !m_hostAudio) return;
+    m_hostAudio = false;
     m_audioRetry.stop();
     m_pendingAudio.clear();
     emit audioChanged();
@@ -827,18 +831,18 @@ void Session::stopAudio()
 
 void Session::sendInput(const wire::Input &event)
 {
-    if (m_state == Viewing && m_control && !m_transfer.inputBlocked() && !m_peerUpdate.busy())
+    if (m_state == Viewing && m_viewer.canSendInput(m_transfer.inputBlocked() || m_peerUpdate.busy()))
         send(Type::Input, event.encode());
 }
 
 void Session::releaseInput()
 {
-    if (m_state == Viewing && m_control) send(Type::Release);
+    if (m_state == Viewing && m_viewer.control()) send(Type::Release);
 }
 
 void Session::inputBlocked()
 {
-    if (m_state == Sharing && m_control && m_clock.elapsed() - m_lastWarning > 3000) {
+    if (m_state == Sharing && m_hostControl && m_clock.elapsed() - m_lastWarning > 3000) {
         m_lastWarning = m_clock.elapsed();
         send(Type::InputBlocked);
     }
@@ -855,27 +859,28 @@ void Session::tick()
             emit exitRemainingChanged();
         }
     }
-    if (accountSession() && m_state == Connecting && seconds() >= 35) {
+    const auto timer = m_viewer.tick(now);
+    if (timer == Viewer::Timer::ConnectTimeout && !accountSession()) {
+        lost();
+    } else if (timer == Viewer::Timer::ConnectTimeout || (m_state == Connecting
+               && m_account.m_host && now - m_since >= Viewer::RouteMs)) {
         finish(tr("自动连接超时，请稍后再试。"));
     } else if (m_state == Listening && !remaining()) {
         finish(tr("连接码已过期，共享已关闭。"));
-    } else if (((m_state == Listening && m_route != Reply) || m_state == Connecting || m_state == Registering) && m_socket
-               && now - m_handshakeAt > HandshakeMs) {
+    } else if (((m_state == Listening && m_route != Reply) || m_state == Registering) && m_socket
+               && now - m_handshakeAt > Viewer::HandshakeMs) {
         lost();
     } else if (m_state == Authorizing && !remaining()) {
         reject();
-    } else if (m_state == Waiting && seconds() > ConsentSeconds + 5) {
+    } else if (timer == Viewer::Timer::WaitTimeout) {
         finish(tr("等待确认超时，已断开。"));
     } else if (m_state == Sharing || m_state == Viewing) {
-        if (now - m_lastPeer > LivenessMs || m_stream.stalled(now)) {
+        if (timer == Viewer::Timer::Unresponsive || (m_state == Sharing &&
+            (now - m_lastPeer > sr::session::LivenessMs || m_stream.stalled(now)))) {
             finish(tr("网络或画面响应超时，已断开。"));
             return;
         }
-        if (m_state == Viewing && !m_pingPending && now - m_pingAt >= 2000) {
-            m_pingAt = now;
-            m_pingPending = true;
-            if (!send(Type::Ping)) return;
-        }
+        if (timer == Viewer::Timer::Ping && !send(Type::Ping)) return;
         if (now - m_sampleAt >= 1000) {
             if (m_state == Sharing) m_stream.sample(now, queuedBytes(), now - m_sampleAt);
             m_throughput = int(8 * m_videoBytes / (now - m_sampleAt));

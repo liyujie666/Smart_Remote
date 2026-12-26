@@ -49,7 +49,7 @@ try {
     $env:QT_FORCE_STDERR_LOGGING = '1'
     $env:SR_TEST_RELEASE_DIR = $null
     $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=ON',
-        "-DFFMPEG_ROOT=$FfmpegRoot", '-DRELAY_ONLY=OFF',
+        "-DFFMPEG_ROOT=$FfmpegRoot", '-DSR_PRODUCT=desktop', '-DRELAY_ONLY=OFF',
         "-DOPENSSL_ROOT_DIR=$OpenSslBin\..", "-DOPENSSL_INCLUDE_DIR:PATH=$OpenSslBin\..\include",
         '-ULIB_EAY', '-USSL_EAY', '-UOPENSSL_CRYPTO_LIBRARY',
         "-DCMAKE_PREFIX_PATH=$QtRoot", "-DCMAKE_CXX_COMPILER=$compiler\bin\g++.exe")

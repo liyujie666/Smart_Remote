@@ -361,10 +361,11 @@ void Bridge::capture()
 void Bridge::decode(const QByteArray &packet)
 {
     const auto hardware = m_session.videoSettings().hardware;
-    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware] {
+    const auto frame = m_session.m_viewer.latestFrame();
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware, frame] {
         const auto image = m_worker->decoder.decode(packet, hardware);
         const auto codec = m_worker->decoder.backend();
-        QMetaObject::invokeMethod(this, [this, generation, image, codec] {
+        QMetaObject::invokeMethod(this, [this, generation, image, codec, frame] {
             if (generation != m_generation) return;
             if (image.isNull()) {
                 m_session.finish(tr("收到无法解码的画面，已断开。"));
@@ -372,7 +373,7 @@ void Bridge::decode(const QByteArray &packet)
             }
             m_session.setBackend(codec);
             m_view.present(image);
-            m_session.frameDecoded();
+            m_session.completeFrame(frame);
         });
     });
 }

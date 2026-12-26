@@ -1,3 +1,7 @@
+add_executable(core_viewer_tests viewer_tests.cpp)
+target_link_libraries(core_viewer_tests PRIVATE sr_session)
+add_test(NAME core_viewer_tests COMMAND core_viewer_tests)
+
 add_executable(core_stream_tests stream_tests.cpp)
 target_link_libraries(core_stream_tests PRIVATE sr_session)
 add_test(NAME core_stream_tests COMMAND core_stream_tests)

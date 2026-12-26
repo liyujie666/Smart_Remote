@@ -15,6 +15,13 @@ void write16(Byte *out, std::uint16_t value)
     out[1] = Byte(value);
 }
 
+bool validDisplay(DisplaySize size)
+{
+    return size == DisplaySize{} || (size.width >= 64 && size.height >= 64
+        && size.width <= 16384 && size.height <= 16384);
+}
+}
+
 bool validSize(Type type, std::size_t size)
 {
     switch (type) {
@@ -41,13 +48,6 @@ bool validSize(Type type, std::size_t size)
     case Type::InputBlocked: return size == 0;
     }
     return false;
-}
-
-bool validDisplay(DisplaySize size)
-{
-    return size == DisplaySize{} || (size.width >= 64 && size.height >= 64
-        && size.width <= 16384 && size.height <= 16384);
-}
 }
 
 std::optional<Header> encodeHeader(Type type, std::size_t length)

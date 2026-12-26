@@ -33,6 +33,7 @@ struct Message {
 // The caller owns the storage. Only Ready advances the span. Consume the
 // borrowed payload before compacting or reallocating the receive buffer.
 Result take(Bytes &buffer, Message &out);
+bool validSize(Type type, std::size_t size);
 std::optional<Header> encodeHeader(Type type, std::size_t length);
 
 struct DisplaySize {
