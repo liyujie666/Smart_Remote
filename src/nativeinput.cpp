@@ -5,6 +5,20 @@
 
 using wire::Input;
 namespace {
+constexpr int LocalMouseIdleMs = 500;
+constexpr ULONG RemoteMouseTag = 0x53524d53; // SRMS, also fits RAWMOUSE::ulExtraInformation
+constexpr struct {
+    USHORT down, up;
+    int vk;
+    quint8 code;
+} MouseButtons[] = {
+    {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP, VK_LBUTTON, 1},
+    {RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, VK_RBUTTON, 2},
+    {RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP, VK_MBUTTON, 3},
+    {RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, VK_XBUTTON1, 0},
+    {RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP, VK_XBUTTON2, 0},
+};
+
 bool sendNative(const Input &in, bool position = false)
 {
     // SendInput inserts the batch without interleaving local or injected input.
@@ -14,6 +28,7 @@ bool sendNative(const Input &in, bool position = false)
         items[0].mi.dx = in.x;
         items[0].mi.dy = in.y;
         items[0].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+        items[0].mi.dwExtraInfo = RemoteMouseTag;
     }
     auto &item = items[position ? 1 : 0];
     if (in.action == Input::KeyDown || in.action == Input::KeyUp) {
@@ -24,6 +39,7 @@ bool sendNative(const Input &in, bool position = false)
         if (in.action == Input::KeyUp) item.ki.dwFlags |= KEYEVENTF_KEYUP;
     } else {
         item.type = INPUT_MOUSE;
+        item.mi.dwExtraInfo = RemoteMouseTag;
         if (in.action == Input::Move) {
             item.mi.dx = in.x;
             item.mi.dy = in.y;
@@ -186,8 +202,50 @@ bool NativeInput::retryReleases()
     return m_pendingUps.isEmpty();
 }
 
-NativeInput::PanelAction NativeInput::panelAction(const Input &in) const
+void NativeInput::observeMouse(const RAWMOUSE &mouse)
 {
+    if (mouse.ulExtraInformation == RemoteMouseTag) return;
+    const auto flags = mouse.usButtonFlags;
+    if (!flags && !mouse.lLastX && !mouse.lLastY && !(mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) return;
+
+    m_localMouseUntil.setRemainingTime(LocalMouseIdleMs, Qt::PreciseTimer);
+    for (const auto &button : MouseButtons) {
+        if (!(flags & (button.down | button.up))) continue;
+        if (flags & button.down) m_localButtons |= button.down;
+        if (flags & button.up) m_localButtons &= ~button.down;
+        // Windows has one shared button state. The physical press/release
+        // takes ownership, so a synthetic up here would break a local drag.
+        m_buttons.remove(button.code);
+        m_pendingUps.remove(button.code);
+    }
+    // Cancel remote caption actions and end other remote drags in place,
+    // even if the viewer never sends another packet. Leave the keyboard alone.
+    releaseMouse();
+}
+
+void NativeInput::resetLocalMouse()
+{
+    m_localMouseUntil = {};
+    m_localButtons = 0;
+}
+
+bool NativeInput::yieldToLocalMouse(const Input &in)
+{
+    if (in.action == Input::KeyDown || in.action == Input::KeyUp) return false;
+    if (!m_localMouseUntil.hasExpired()) return true;
+    if (m_native && m_localButtons) {
+        // Recover from a missing raw up (e.g. an unplugged mouse). Only
+        // inspect buttons previously pressed locally, never a remote down.
+        for (const auto &button : MouseButtons)
+            if ((m_localButtons & button.down) && !(GetAsyncKeyState(button.vk) & 0x8000))
+                m_localButtons &= ~button.down;
+    }
+    return m_localButtons != 0;
+}
+
+NativeInput::PanelAction NativeInput::panelAction(const Input &in)
+{
+    if (yieldToLocalMouse(in)) return PanelAction::Ignore;
     // Releases are paired with previously accepted presses by apply(). Never
     // strand a drag or modifier just because the pointer crossed our window.
     if (in.action == Input::Move || in.action == Input::Up || in.action == Input::KeyUp)
@@ -213,6 +271,8 @@ NativeInput::PanelAction NativeInput::panelAction(const Input &in) const
 
 bool NativeInput::apply(const Input &in)
 {
+    // A dropped mouse event is intentional, not a Windows permission error.
+    if (yieldToLocalMouse(in)) return true;
     if (in.action == Input::KeyDown || in.action == Input::KeyUp) {
         const auto key = quint16(in.code | (in.value << 8));
         if (in.action == Input::KeyUp && !m_keys.contains(key)) return true;
@@ -267,14 +327,19 @@ bool NativeInput::apply(const Input &in)
     return positioned && sent;
 }
 
-void NativeInput::release()
+void NativeInput::releaseMouse()
 {
     m_framePress = {};
+    m_pendingUps.unite(m_buttons);
+    m_buttons.clear();
+    retryReleases();
+}
+
+void NativeInput::release()
+{
     // Never release keys or buttons for which this session didn't send a down.
     for (auto k : std::as_const(m_keys))
         m_send({Input::KeyUp, quint8(k), 0, 0, qint16(k >> 8)});
-    m_pendingUps.unite(m_buttons);
-    retryReleases();
     m_keys.clear();
-    m_buttons.clear();
+    releaseMouse();
 }

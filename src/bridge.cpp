@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QQuickWindow>
 #include <windows.h>
+#include <hidusage.h>
 #include <wtsapi32.h>
 
 namespace {
@@ -94,6 +95,7 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
 
 Bridge::~Bridge()
 {
+    watchLocalMouse(false);
     if (auto timer = m_precision.handle()) {
         m_precision.setEnabled(false);
         m_precision.setHandle(nullptr);
@@ -109,9 +111,34 @@ Bridge::~Bridge()
     m_thread.wait();
 }
 
+void Bridge::watchLocalMouse(bool enable)
+{
+    if (m_watchMouse == enable) return;
+    // Keep receiving device input when another app has focus or we are in
+    // the tray. Do not suppress the normal Windows mouse messages.
+    const RAWINPUTDEVICE mouse{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE,
+        DWORD(enable ? RIDEV_INPUTSINK : RIDEV_REMOVE),
+        enable ? reinterpret_cast<HWND>(m_window.winId()) : nullptr};
+    if (!RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) && enable) {
+        m_session.inform(tr("无法检测本机鼠标活动，双方同时操作时可能出现光标抖动。"));
+        return;
+    }
+    m_watchMouse = enable;
+    m_input.resetLocalMouse();
+}
+
 bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *result)
 {
     const auto *msg = static_cast<MSG *>(message);
+    if (msg->message == WM_INPUT && m_watchMouse) {
+        RAWINPUT input{};
+        UINT size = sizeof(input);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam), RID_INPUT, &input,
+                            &size, sizeof(RAWINPUTHEADER)) == sizeof(input)
+            && input.header.dwType == RIM_TYPEMOUSE)
+            m_input.observeMouse(input.data.mouse);
+        return false; // Let Windows clean up foreground WM_INPUT messages.
+    }
     if (msg->message == WM_HOTKEY && msg->wParam == StopId && m_hotkey) {
         m_session.stop();
         if (result) *result = 0;
@@ -149,6 +176,7 @@ void Bridge::changed()
         CancelWaitableTimer(timer);
     }
     m_input.release();
+    watchLocalMouse(!m_worker->grab && m_session.state() == Session::Sharing && m_session.controlAllowed());
     // A failed restoration from the last connection must also be retried
     // when a new connection arrives before the retry timer has fired.
     restoreDesktop(3);

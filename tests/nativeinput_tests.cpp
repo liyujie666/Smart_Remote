@@ -75,11 +75,99 @@ private slots:
     void init()
     {
         sink.release();
+        sink.resetLocalMouse();
         injected.clear();
         changes.clear();
         target = normal;
         SetWindowLongPtrW(normal, GWLP_USERDATA, 0);
         SetWindowPos(normal, nullptr, 50, 50, 400, 300, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void localMoveInterruptsRemoteDrag()
+    {
+        target = nullptr;
+        QVERIFY(sink.apply({Input::KeyDown, VK_CONTROL}));
+        QVERIFY(sink.apply({Input::Down, 1, 300, 400}));
+        injected.clear();
+        RAWMOUSE local{};
+        local.lLastX = 1;
+        sink.observeMouse(local);
+        // Release at the current cursor, without positioning or lifting Ctrl.
+        QCOMPARE(injected, (QList<Input>{{Input::Up, 1}}));
+        injected.clear();
+        for (int i = 0; i < 100; ++i) {
+            sink.observeMouse(local);
+            QVERIFY(sink.apply({Input::Move, 0, quint16(i), 1000}));
+        }
+        QVERIFY(sink.apply({Input::Up, 1, 300, 400}));
+        QVERIFY(sink.apply({Input::Wheel, 0, 500, 900, 120}));
+        QVERIFY(sink.apply({Input::Down, 2, 10, 20}));
+        QVERIFY(sink.apply({Input::Up, 2, 10, 20}));
+        QVERIFY(injected.isEmpty());
+        QVERIFY(sink.apply({Input::KeyUp, VK_CONTROL}));
+        QVERIFY(sink.apply({Input::KeyDown, 'A'}));
+        QVERIFY(sink.apply({Input::KeyUp, 'A'}));
+        QCOMPARE(injected, (QList<Input>{{Input::KeyUp, VK_CONTROL}, {Input::KeyDown, 'A'},
+                                         {Input::KeyUp, 'A'}}));
+    }
+
+    void localHoldAndIdleResume()
+    {
+        target = nullptr;
+        QVERIFY(sink.apply({Input::Down, 1, 100, 200}));
+        injected.clear();
+        RAWMOUSE local{};
+        local.usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN;
+        sink.observeMouse(local);
+        sink.release(); // Viewer lost focus. Don't release a physical button.
+        local.usButtonFlags = RI_MOUSE_RIGHT_BUTTON_UP;
+        sink.observeMouse(local);
+        QTest::qWait(550);
+        QVERIFY(sink.apply({Input::Move, 0, 700, 800}));
+        QVERIFY(injected.isEmpty()); // Local left button is still down.
+        local.usButtonFlags = RI_MOUSE_LEFT_BUTTON_UP;
+        sink.observeMouse(local);
+        QVERIFY(sink.apply({Input::Down, 1, 700, 800}));
+        QVERIFY(injected.isEmpty());
+        QTest::qWait(550);
+        QVERIFY(sink.apply({Input::Up, 1, 700, 800}));
+        QVERIFY(injected.isEmpty()); // No delayed click or positioning move.
+        QVERIFY(sink.apply({Input::Down, 1, 400, 500}));
+        QVERIFY(sink.apply({Input::Up, 1, 400, 500}));
+        QCOMPARE(injected, (QList<Input>{{Input::Move, 0, 400, 500}, {Input::Down, 1, 400, 500},
+                                         {Input::Move, 0, 400, 500}, {Input::Up, 1, 400, 500}}));
+    }
+
+    void localWheelCancelsCaptionAndProtectsPanel()
+    {
+        SetWindowLongPtrW(normal, GWLP_USERDATA, HTCLOSE);
+        QVERIFY(sink.apply({Input::Down, 1}));
+        RAWMOUSE local{};
+        local.usButtonFlags = RI_MOUSE_WHEEL;
+        sink.observeMouse(local);
+        QCOMPARE(sink.panelAction({Input::Down, 1}), NativeInput::PanelAction::Ignore);
+        sink.resetLocalMouse();
+        QVERIFY(sink.apply({Input::Up, 1}));
+        QVERIFY(changes.isEmpty());
+        QVERIFY(injected.isEmpty());
+        QCOMPARE(sink.panelAction({Input::Down, 1}), NativeInput::PanelAction::Forward);
+    }
+
+    void ignoreEmptyAndInjectedMouseReports()
+    {
+        RAWMOUSE mouse{};
+        sink.observeMouse(mouse);
+        mouse.ulExtraInformation = 0x53524d53; // Smart Remote SendInput tag
+        mouse.usFlags = MOUSE_MOVE_ABSOLUTE;
+        mouse.usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN;
+        sink.observeMouse(mouse);
+        QVERIFY(sink.apply({Input::Move, 0, 200, 300}));
+        QCOMPARE(injected.size(), 1);
+        mouse.ulExtraInformation = 0;
+        mouse.usButtonFlags = 0;
+        sink.observeMouse(mouse); // Absolute motion to the top-left pixel.
+        QVERIFY(sink.apply({Input::Move, 0, 400, 500}));
+        QCOMPARE(injected.size(), 1);
     }
 
     void captionCommands()

@@ -28,6 +28,7 @@
 #include <memory>
 #include <vector>
 #include <windows.h>
+#include <hidusage.h>
 
 using wire::Input;
 class UiTests final : public QObject {
@@ -153,6 +154,43 @@ private slots:
         QVERIFY(source.backend() != DesktopCapture::Backend::Unavailable);
         qInfo() << "Native capture initialized:"
                 << (source.backend() == DesktopCapture::Backend::Dxgi ? "DXGI" : "GDI");
+    }
+
+    void windowsMouseRegistration()
+    {
+        if (!qEnvironmentVariableIsSet("SR_TEST_WINDOW_DESKTOP")
+            || QGuiApplication::platformName() != "windows") QSKIP("Requires an isolated Windows desktop");
+        QQuickWindow window;
+        const auto hwnd = reinterpret_cast<HWND>(window.winId());
+        const auto registered = [hwnd] {
+            RAWINPUTDEVICE devices[16]{};
+            UINT count = UINT(std::size(devices));
+            if (GetRegisteredRawInputDevices(devices, &count, sizeof(RAWINPUTDEVICE)) == UINT(-1))
+                return -1;
+            for (UINT i = 0; i < count; ++i) {
+                const auto &device = devices[i];
+                if (device.usUsagePage == HID_USAGE_PAGE_GENERIC && device.usUsage == HID_USAGE_GENERIC_MOUSE)
+                    return device.hwndTarget == hwnd && device.dwFlags == RIDEV_INPUTSINK ? 1 : -1;
+            }
+            return 0;
+        };
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        DesktopView view;
+        Bridge bridge(host, view, window, {}, [](const Input &) { return false; });
+        for (bool control : {false, true}) {
+            host.host("127.0.0.1");
+            Session viewer(loop, host.listeningPort());
+            viewer.join("127.0.0.1", host.code());
+            QTRY_COMPARE(host.state(), Session::Authorizing);
+            QCOMPARE(registered(), 0);
+            host.approve(control);
+            QCOMPARE(host.state(), Session::Sharing);
+            QCOMPARE(registered(), int(control));
+            // Stop synchronously before the first capture timer can run.
+            host.stop();
+            QCOMPARE(registered(), 0);
+        }
     }
 
     void windowsClientCaption()

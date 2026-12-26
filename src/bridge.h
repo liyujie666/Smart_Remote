@@ -26,6 +26,7 @@ public:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
 private:
     void changed();
+    void watchLocalMouse(bool enable);
     void switchDesktop(QSize pixels, int retries = 3);
     void restoreDesktop(int attempts);
     void capture();
@@ -52,4 +53,5 @@ private:
     bool m_waitingForSlot = false;
     bool m_hotkey = false;
     bool m_watchLock = false;
+    bool m_watchMouse = false;
 };
