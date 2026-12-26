@@ -290,7 +290,7 @@ Windows 会限制普通程序向更高权限的窗口发送输入。若任务管
 
 ## 技术架构
 
-`SmartRemote.exe` 同时实现共享和控制两种角色。`Session` 管理连接状态与权限，`Bridge` 连接 Qt Quick 界面、媒体线程和 Windows 输入接口。双方共用一条 TLS 字节流传输视频、音频、输入、帧确认和文件消息。账号模式由 [Directory](src/directory.cpp) 和 [Account](src/account.cpp) 协调连接，[CallRoute](src/callroute.cpp) 按顺序选择 TCP、[UDP 打洞](src/punch.cpp) 或中继。[Profiles](src/profiles.cpp) 负责本机身份和信任记录。下图为手动邀请流程。
+`SmartRemote.exe` 同时实现共享和控制两种角色。[sr_wire](sdk/wire/include/sr/wire.h) 处理 SR/2 报文，[sr_session](sdk/session/include/sr/viewer.h) 管理主控权限、心跳和[流控](sdk/session/include/sr/stream_control.h)。`Session` 负责 Windows 连接、被控授权和界面状态，`Bridge` 连接 Qt Quick 界面、媒体线程和 Windows 输入接口。双方共用一条 TLS 字节流传输视频、音频、输入、帧确认和文件消息。账号模式由 [Directory](src/directory.cpp) 和 [Account](src/account.cpp) 协调连接，[CallRoute](src/callroute.cpp) 按顺序选择 TCP、[UDP 打洞](src/punch.cpp) 或中继。[Profiles](src/profiles.cpp) 负责本机身份和信任记录。下图为手动邀请流程。
 
 ```mermaid
 sequenceDiagram
@@ -390,7 +390,15 @@ cmake --build build-relay --parallel
 
 ## 构建与验证
 
-客户端使用 Qt 6.9.1 MinGW x64、Qt Quick Controls Basic、Qt Quick Dialogs、Network、Test、MinGW 13.1、CMake 3.24+、Ninja、FFmpeg 7.1 的开发文件及 OpenSSL 3 x64。默认路径见 [`build.ps1`](build.ps1)，可传入 `-QtRoot`、`-Tools`、`-FfmpegRoot`、`-OpenSslBin`、`-VcRuntimeBin`。`FfmpegRoot` 下需要 `include` 和 `lib`。便携包使用 Qt 套件 `bin` 目录内的 FFmpeg 运行库。
+只验证协议、流控和主控状态时，用 CMake 3.22+ 和 C++20 编译器即可。此配置只生成静态库及测试，不启动客户端或 Hub。详见 [M1 验收与构建说明](docs/m1-core.md)。
+
+```sh
+cmake -S . -B build-core -DSR_PRODUCT=core -DBUILD_TESTING=ON
+cmake --build build-core --parallel
+ctest --test-dir build-core --output-on-failure
+```
+
+Windows 客户端使用 Qt 6.9.1 MinGW x64、Qt Quick Controls Basic、Qt Quick Dialogs、Network、Test、MinGW 13.1、CMake 3.24+、Ninja、FFmpeg 7.1 的开发文件及 OpenSSL 3 x64。默认路径见 [`build.ps1`](build.ps1)，可传入 `-QtRoot`、`-Tools`、`-FfmpegRoot`、`-OpenSslBin`、`-VcRuntimeBin`。`FfmpegRoot` 下需要 `include` 和 `lib`。便携包使用 Qt 套件 `bin` 目录内的 FFmpeg 运行库。
 
 在项目根目录打开 PowerShell，根据需要选择一条命令。
 
@@ -402,7 +410,7 @@ cmake --build build-relay --parallel
 .\build.ps1 -Package
 ```
 
-两种方式均构建 Release 并通过 CTest 运行 [14 组自动化测试](tests/)。OpenSSL 目录需要配套的头文件和导入库。加 `-Package` 后，脚本会在精简的 PATH 下自检，并在 `dist` 生成客户端、服务端和源码三个 ZIP。也可传入 `-PackageDir` 指定其他输出目录。打包使用独立暂存目录。
+两种方式均构建 Release 并通过 CTest 运行 [19 组自动化测试](tests/)。OpenSSL 目录需要配套的头文件和导入库。加 `-Package` 后，脚本会在精简的 PATH 下自检，并在 `dist` 生成客户端、服务端和源码三个 ZIP。也可传入 `-PackageDir` 指定其他输出目录。打包使用独立暂存目录。
 
 发布者使用 `.\build.ps1 -Installer` 额外生成离线安装包、小更新包和签名清单。[发布步骤](release/README.md)列出了工具、密钥、验证方法和 GitHub 发布命令。
 

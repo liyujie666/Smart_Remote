@@ -91,7 +91,7 @@ $env:QT_QUICK_BACKEND = "software"
 
 当前分支通过 16/16 个 Windows CTest 套件，其中新增 `sr2_wire_tests` 和 `sr2_interop_tests`。用本地 v0.11.0 签名包复测的 3 个套件也通过。默认和补测分别有 25、6 条 Qt Test 跳过项，范围与前述基线一致。新增测试均无跳过。关闭 `BUILD_TESTING` 后不生成两个新目标。
 
-实测范围限于 Windows 本机回环和发布源码编译的测试进程。未运行两个正式安装版 GUI，未操作真实键鼠、执行 UAC 提权或连接线上 Hub。公网 NAT、Linux Hub 迁移、Android 真机和 M1 独立核心库构建仍待分别验收。
+实测范围限于 Windows 本机回环和发布源码编译的测试进程。未运行两个正式安装版 GUI，未操作真实键鼠、执行 UAC 提权或连接线上 Hub。本节记录 M0 当时的验证范围。Linux Hub 迁移和独立构建的后续结果见 [M1 验收](m1-core.md)。公网 NAT、Android 真机仍待单独验收。
 
 ## 开发版授权迁移回归
 
