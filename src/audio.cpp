@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "protocol.h"
 #include <QScopeGuard>
 #include <QThread>
 #include <QtEndian>
@@ -36,7 +37,8 @@ constexpr int Step[] = {
     18500, 20350, 22385, 24623, 27086, 29794, 32767
 };
 constexpr int Adjust[] = {-1, -1, -1, -1, 2, 4, 6, 8};
-constexpr int MaxIndex = int(std::size(Step)) - 1;
+constexpr int MaxIndex = sr::wire::MaxAudioIndex;
+static_assert(std::size(Step) == MaxIndex + 1);
 
 struct Predictor {
     int value = 0, index = 0;
@@ -86,7 +88,7 @@ QByteArray audio::encode(const PcmBlock &pcm)
 
 bool audio::validPacket(QByteArrayView packet)
 {
-    return packet.size() == PacketBytes && quint8(packet[2]) <= MaxIndex && quint8(packet[5]) <= MaxIndex;
+    return sr::wire::validAudio(wire::bytes(packet));
 }
 
 bool audio::decode(QByteArrayView packet, PcmBlock &pcm)

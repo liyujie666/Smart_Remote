@@ -418,7 +418,7 @@ void Session::approve(bool control, bool audio, bool trust, bool trustAdmin)
 
 void Session::grant(bool control, bool audio)
 {
-    if (!send(Type::Grant, QByteArray(1, char((control ? 1 : 0) | (audio ? 2 : 0))))) return;
+    if (!send(Type::Grant, QByteArray(1, char(sr::wire::encodeGrant({control, audio}))))) return;
     m_control = control;
     m_audio = audio;
     transition(Sharing);
@@ -560,8 +560,8 @@ void Session::receive()
             wire::Message msg{};
             auto r = wire::take(m_buffer, msg);
             if (r == wire::Result::NeedMore) {
-                if ((m_state != Viewing && m_state != Sharing && m_buffer.size() > 8)
-                    || (m_state == Sharing && m_buffer.size() > wire::HeaderSize + 16393))
+                if ((m_state != Viewing && m_state != Sharing && m_buffer.size() > wire::HeaderSize)
+                    || (m_state == Sharing && m_buffer.size() > wire::HeaderSize + sr::wire::MaxFile))
                     finish(tr("收到无效消息，已断开。"));
                 break;
             }

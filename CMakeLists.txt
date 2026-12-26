@@ -128,7 +128,7 @@ target_compile_definitions(remote_core PRIVATE SMART_REMOTE_VERSION="${PROJECT_V
                                                SMART_REMOTE_PIN="${SMART_REMOTE_PIN}")
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
-target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
+target_link_libraries(remote_core PUBLIC sr_wire remote_route Qt6::Gui Qt6::Network
     PRIVATE Qt6::Concurrent ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB}
     ole32 uuid mfuuid strmiids crypt32 bcrypt user32 OpenSSL::Crypto)
 
