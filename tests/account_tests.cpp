@@ -429,6 +429,82 @@ private slots:
         connectAndStop(second, first);
     }
 
+    void legacyConsent_data()
+    {
+        QTest::addColumn<bool>("keepOther");
+        QTest::addColumn<QJsonValue>("preference");
+        QTest::addColumn<bool>("allow");
+        QTest::newRow("last-grant-deleted") << false << QJsonValue(QJsonValue::Undefined) << false;
+        QTest::newRow("other-grant-remains") << true << QJsonValue(QJsonValue::Undefined) << false;
+        QTest::newRow("explicit-enabled") << true << QJsonValue(true) << true;
+        QTest::newRow("explicit-disabled") << true << QJsonValue(false) << false;
+        QTest::newRow("malformed") << false << QJsonValue("true") << false;
+    }
+
+    void legacyConsent()
+    {
+        QFETCH(bool, keepOther);
+        QFETCH(QJsonValue, preference);
+        QFETCH(bool, allow);
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("host.dat");
+        const QString pin(64, 'a'), other(64, 'b'), deleted(64, 'c');
+        const auto key = relay::nonce();
+        const QJsonObject grant{{"name", "saved"}, {"pub", QString::fromLatin1(key.toHex())},
+                                 {"administrator", true}};
+        QJsonObject grants;
+        if (keepOther) grants[pin + "/lab"] = QJsonObject{{other, grant}};
+        const QJsonObject settings{{"user", "lab"}, {"loginTicket", QString(64, 'f')}};
+        QJsonObject old{{"seed", QString::fromLatin1(relay::nonce().toHex())},
+                        {"grants", grants}, {"settings", settings}};
+        old.insert("allowSameAccountControl", preference);
+        const auto bytes = protectUserData(QJsonDocument(old).toJson(), true);
+        QVERIFY(!bytes.isEmpty());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), bytes.size());
+        file.close();
+
+        Profiles profile(path);
+        QCOMPARE(profile.allowSameAccountControl(), allow); // before sign-in
+        QVERIFY(profile.select(pin, "lab"));
+        const auto id = profile.id();
+        QVERIFY(!profile.trusted(deleted));
+        QCOMPARE(profile.trusted(other, key, true), keepOther);
+        QCOMPARE(profile.grants(false).size(), int(keepOther));
+        QVERIFY(profile.setDevicePinned(other, true)); // unrelated locked write
+        Profiles reopened(path);
+        QVERIFY(reopened.select(pin, "lab"));
+        QCOMPARE(reopened.allowSameAccountControl(), allow);
+        QCOMPARE(reopened.id(), id);
+        QCOMPARE(reopened.settings(), settings);
+        QCOMPARE(reopened.trusted(other, key, true), keepOther);
+        QVERIFY(reopened.select(pin, "elsewhere"));
+        QVERIFY(!reopened.trusted(other));
+        QCOMPARE(reopened.allowSameAccountControl(), allow);
+        QVERIFY(reopened.setAllowSameAccountControl(true));
+        QVERIFY(Profiles(path).allowSameAccountControl());
+    }
+
+    void firstTrustChangeKeepsDefault()
+    {
+        QTemporaryDir tmp;
+        const QString pin(64, 'a'), peer(64, 'd');
+        for (bool grant : {false, true}) {
+            const auto path = tmp.filePath(grant ? "grant.dat" : "revoke.dat");
+            Profiles profile(path);
+            QVERIFY(profile.select(pin, "lab"));
+            QVERIFY(profile.allowSameAccountControl());
+            if (grant) QVERIFY(profile.grant(peer, "laptop", relay::nonce(), false));
+            else QVERIFY(profile.revoke(peer, false));
+            Profiles reopened(path);
+            QVERIFY(reopened.select(pin, "lab"));
+            QVERIFY(reopened.allowSameAccountControl());
+            QCOMPARE(reopened.trusted(peer), grant);
+            QCOMPARE(reopened.requiresConfirmation(peer), !grant);
+        }
+    }
+
     void sameAccountPreferenceAndRevocation()
     {
         Hub hub;
