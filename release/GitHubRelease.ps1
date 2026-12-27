@@ -35,6 +35,18 @@ function Publish-RemoteRelease {
         return $item
     }
 
+    function Wait-ReleaseReadback([string]$Asset, [switch]$Public) {
+        # The REST listing may lag a successful create/upload/edit. Repeat GET
+        # only. A conflicting tag, digest or commit still fails immediately.
+        foreach ($delay in 0, 1, 2, 4, 6) {
+            if ($delay) { Start-Sleep -Seconds $delay }
+            $snapshot = Get-MatchingRelease
+            if (!$snapshot -or ($Public -and $snapshot.draft)) { continue }
+            if ($Asset -and $snapshot.assets.name -cnotcontains $Asset) { continue }
+            return $snapshot
+        }
+    }
+
     function Assert-PublishedTag {
         $published = gh api "repos/$Repo/commits/$Tag" --jq '.sha'
         if ($LASTEXITCODE -ne 0 -or $published -cne $Commit) { throw "GitHub tag $Tag does not match this build." }
@@ -61,14 +73,14 @@ function Publish-RemoteRelease {
         if (!$item) {
             $flags = @(if ($android) { '--prerelease' })
             gh release create $Tag --repo $Repo --target $Commit --draft --title $title --notes-file $NotesPath @flags
-            $item = Get-MatchingRelease
+            $item = Wait-ReleaseReadback
             if (!$item -or !$item.draft) { throw "Cannot create draft for $Tag." }
         }
         foreach ($name in $Files.Keys) {
             if ($item.assets.name -ccontains $name) { continue }
             gh release upload $Tag "$Dir\$name" --repo $Repo
             # Even if an upload response was lost, trust only the server digest.
-            $item = Get-MatchingRelease
+            $item = Wait-ReleaseReadback -Asset $name
             if (!$item -or !$item.draft -or $item.assets.name -cnotcontains $name) {
                 throw "Upload incomplete: $name. Retry -Publish with the same build."
             }
@@ -86,7 +98,7 @@ function Publish-RemoteRelease {
         $flags = @(if ($android) { '--prerelease'; '--latest=false' } else { '--latest' })
         gh release edit $Tag --repo $Repo --target $Commit --draft=false @flags
         if ($LASTEXITCODE -ne 0) { throw 'GitHub publication unconfirmed. Retry -Publish with the same build.' }
-        $item = Get-MatchingRelease
+        $item = Wait-ReleaseReadback -Public
         if (!$item -or $item.draft) { throw 'GitHub release not public. Retry with the same build.' }
         Assert-PublishedTag
     }

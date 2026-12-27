@@ -64,6 +64,15 @@
 
 支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
+从 Windows v0.12.5 升级到 v0.12.6 时，随附的第三方许可说明有变动，更新器会选择约 24.1 MiB 的完整安装包。安装前请退出其他 Smart Remote 实例，包括托盘中的实例。Android 0.3.6-m5 安装包约 19.9 MiB，可覆盖安装在原发行版上。
+
+上表中两个安装包的 SHA-256 如下。
+
+```text
+dc29bfad48e7ed19eb5f7a9d2b9fe636da790dc6d85ed8da7efcd90e06ed1a8f  SmartRemote-Setup-x64.exe
+291751ac0771ee096f6c5142b45a106759a2aef042ca4765e4c206e74d724a1f  SmartRemote-Android-0.3.6-m5.apk
+```
+
 ### 安卓安装与使用
 
 在要控制的电脑上安装并打开 Windows 客户端。在手机上下载上表中的 APK，打开文件并按系统提示安装。支持应用内更新的版本可在登录页或「我的 → 检查更新」查看新版。默认在前台空闲时自动检查，支持关闭。下载后还会核对包名、版本和发行签名。按 Android 系统提示允许此来源安装应用，返回后点击「安装更新」并确认。
@@ -93,7 +102,7 @@
 3. **检查更新**。启动约 3 秒后及运行期间每 6 小时在空闲时检查更新。在「设置 → 检查更新」可手动检查或关闭自动检查。默认管理员模式下如发现更新，选择「切换到普通模式」，退出本次登录后将重新检查更新。发现新版时点击版本提示，阅读说明与大小，选择「下载更新」。下载校验完成后，点击「退出并安装」打开安装向导。可以取消下载或稍后再说，开始远控会话时会关闭更新窗口并取消尚未完成的更新。
 4. **下载量**。已安装的运行库与新版一致时只下载客户端更新包，可跨版本更新。运行库变化或使用便携版时下载完整安装包。小包不能用于首次安装。
 
-客户端使用内置公钥验证更新清单，并核对安装文件的长度和 SHA-256。首次下载请在下载目录运行 `Get-FileHash .\SmartRemote-Setup-x64.exe`，与对应版本的[官方发布页](https://github.com/liyujie666/Smart_Remote/releases)上的 SHA-256 比对。安装包未使用 Windows Authenticode 证书签名，可能出现 [SmartScreen 提示](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)。来源不明或校验不符时请勿运行。
+客户端使用内置公钥验证更新清单，并核对安装文件的长度和 SHA-256。首次下载请在下载目录运行 `Get-FileHash .\SmartRemote-Setup-x64.exe`，与上方对应版本或[官方发布页](https://github.com/liyujie666/Smart_Remote/releases)上的 SHA-256 比对。安装包未使用 Windows Authenticode 证书签名，可能出现 [SmartScreen 提示](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)。来源不明或校验不符时请勿运行。
 
 | [其他发布文件](https://github.com/liyujie666/Smart_Remote/releases/latest) | 用途 |
 | --- | --- |

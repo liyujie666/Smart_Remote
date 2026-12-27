@@ -7,6 +7,13 @@ function Assert-PublishTest($Condition, [string]$Reason) {
     if (!$Condition) { throw "Mock assertion failed: $Reason" }
 }
 
+# No wall-clock delay in offline tests. Check the bound on read-only retries.
+function Start-Sleep([int]$Seconds) {
+    Assert-PublishTest ($Seconds -ge 1 -and $Seconds -le 6) 'Unexpected readback delay'
+    $mock.waits++
+    Assert-PublishTest ($mock.waits -le 8) 'Too many retries'
+}
+
 function git {
     $script:LASTEXITCODE = 0
     $expected = "ls-remote --tags https://github.com/$($job.Repo).git refs/tags/$($job.Tag)"
@@ -28,6 +35,11 @@ function gh {
     }
     if ($command -ceq "api repos/$repoName/releases?per_page=100") {
         if (!$mock.release) { return '[]' }
+        if ($mock.fault -eq 'invisible') { return '[]' }
+        if ($mock.fault -eq 'lag' -and $mock.stale) {
+            $mock.stale = $false
+            return $mock.previous
+        }
         return ConvertTo-Json -InputObject @($mock.release) -Depth 6 -Compress
     }
     if ($command -ceq "release view --repo $repoName --json tagName --jq .tagName") {
@@ -36,6 +48,12 @@ function gh {
     }
     Assert-PublishTest ($args[0] -ceq 'release' -and $args[2] -ceq $tagName -and
         $args -ccontains '--repo' -and $args -ccontains $repoName) "Unexpected gh command $command"
+    if ($mock.fault -eq 'lag') {
+        $mock.stale = $true
+        $mock.previous = if (!$mock.release) { '[]' } else {
+            ConvertTo-Json -InputObject @($mock.release) -Depth 6 -Compress
+        }
+    }
     switch ($args[1]) {
         'create' {
             Assert-PublishTest (!$mock.release -and $args -ccontains '--draft' -and
@@ -104,6 +122,7 @@ function Complete-UpdateStage($Stage) {
 
 function Test-PublishAttempt([string]$Events, [string]$Fault = '', [string]$ExpectedError = '') {
     $mock.events = @()
+    $mock.waits = 0
     $mock.fault = $Fault
     $mock.checkedTag = $false
     $failure = $null
@@ -149,6 +168,12 @@ try {
             $job.Files[$file] = (Get-FileHash -LiteralPath $asset).Hash
         }
         $draft = 'create' + (' upload' * $names.Count)
+        Reset-PublishMock
+        Test-PublishAttempt "$draft stage edit activate" 'lag'
+        Assert-PublishTest ($mock.waits -eq ($names.Count + 2)) 'Did not wait for every delayed write'
+        Reset-PublishMock
+        Test-PublishAttempt 'create' 'invisible' 'Cannot create draft'
+        Assert-PublishTest ($mock.waits -eq 4) 'Missing draft must time out without duplicate creation'
         Reset-PublishMock
         Test-PublishAttempt "$draft stage edit activate"
         Test-PublishAttempt 'stage activate'
