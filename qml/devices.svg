@@ -38,7 +38,10 @@
  <g transform="translate(258 57) rotate(-8)">
   <circle r="27" fill="#3a62cb" opacity=".2" cy="3"/>
   <circle r="26" fill="white"/>
-  <path d="M-12-5H12L4-13M12 5H-12l8 8" stroke="#3264f0" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <g transform="translate(-22 -22) scale(.44)" fill="#3264f0">
+   <path d="M 81 15.4 C 84 14.3 85.7 16 84.6 19 L 69.5 62.4 Q 68.4 65.7 66.5 62.6 L 61.1 53.2 Q 60.2 51.6 58.7 52.2 L 52.2 54.6 Q 49.7 55.6 51 53.3 L 56.2 44.5 Q 57.3 42.6 55.3 41.6 L 37.4 33.5 Q 34.3 31.8 37.6 30.5 Z"/>
+   <path d="M 19 84.6 C 16 85.7 14.3 84 15.4 81 L 30.5 37.6 Q 31.6 34.3 33.5 37.4 L 38.9 46.8 Q 39.8 48.4 41.3 47.8 L 47.8 45.4 Q 50.3 44.4 49 46.7 L 43.8 55.5 Q 42.7 57.4 44.7 58.4 L 62.6 66.5 Q 65.7 68.2 62.4 69.5 Z"/>
+  </g>
  </g>
  <path d="m285 105 30 12-12 4 7 13-6 3-7-13-8 10z" stroke="#355ce3" stroke-width="2" stroke-linejoin="round" fill="#fff"/>
 </svg>

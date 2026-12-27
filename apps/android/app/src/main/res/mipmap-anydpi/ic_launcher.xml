@@ -1,0 +1,29 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <!-- Extend the gradient beyond the launcher's 72 dp mask. -->
+    <background>
+        <vector android:width="108dp" android:height="108dp"
+            android:viewportWidth="108" android:viewportHeight="108">
+            <path android:pathData="M0 0H108V108H0Z">
+                <aapt:attr name="android:fillColor">
+                    <gradient android:type="linear"
+                        android:startX="26.64" android:startY="18" android:endX="81.36" android:endY="90"
+                        android:startColor="@color/brand_start" android:centerColor="@color/brand_center"
+                        android:endColor="@color/brand_end" />
+                </aapt:attr>
+            </path>
+        </vector>
+    </background>
+    <foreground>
+        <vector android:width="108dp" android:height="108dp"
+            android:viewportWidth="160" android:viewportHeight="160">
+            <group android:translateX="30" android:translateY="30">
+                <path android:fillColor="#FFFFFF" android:pathData="@string/brand_cursor_top" />
+                <path android:fillColor="@color/brand_mint" android:pathData="@string/brand_cursor_bottom" />
+            </group>
+        </vector>
+    </foreground>
+    <monochrome>
+        <inset android:drawable="@drawable/ic_session" android:inset="24%" />
+    </monochrome>
+</adaptive-icon>

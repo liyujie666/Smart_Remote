@@ -1,10 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 100 100">
+  <title>Smart Remote · 双光标</title>
   <defs>
-    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#548bff"/><stop offset="1" stop-color="#2344e6"/>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="12" y1="0" x2="88" y2="100">
+      <stop offset="0" stop-color="#04C8BF"/>
+      <stop offset="0.5" stop-color="#0788E2"/>
+      <stop offset="1" stop-color="#1646D6"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="13" fill="url(#a)"/>
-  <path d="M10 18.5h26L27 10" stroke="#fff" fill="none" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M38 29.5H12l9 8.5" stroke="#b5efff" fill="none" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path fill="url(#tile)" d="M 34 0 H 66 C 77.9 0 83.8 0 90.2 4.4 Q 93.4 6.6 95.6 9.8 C 100 16.2 100 22.1 100 34 V 66 C 100 77.9 100 83.8 95.6 90.2 Q 93.4 93.4 90.2 95.6 C 83.8 100 77.9 100 66 100 H 34 C 22.1 100 16.2 100 9.8 95.6 Q 6.6 93.4 4.4 90.2 C 0 83.8 0 77.9 0 66 V 34 C 0 22.1 0 16.2 4.4 9.8 Q 6.6 6.6 9.8 4.4 C 16.2 0 22.1 0 34 0 Z"/>
+  <path fill="#FFFFFF" d="M 81 15.4 C 84 14.3 85.7 16 84.6 19 L 69.5 62.4 Q 68.4 65.7 66.5 62.6 L 61.1 53.2 Q 60.2 51.6 58.7 52.2 L 52.2 54.6 Q 49.7 55.6 51 53.3 L 56.2 44.5 Q 57.3 42.6 55.3 41.6 L 37.4 33.5 Q 34.3 31.8 37.6 30.5 Z"/>
+  <path fill="#BAFFE9" d="M 19 84.6 C 16 85.7 14.3 84 15.4 81 L 30.5 37.6 Q 31.6 34.3 33.5 37.4 L 38.9 46.8 Q 39.8 48.4 41.3 47.8 L 47.8 45.4 Q 50.3 44.4 49 46.7 L 43.8 55.5 Q 42.7 57.4 44.7 58.4 L 62.6 66.5 Q 65.7 68.2 62.4 69.5 Z"/>
 </svg>

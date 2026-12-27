@@ -20,8 +20,8 @@ android {
         applicationId = "com.smartremote.lan"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.3.6-m5"
+        versionCode = 10
+        versionName = "0.3.7-m5"
         buildConfigField("String", "UPDATE_KEY", "\"$updateKey\"")
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild.cmake {

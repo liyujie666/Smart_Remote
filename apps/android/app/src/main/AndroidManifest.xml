@@ -11,7 +11,7 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/backup_rules"
-        android:icon="@drawable/ic_remote"
+        android:icon="@mipmap/ic_launcher"
         android:label="Smart Remote"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.NoActionBar">

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22...3.24)
-project(SmartRemote VERSION 0.12.6 LANGUAGES CXX)
+project(SmartRemote VERSION 0.12.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -87,6 +87,12 @@ add_executable(SmartRemoteRelay src/relaymain.cpp)
 target_compile_definitions(SmartRemoteRelay PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")
 if(WIN32)
     enable_language(RC)
+    # Windres does not track the ICON file referenced by the generated scripts.
+    set_source_files_properties(
+        "${CMAKE_CURRENT_BINARY_DIR}/relay.rc"
+        "${CMAKE_CURRENT_BINARY_DIR}/console.rc"
+        "${CMAKE_CURRENT_BINARY_DIR}/remote.rc"
+        PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/remote.ico")
     set(REMOTE_FILE_NAME SmartRemoteRelay)
     set(REMOTE_DESCRIPTION "Smart Remote - account hub and relay")
     configure_file(src/remote.rc.in relay.rc @ONLY)

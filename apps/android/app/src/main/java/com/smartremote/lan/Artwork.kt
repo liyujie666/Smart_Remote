@@ -1,9 +1,8 @@
 package com.smartremote.lan
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -13,6 +12,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -79,19 +79,12 @@ internal fun Glyph(symbol: Symbol, color: Color, size: Dp = 22.dp) {
 
 @Composable
 internal fun Brand() {
-    val fill = Brush.linearGradient(listOf(Color(0xFF548BFF), Color(0xFF2344E6)))
-    Canvas(Modifier.size(30.dp).background(fill, RoundedCornerShape(9.dp))) {
-        scale(size.width / 48f, pivot = Offset.Zero) {
-            val stroke = Stroke(4.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            drawPath(path("M10 18.5H36L27 10"), Color.White, style = stroke)
-            drawPath(path("M38 29.5H12L21 38"), Color(0xFFB5EFFF), style = stroke)
-        }
-    }
+    Image(painterResource(R.drawable.ic_remote), contentDescription = null, modifier = Modifier.size(30.dp))
 }
 
-// Same phone, laptop and bidirectional mark as the connection illustration.
 @Composable
 internal fun ConnectionArt() {
+    val mark = painterResource(R.drawable.ic_session)
     Canvas(Modifier.widthIn(max = 380.dp).fillMaxWidth().aspectRatio(348f / 190f)) {
         scale(size.width / 348, pivot = Offset.Zero) {
             val blue = Brush.linearGradient(listOf(Color(0xFFA0E4FF), Color(0xFF578CFF), Color(0xFF323CE8)),
@@ -135,8 +128,9 @@ internal fun ConnectionArt() {
                 translate(112f, 66f) {
                     drawRoundRect(Blue.copy(alpha = .13f), Offset(0f, 4f), Size(54f, 54f), CornerRadius(17f))
                     drawRoundRect(Color.White, size = Size(54f, 54f), cornerRadius = CornerRadius(17f))
-                    drawPath(path("M13 21H39L30 13M41 33H15L24 41"), Blue,
-                        style = Stroke(4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    translate(7f, 7f) {
+                        with(mark) { draw(Size(40f, 40f), colorFilter = ColorFilter.tint(Blue)) }
+                    }
                 }
             }
         }
