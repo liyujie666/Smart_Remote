@@ -25,6 +25,10 @@ try {
     if (!(Test-Path -LiteralPath $client)) { throw 'The installed client is missing' }
     $expected = (Get-FileHash -LiteralPath $Reference).Hash
     if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Installer content mismatch' }
+    $icon = Join-Path $target 'app\SmartRemote-pair.ico'
+    if ((Get-FileHash -LiteralPath $icon).Hash -ne (Get-FileHash -LiteralPath "$PSScriptRoot\..\src\remote.ico").Hash) {
+        throw 'Shortcut icon differs from the application resource'
+    }
     if (Get-ChildItem -LiteralPath $target -File -Recurse | Where-Object {
         $_.Name -match 'SmartRemoteRelay|Start-Campus|\.dpapi$|\.pem$|\.dat$|accounts\.(json|sqlite3)|\.pfx$|\.ps1$|qsqlite\.dll|Qt6Sql\.dll'
     }) { throw 'Unexpected server, script or credential file in client installer' }

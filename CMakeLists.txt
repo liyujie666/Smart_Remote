@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22...3.24)
-project(SmartRemote VERSION 0.12.7 LANGUAGES CXX)
+project(SmartRemote VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -202,6 +202,7 @@ target_compile_definitions(SmartRemote PRIVATE SMART_REMOTE_VERSION="${PROJECT_V
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/version.txt" CONTENT "${PROJECT_VERSION}\n")
 target_link_libraries(SmartRemote PRIVATE remote_desktop shell32 advapi32)
 file(GLOB UI_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.svg")
+list(APPEND UI_FILES src/remote.ico)
 qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 
 if(BUILD_TESTING)

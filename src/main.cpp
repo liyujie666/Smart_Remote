@@ -61,7 +61,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName("Smart Remote");
     QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION);
-    QGuiApplication::setWindowIcon(QIcon(":/qml/mark.svg"));
+    QGuiApplication::setWindowIcon(QIcon(":/src/remote.ico"));
     QQuickStyle::setStyle("Basic");
     qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
     qmlRegisterType<DeviceCover>("SmartRemote", 1, 0, "DeviceCover");
@@ -120,6 +120,7 @@ int main(int argc, char *argv[])
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     auto *view = window ? window->findChild<DesktopView *>("desktopView") : nullptr;
     if (!view) return 2;
+    window->setIcon(app.windowIcon());
     if (check) {
         // Smoke-test exactly the binaries and QML imports used in the package.
         // No listener, desktop capture, hotkey or input injection is started.
@@ -127,7 +128,7 @@ int main(int argc, char *argv[])
         QImage frame(128, 72, QImage::Format_RGB32);
         frame.fill(Qt::cyan);
         if (codec::decode(codec::encode(frame)).size() != frame.size()) return 4;
-        if (QImage(":/qml/mark.svg").isNull()) return 5;
+        if (QImage(":/qml/mark.svg").isNull() || window->icon().pixmap(32, 32).isNull()) return 5;
         // Synthetic red IDR, identical to VideoTests::softwareDecode.
         const auto idr = QByteArray::fromBase64(
             "AAAAAWdkAAyssgQI2AiAAAADAIAAADxHihUkAAAAAWjrw8siwAAAAWWIhAS//ujJ"

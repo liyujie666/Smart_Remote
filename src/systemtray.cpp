@@ -18,7 +18,7 @@ enum MenuCommand { Show = 1, Hide, Exit };
 
 SystemTray::SystemTray(Session &session, QQuickWindow &window, Notify notify)
     : m_session(session), m_window(window), m_notify(std::move(notify)),
-      m_image(QIcon(":/qml/mark.svg").pixmap(32, 32).toImage())
+      m_image(window.icon().pixmap(QSize(32, 32), 1.0).toImage())
 {
     connect(this, &SystemTray::availabilityChanged, &window, [&window](bool available) {
         window.setProperty("trayAvailable", available);

@@ -12,6 +12,8 @@ CRCCheck force
 
 !define Root "$LOCALAPPDATA\Programs\SmartRemote"
 !define RegKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRemote"
+!define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
+!define AppIcon "$INSTDIR\app\SmartRemote-pair.ico"
 !define MUI_ICON "..\src\remote.ico"
 !define MUI_UNICON "..\src\remote.ico"
 Name "Smart Remote ${Version}"
@@ -234,17 +236,21 @@ checkVersion:
     ${If} $StageOnly == 0
         SetOutPath "$INSTDIR\app"
 !ifndef Patch
-        CreateShortcut "$SMPROGRAMS\Smart Remote.lnk" "$INSTDIR\app\SmartRemote.exe"
-        CreateShortcut "$DESKTOP\Smart Remote.lnk" "$INSTDIR\app\SmartRemote.exe"
+        CreateShortcut "$SMPROGRAMS\Smart Remote.lnk" "$INSTDIR\app\SmartRemote.exe" "" "${AppIcon}" 0
+        CreateShortcut "$DESKTOP\Smart Remote.lnk" "$INSTDIR\app\SmartRemote.exe" "" "${AppIcon}" 0
         WriteRegStr HKCU "${RegKey}" "DisplayName" "Smart Remote"
         WriteRegStr HKCU "${RegKey}" "Publisher" "Smart Remote"
         WriteRegStr HKCU "${RegKey}" "InstallLocation" "$INSTDIR"
-        WriteRegStr HKCU "${RegKey}" "DisplayIcon" "$INSTDIR\app\SmartRemote.exe"
+        WriteRegStr HKCU "${RegKey}" "DisplayIcon" "${AppIcon}"
         WriteRegStr HKCU "${RegKey}" "UninstallString" '"$INSTDIR\app\Uninstall.exe"'
         WriteRegDWORD HKCU "${RegKey}" "NoModify" 1
         WriteRegDWORD HKCU "${RegKey}" "NoRepair" 1
 !endif
         WriteRegStr HKCU "${RegKey}" "DisplayVersion" "${Version}"
+        ; SHCNE_UPDATEITEM, SHCNF_PATHW. Refresh only our shell items.
+        System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "$INSTDIR\app\SmartRemote.exe", p 0)'
+        System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "$SMPROGRAMS\Smart Remote.lnk", p 0)'
+        System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "$DESKTOP\Smart Remote.lnk", p 0)'
     ${EndIf}
     Goto done
 discard:
@@ -288,6 +294,11 @@ Section "Uninstall"
     Delete "$INSTDIR\Uninstall.exe"
     Delete "$SMPROGRAMS\Smart Remote.lnk"
     Delete "$DESKTOP\Smart Remote.lnk"
+    ; Leave an entry belonging to a different (e.g. portable) copy intact.
+    ReadRegStr $0 HKCU "${RunKey}" "SmartRemote"
+    ${If} $0 == '"$INSTDIR\SmartRemote.exe" --standard'
+        DeleteRegValue HKCU "${RunKey}" "SmartRemote"
+    ${EndIf}
     DeleteRegKey HKCU "${RegKey}"
     RMDir "$INSTDIR"
     RMDir "${Root}"

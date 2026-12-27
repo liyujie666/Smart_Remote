@@ -12,6 +12,12 @@ Popup {
     signal adminRequested()
     signal trustRequested()
     function show(title) { section = title; open() }
+    onAboutToShow: {
+        if (section === "常规设置") {
+            startup.errorText = ""
+            startup.checked = session.startWithWindows()
+        }
+    }
     anchors.centerIn: parent
     width: 494; height: content.implicitHeight + 64
     modal: true; focus: true; padding: 32
@@ -39,16 +45,32 @@ Popup {
         }
         Column {
             visible: dialog.section === "常规设置"
-            width: parent.width; spacing: 14
+            width: parent.width; spacing: 8
+            CheckBox {
+                id: startup
+                objectName: "startWithWindows"
+                property string errorText: ""
+                text: "开机自动启动"
+                enabled: session.state === Session.Idle
+                font.pixelSize: 15; palette.highlight: "#305fee"
+                onToggled: {
+                    errorText = session.setStartWithWindows(checked)
+                    checked = session.startWithWindows()
+                }
+            }
+            Hint {
+                text: startup.errorText || "当前用户登录 Windows 后，以普通权限自动打开 Smart Remote。"
+                color: startup.errorText ? "#ab3925" : "#526582"
+            }
             CheckBox {
                 objectName: "adminOnStart"
-                text: "启动时申请管理员权限"
+                text: "手动启动时申请管理员权限"
                 checked: session.adminOnStart
                 font.pixelSize: 15; palette.highlight: "#305fee"
                 onToggled: session.adminOnStart = checked
             }
             Hint {
-                text: "下次启动时生效。Windows 权限请求需在本机确认，取消后以普通模式运行。"
+                text: "下次手动打开时在本机确认，取消后以普通权限运行。"
             }
             CheckBox {
                 objectName: "showStreamStats"

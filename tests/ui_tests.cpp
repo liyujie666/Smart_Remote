@@ -22,6 +22,7 @@
 #include <QQuickWindow>
 #include <QPainter>
 #include <QClipboard>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QStandardPaths>
 #include <QtTest>
@@ -121,6 +122,7 @@ private slots:
     {
         QStandardPaths::setTestModeEnabled(true);
         QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION);
+        QGuiApplication::setWindowIcon(QIcon(":/src/remote.ico"));
         QQuickStyle::setStyle("Basic");
         qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
         qmlRegisterType<DeviceCover>("SmartRemote", 1, 0, "DeviceCover");
@@ -259,6 +261,14 @@ private slots:
         window->setGeometry(40, 64, 858, 540);
         const auto hwnd = reinterpret_cast<HWND>(window->winId());
         QTRY_VERIFY(IsWindowVisible(hwnd));
+        for (const auto size : {ICON_SMALL, ICON_BIG}) {
+            const auto icon = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, size, 0));
+            QVERIFY(icon);
+            const auto image = QImage::fromHICON(icon);
+            QVERIFY(!image.isNull());
+            const auto tile = image.pixelColor(image.width() / 4, image.height() / 4);
+            QVERIFY(tile.alpha() > 240 && tile.green() > 120 && tile.blue() > 150 && tile.red() < 60);
+        }
         int injected = 0;
         NativeInput input([&](const Input &) { ++injected; return true; },
                           [](int x, int y) { return quintptr(WindowFromPoint({x, y})); });
@@ -613,6 +623,62 @@ private slots:
         click(window, "advancedHelp");
         QTRY_VERIFY(window->findChild<QObject *>("help")->property("visible").toBool());
         preview(window, "help.png");
+    }
+
+    void windowsStartupPreference()
+    {
+        // Exercise the actual toggle without changing the Windows login environment.
+        QVERIFY(QStandardPaths::isTestModeEnabled());
+        QSettings run(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                      + "/startup-test.ini", QSettings::IniFormat);
+        run.clear();
+        const auto cleanup = qScopeGuard([&] { run.clear(); run.sync(); });
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session session(loop, 0);
+        const auto admin = Session::adminOnStart();
+        QVERIFY(!session.startWithWindows());
+        TestUpdateNetwork network;
+        Updater updater(session, &network);
+        updater.m_runtime = QByteArray(32, 'x'); // Show all installed-client options.
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"updater", QVariant::fromValue(&updater)}});
+        engine.rootContext()->setContextProperty("session", &session);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(window->minimumSize());
+        QTRY_VERIFY(window->isExposed());
+        settings(window, "generalButton");
+        auto *panel = window->findChild<QObject *>("preferences");
+        auto *box = window->findChild<QQuickItem *>("startWithWindows");
+        QVERIFY(panel && box);
+        QTRY_VERIFY(panel->property("opened").toBool());
+        waitForLayout(window);
+        QVERIFY(panel->property("height").toReal() <= window->height());
+        QVERIFY(!box->property("checked").toBool());
+        QVERIFY(!run.contains("SmartRemote"));
+        preview(window, "startup.png");
+        click(window, "startWithWindows");
+        QVERIFY(box->property("checked").toBool());
+        QCOMPARE(run.value("SmartRemote").toString(),
+                 "\"" + QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + "\" --standard");
+        QCOMPARE(Session::adminOnStart(), admin);
+        Session reopened(loop, 0);
+        QVERIFY(reopened.startWithWindows());
+        click(window, "startWithWindows");
+        QVERIFY(!reopened.startWithWindows());
+        QVERIFY(!run.contains("SmartRemote"));
+        run.setValue("SmartRemote", "another.exe");
+        click(window, "startWithWindows");
+        QVERIFY(!box->property("checked").toBool());
+        QVERIFY(!box->property("errorText").toString().isEmpty());
+        QCOMPARE(run.value("SmartRemote").toString(), QString("another.exe"));
+        click(window, "closePreferences");
+        run.clear();
+        session.host("127.0.0.1");
+        QCOMPARE(session.state(), Session::Listening);
+        QVERIFY(!session.setStartWithWindows(true).isEmpty());
+        QVERIFY(!session.startWithWindows());
     }
 
     void adminModeRequiresLocalConfirmation()

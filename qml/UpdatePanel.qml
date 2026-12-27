@@ -91,7 +91,7 @@ Popup {
                         panel.fileSize(panel.updater.size) + "    下载完成后将校验文件。" :
                   panel.offer && session.elevated ? (panel.updater.hasStandardLauncher ?
                       "更新需要普通权限。切换时将退出当前登录，在普通模式下重新检查并验证更新。" :
-                      "请在常规设置关闭启动时申请管理员权限，退出并以普通模式打开后更新。") :
+                      "请在常规设置关闭「手动启动时申请管理员权限」，退出并以普通模式打开后更新。") :
                   panel.phase === Updater.Ready ? "文件校验通过。确认后将退出当前客户端并打开安装向导。" :
                   panel.offer && !panel.updater.installed ? "当前为便携版。新版将安装到本机，保留原便携目录。" :
                   panel.offer ? "下载完成后需要再次确认，才会退出客户端并开始安装。" :

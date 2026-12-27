@@ -97,6 +97,7 @@ private slots:
         Updater updater(host, &network);
         updater.m_runtime = QByteArray(32, 'x');
         updater.m_allowPeerUpdates = true;
+        host.peerUpdate()->m_localVersion = "0.12.7";
         host.host(ip);
         Session viewer(loop, host.listeningPort());
         auto *job = viewer.peerUpdate();

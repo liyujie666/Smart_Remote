@@ -86,7 +86,8 @@ bool Profiles::ensureProfile()
     QLockFile lock(path + ".lock");
     if (!lock.tryLock(100)) return false;
     if (!QFileInfo::exists(path) && data.isEmpty())
-        return save({{"seed", QString::fromLatin1(relay::nonce().toHex())}});
+        return save({{"seed", QString::fromLatin1(relay::nonce().toHex())},
+                     {"allowSameAccountControl", true}});
     return reload();
 }
 

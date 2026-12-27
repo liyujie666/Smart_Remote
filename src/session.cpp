@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "relayprotocol.h"
 #include <QClipboard>
+#include <QDir>
 #include <QGuiApplication>
 #include <QNetworkProxy>
 #include <QScopedValueRollback>
@@ -38,6 +39,23 @@ constexpr int MaxAttempts = 5;
 QString preferencesPath()
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/preferences.ini";
+}
+
+// The Run value itself is the preference. Never create it on startup or
+// restore it from a stale preferences.ini after the user has removed it.
+QSettings startupSettings()
+{
+    if (QStandardPaths::isTestModeEnabled())
+        return QSettings(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                         + "/startup-test.ini", QSettings::IniFormat);
+    return QSettings(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)",
+                     QSettings::Registry64Format);
+}
+
+QString startupCommand()
+{
+    // Logon must not prompt for elevation, even if manual launches do.
+    return QStringLiteral("\"%1\" --standard").arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()));
 }
 }
 
@@ -108,6 +126,29 @@ void Session::setAdminOnStart(bool enabled)
     settings.sync();
     if (settings.status() != QSettings::NoError) inform(tr("启动偏好保存失败。"));
     emit adminPreferenceChanged();
+}
+
+bool Session::startWithWindows() const
+{
+    return startupSettings().value("SmartRemote").toString().compare(startupCommand(), Qt::CaseInsensitive) == 0;
+}
+
+QString Session::setStartWithWindows(bool enabled)
+{
+    if (m_state != Idle || m_adminPending) return tr("请在空闲时修改开机自动启动设置。");
+    auto settings = startupSettings();
+    const auto command = startupCommand();
+    const auto current = settings.value("SmartRemote");
+    if (current.isValid() && current.toString().compare(command, Qt::CaseInsensitive) != 0)
+        return tr("已有其他程序或副本使用 SmartRemote 启动项，请先检查 Windows 启动设置。");
+    if (enabled && command.size() > 260)
+        return tr("程序路径过长，请将客户端放到较短的路径后重试。");
+    if (enabled) settings.setValue("SmartRemote", command);
+    else if (current.isValid()) settings.remove("SmartRemote");
+    settings.sync();
+    if (settings.status() != QSettings::NoError || startWithWindows() != enabled)
+        return tr("无法保存开机自动启动设置，请检查当前用户的写入权限。");
+    return {};
 }
 
 void Session::setShowStreamStats(bool enabled)

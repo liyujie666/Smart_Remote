@@ -31,6 +31,9 @@ Get-ChildItem -LiteralPath $ClientDir | Where-Object {
 $nsisDir = Split-Path -Parent $MakeNsis
 if ((Split-Path $nsisDir -Leaf) -eq 'Bin') { $nsisDir = Split-Path $nsisDir -Parent }
 Copy-Item -LiteralPath "$nsisDir\COPYING" -Destination "$payload\licenses\NSIS.txt"
+# A separate icon gives the shell a new cache key. Include it in the runtime
+# fingerprint so older installations also receive the new shortcuts and uninstaller.
+Copy-Item -LiteralPath "$PSScriptRoot\..\src\remote.ico" -Destination "$payload\SmartRemote-pair.ico"
 
 # A patch can replace the EXE across multiple versions only when every other file matches.
 [string[]]$files = Get-ChildItem -LiteralPath $payload -File -Recurse |

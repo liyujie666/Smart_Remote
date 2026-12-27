@@ -3,7 +3,8 @@
 <p align="center">Windows 10 / 11 x64 远程协助 · Android 主控 · C++20 · Qt 6 / QML · Kotlin / Compose</p>
 
 <p align="center">
-  <a href="https://47.93.200.196/smartremote/releases/download/v0.12.7/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
+  <a href="https://47.93.200.196/smartremote/releases/download/v1.0.0/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.0.0 正式版（x64）</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.0.0/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
   <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
 </p>
 
@@ -19,7 +20,7 @@
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v0.12.7 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.7-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.0.0 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.7-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
@@ -57,19 +58,27 @@
 
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [阿里云 v0.12.7](https://47.93.200.196/smartremote/releases/download/v0.12.7/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v0.12.7/SmartRemote-Setup-x64.exe) | [v0.12.7 说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v0.12.7) |
+| Windows 10 / 11 x64 | [阿里云 v1.0.0](https://47.93.200.196/smartremote/releases/download/v1.0.0/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.0.0/SmartRemote-Setup-x64.exe) | [v1.0.0 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.0.0) |
 | Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.7-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) | [0.3.7-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.7-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.7-m5/SHA256SUMS.txt) |
 
 **从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。无法访问 GitHub 时，可从上表的阿里云链接下载新版并覆盖安装一次。
 
 支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
-Windows v0.12.7 和 Android 0.3.7-m5 统一使用深蓝色双光标图标。从 Windows v0.12.6 升级时，运行库一致的设备可下载约 747 KiB 的增量包。手动安装完整包前，请退出所有 Smart Remote 实例，包括托盘中的实例。Android 安装包约 19.9 MiB，沿用原发行证书，可直接覆盖安装。
+**Windows v1.0.0 正式版**
+
+- 「设置 → 常规设置」新增「开机自动启动」，默认关闭。开启后，当前用户登录 Windows 时，客户端以普通权限启动。
+- 任务栏、系统托盘和快捷方式统一使用新版双光标图标，修复升级后可能仍显示旧图标的问题。
+- 新配置默认开启「允许同账号设备免确认控制本机」。升级保留已保存的选择和旧版撤销保护，验证码协助仍需逐次确认。
+
+从 v0.12.x 升级到 v1.0.0 请使用完整安装包（24.41 MiB），以更新快捷方式和卸载程序。可在「设置 → 检查更新」中自动选择完整包。手动安装前，请退出所有 Smart Remote 实例，包括托盘中的实例。
+
+Android 安装包约 19.9 MiB，沿用原发行证书，可直接覆盖安装。
 
 上表中两个安装包的 SHA-256 如下。
 
 ```text
-5d4f4b42b2764f8612974037cf383dd10ec9f073eae0e99151a7239c4d417c5d  SmartRemote-Setup-x64.exe
+f1aa53343f9b4e9a0951f84cd3de5d9e85fa6409b720dcb341008fc01fa91ba6  SmartRemote-Setup-x64.exe
 a051ea8e9bd47eed6b862ad2d7ab859f559a2dea13edbf1d39a128e9a445175d  SmartRemote-Android-0.3.7-m5.apk
 ```
 
@@ -101,6 +110,8 @@ a051ea8e9bd47eed6b862ad2d7ab859f559a2dea13edbf1d39a128e9a445175d  SmartRemote-An
 2. **从旧版迁移**。v0.5.0 及更早的便携版需要手动安装一次。退出旧版后再安装，之后请使用新建的快捷方式。安装版沿用同一 Windows 用户的客户端资料，旧便携目录不会被覆盖。若旧目录还在运行账号或中继服务，请保留该目录。
 3. **检查更新**。启动约 3 秒后及运行期间每 6 小时在空闲时检查更新。在「设置 → 检查更新」可手动检查或关闭自动检查。默认管理员模式下如发现更新，选择「切换到普通模式」，退出本次登录后将重新检查更新。发现新版时点击版本提示，阅读说明与大小，选择「下载更新」。下载校验完成后，点击「退出并安装」打开安装向导。可以取消下载或稍后再说，开始远控会话时会关闭更新窗口并取消尚未完成的更新。
 4. **下载量**。已安装的运行库与新版一致时只下载客户端更新包，可跨版本更新。运行库变化或使用便携版时下载完整安装包。小包不能用于首次安装。
+5. **开机自动启动**。v1.0.0 起可在「设置 → 常规设置」开启，默认关闭。开启后，仅当前用户登录 Windows 时以普通权限打开客户端。关闭开关或卸载安装版会移除对应的启动项。便携版移动目录前请先关闭此选项。若在 Windows 启动应用中另行禁用，请在系统设置中恢复。
+6. **任务栏图标**。v1.0.0 的窗口、托盘和快捷方式使用同一套双光标图标。若升级后已固定的图标仍显示旧版，请取消固定，从开始菜单打开新版后重新固定。
 
 客户端使用内置公钥验证更新清单，并核对安装文件的长度和 SHA-256。首次下载请在下载目录运行 `Get-FileHash .\SmartRemote-Setup-x64.exe`，与上方对应版本或[官方发布页](https://github.com/liyujie666/Smart_Remote/releases)上的 SHA-256 比对。安装包未使用 Windows Authenticode 证书签名，可能出现 [SmartScreen 提示](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)。来源不明或校验不符时请勿运行。
 
@@ -217,7 +228,7 @@ Windows 向账号服务提交按服务器和账号区分的系统标识摘要。
 
 连接是否需要确认由被控端决定，无需升级服务器。v0.10.1 及更早版本撤销授权时会删除设备记录。为防止升级后意外放行已撤销的设备，v0.12.0 对有过授权操作、未保存免确认开关选择的旧配置默认关闭同账号免确认，包括经 v0.11.0 打开的配置。仍有效的单独授权和已保存的开关选择会保留。重新打开开关可能允许旧版已删除的设备直接连接。
 
-默认启动时会申请管理员权限，需要普通模式时可取消申请，或在「设置 → 常规设置」关闭「启动时申请管理员权限」后重启。
+手动启动时默认申请管理员权限。需要普通模式时可取消申请，或在「设置 → 常规设置」关闭「手动启动时申请管理员权限」后重启。开机自动启动时不申请管理员权限。
 
 | 设置 → 安全设置 | 免确认连接时的被控端 |
 | --- | --- |

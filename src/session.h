@@ -90,6 +90,8 @@ public:
     bool elevated() const { return m_elevated; }
     static bool adminOnStart();
     void setAdminOnStart(bool enabled);
+    Q_INVOKABLE bool startWithWindows() const;
+    Q_INVOKABLE QString setStartWithWindows(bool enabled);
     bool showStreamStats() const { return m_showStreamStats; }
     void setShowStreamStats(bool enabled);
     void setElevated(bool elevated);

@@ -567,8 +567,14 @@ private slots:
         for (bool grant : {false, true}) {
             const auto path = tmp.filePath(grant ? "grant.dat" : "revoke.dat");
             Profiles profile(path);
+            QVERIFY(profile.allowSameAccountControl());
             QVERIFY(profile.select(pin, "lab"));
             QVERIFY(profile.allowSameAccountControl());
+            QFile saved(path);
+            QVERIFY(saved.open(QIODevice::ReadOnly));
+            const auto initial = QJsonDocument::fromJson(protectUserData(saved.readAll(), false)).object();
+            saved.close();
+            QCOMPARE(initial.value("allowSameAccountControl"), QJsonValue(true));
             if (grant) QVERIFY(profile.grant(peer, "laptop", relay::nonce(), false));
             else QVERIFY(profile.revoke(peer, false));
             Profiles reopened(path);
