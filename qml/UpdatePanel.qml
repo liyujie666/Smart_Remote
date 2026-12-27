@@ -9,6 +9,7 @@ Popup {
     readonly property int phase: updater ? updater.phase : Updater.Idle
     readonly property bool offer: phase === Updater.Available || phase === Updater.Downloading || phase === Updater.Ready
     readonly property bool busy: phase === Updater.Checking || phase === Updater.Downloading
+    readonly property string updateSource: updater && updater.usingBackup ? "GitHub 备用源" : "阿里云主源"
     function fileSize(bytes) {
         return bytes < 1048576 ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1048576).toFixed(1) + " MB"
     }
@@ -86,7 +87,7 @@ Popup {
             wrapMode: Text.Wrap; textFormat: Text.PlainText; lineHeight: 1.25
             color: panel.phase === Updater.Failed ? "#b93143" : "#5f718d"; font.pixelSize: 14
             text: panel.phase === Updater.Failed ? panel.updater.error :
-                  panel.phase === Updater.Downloading ? panel.fileSize(panel.updater.received) + " / " +
+                  panel.phase === Updater.Downloading ? panel.updateSource + "    " + panel.fileSize(panel.updater.received) + " / " +
                         panel.fileSize(panel.updater.size) + "    下载完成后将校验文件。" :
                   panel.offer && session.elevated ? (panel.updater.hasStandardLauncher ?
                       "更新需要普通权限。切换时将退出当前登录，在普通模式下重新检查并验证更新。" :
@@ -94,7 +95,8 @@ Popup {
                   panel.phase === Updater.Ready ? "文件校验通过。确认后将退出当前客户端并打开安装向导。" :
                   panel.offer && !panel.updater.installed ? "当前为便携版。新版将安装到本机，保留原便携目录。" :
                   panel.offer ? "下载完成后需要再次确认，才会退出客户端并开始安装。" :
-                  "通过 GitHub Releases 检查正式版更新。"
+                  panel.phase === Updater.Current ? "已通过" + panel.updateSource + "检查正式版更新。" :
+                  "正在通过" + panel.updateSource + "检查正式版更新…"
         }
         CheckBox {
             objectName: "automaticUpdates"

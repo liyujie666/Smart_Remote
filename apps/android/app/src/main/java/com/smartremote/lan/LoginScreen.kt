@@ -156,5 +156,8 @@ internal fun LoginScreen(account: AccountState, model: LanModel, manual: () -> U
             if (configError != null) Text(configError, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
         SecureHint("本机仅用于控制电脑")
+        TextButton(onClick = model.updates::show) {
+            Text(model.updates.release?.let { "发现新版 v" + it.version } ?: "检查更新")
+        }
     }
 }

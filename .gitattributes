@@ -1,4 +1,5 @@
 deploy/linux/* text eol=lf
+deploy/updates/* text eol=lf
 tests/hub_migration.py text eol=lf
 apps/android/gradlew text eol=lf
 apps/android/*.sh text eol=lf

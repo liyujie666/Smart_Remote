@@ -4,6 +4,23 @@
 #include <QStandardPaths>
 #include <QtTest>
 
+namespace {
+const QUrl PrimaryLatest("https://47.93.200.196/smartremote/releases/latest/download/SmartRemote-Windows-x64.json");
+const QUrl BackupLatest("https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Windows-x64.json");
+
+// Fail the primary only in the opt-in live fallback test. GitHub requests
+// and redirects use Qt's normal HTTPS stack.
+class PrimaryUnavailableNetwork final : public QNetworkAccessManager {
+protected:
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *data) override
+    {
+        if (request.url().host() == PrimaryLatest.host())
+            return new TestUpdateReply(request, {}, 0, QNetworkReply::TimeoutError, {}, this);
+        return QNetworkAccessManager::createRequest(op, request, data);
+    }
+};
+}
+
 class UpdateTests final : public QObject {
     Q_OBJECT
 private slots:
@@ -23,9 +40,15 @@ private slots:
 
     void releaseUrls()
     {
+        QVERIFY(updates::trustedUrl(PrimaryLatest));
+        QVERIFY(updates::trustedUrl(BackupLatest));
         QVERIFY(updates::trustedUrl(QUrl("https://github.com/liyujie666/Smart_Remote/releases/download/v1.0.0/file")));
         QVERIFY(updates::trustedUrl(QUrl("https://release-assets.githubusercontent.com/asset?x=1")));
         for (auto url : {"http://release-assets.githubusercontent.com/a", "https://github.com/other/repo/",
+                         "http://47.93.200.196/smartremote/releases/file", "https://47.93.200.196/smartremote/other/",
+                         "https://47.93.200.196/smartremote/releases/../file", "https://47.93.200.196/smartremote/releases/%2e%2e/file",
+                         "https://47.93.200.196/smartremote/releases%2ffile", "https://47.93.200.196/smartremote/releases/file?url=x",
+                         "https://47.93.200.196:45875/smartremote/releases/", "https://47.93.200.196.example/smartremote/releases/",
                          "https://github.com.evil.test/file", "file:///C:/other", "https://objects.githubusercontent.com:81/",
                          "https://user@objects.githubusercontent.com/", "https://github.com@evil.test/name"})
             QVERIFY(!updates::trustedUrl(QUrl(url)));
@@ -50,18 +73,28 @@ private slots:
         updater.check();
         updater.check();
         QCOMPARE(network.requests.size(), 1);
-        QCOMPARE(network.requests.first(), QUrl("https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Windows-x64.json"));
+        QCOMPARE(network.requests.first(), PrimaryLatest);
         updater.cancel();
         QCoreApplication::processEvents();
         QCOMPARE(updater.phase(), Updater::Idle);
+        QCOMPARE(network.requests.size(), 1);
+        network.requests.clear();
         network.status = 404;
         updater.check();
         QTRY_COMPARE(updater.phase(), Updater::Failed);
+        QCOMPARE(network.requests, QList<QUrl>({PrimaryLatest, BackupLatest}));
         QVERIFY(updater.error().contains("GitHub"));
+        network.requests.clear();
         network.status = 200;
         network.body = QByteArray(32769, 'x');
         updater.check();
         QTRY_COMPARE(updater.phase(), Updater::Failed);
+        QCOMPARE(network.requests, QList<QUrl>({PrimaryLatest}));
+        network.body = "{}";
+        updater.check();
+        QTRY_COMPARE(updater.phase(), Updater::Failed);
+        QVERIFY(updater.error().contains("签名"));
+        QCOMPARE(network.requests.size(), 2);
         network.redirect = QUrl("http://other.example.com/file");
         updater.check();
         QTRY_COMPARE(updater.phase(), Updater::Failed);
@@ -73,6 +106,99 @@ private slots:
         updater.check();
         QCOMPARE(updater.phase(), Updater::Idle);
         session.stop();
+    }
+
+    void sourceIsolationAndCancellation()
+    {
+        Session session({{QHostAddress::LocalHost, 8}}, 0);
+        TestUpdateNetwork network;
+        Updater updater(session, &network);
+        network.redirect = BackupLatest;
+        updater.check();
+        QTRY_COMPARE(updater.phase(), Updater::Failed);
+        QVERIFY(updater.error().contains("地址"));
+        QCOMPARE(network.requests.size(), 1);
+        network.redirect.clear();
+        network.status = 503;
+        updater.check();
+        network.redirect = PrimaryLatest;
+        network.status = 200;
+        QTRY_COMPARE(updater.phase(), Updater::Failed);
+        QVERIFY(updater.error().contains("地址"));
+        QCOMPARE(network.requests.size(), 3);
+        network.redirect.clear();
+        network.errors = {QNetworkReply::TimeoutError};
+        updater.check();
+        network.delay = 1000;
+        QTRY_VERIFY(updater.usingBackup());
+        QCOMPARE(updater.phase(), Updater::Checking);
+        QCOMPARE(network.requests.size(), 5);
+        updater.cancel();
+        QCoreApplication::processEvents();
+        QCOMPARE(updater.phase(), Updater::Idle);
+        QVERIFY(!updater.m_reply);
+        QCOMPARE(network.requests.size(), 5);
+    }
+
+    void dualSourceRelease()
+    {
+        if (qEnvironmentVariableIsEmpty("SR_TEST_RELEASE_DIR")) QSKIP("Run with build.ps1 -Installer");
+        const auto manifest = releaseFile("SmartRemote-Windows-x64.json");
+        const auto release = updates::parseManifest(manifest);
+        QVERIFY(release);
+        const auto patch = releaseFile("SmartRemote-Update-x64.exe");
+        const auto path = "download/v" + release->version + "/SmartRemote-Update-x64.exe";
+        Session session({{QHostAddress::LocalHost, 8}}, 0);
+        TestUpdateNetwork network;
+        Updater updater(session, &network);
+        updater.m_runtime = release->runtime;
+        QCoreApplication::setApplicationVersion("0.0.0");
+
+        network.replies = {manifest.left(64), manifest, patch};
+        network.errors = {QNetworkReply::RemoteHostClosedError};
+        updater.check();
+        network.redirect = QUrl("https://release-assets.githubusercontent.com/asset?x=1");
+        QTRY_COMPARE(updater.phase(), Updater::Available);
+        QVERIFY(updater.usingBackup());
+        QCOMPARE(network.requests, QList<QUrl>({PrimaryLatest, BackupLatest}));
+        updater.download();
+        QTRY_COMPARE(updater.phase(), Updater::Ready);
+        QCOMPARE(network.requests.size(), 3);
+        QCOMPARE(network.requests.last(), QUrl("https://github.com/liyujie666/Smart_Remote/releases/" + path));
+        updater.cancel();
+
+        network.requests.clear();
+        network.redirect.clear();
+        network.replies = {manifest, patch.left(65537), patch};
+        network.errors = {QNetworkReply::NoError, QNetworkReply::TimeoutError};
+        updater.check();
+        QTRY_COMPARE(updater.phase(), Updater::Available);
+        QVERIFY(!updater.usingBackup());
+        updater.download();
+        QTRY_COMPARE(updater.phase(), Updater::Ready);
+        QVERIFY(updater.usingBackup());
+        QCOMPARE(updater.received(), patch.size());
+        QCOMPARE(network.requests.size(), 3);
+        QCOMPARE(network.requests.at(1), QUrl("https://47.93.200.196/smartremote/releases/" + path));
+        QCOMPARE(network.requests.last(), QUrl("https://github.com/liyujie666/Smart_Remote/releases/" + path));
+        updater.cancel();
+
+        network.requests.clear();
+        network.replies = {manifest, patch.left(65537), patch};
+        network.errors = {QNetworkReply::NoError, QNetworkReply::TimeoutError};
+        updater.check();
+        QTRY_COMPARE(updater.phase(), Updater::Available);
+        updater.download();
+        network.delay = 1000;
+        QTRY_VERIFY(updater.usingBackup());
+        QCOMPARE(updater.phase(), Updater::Downloading);
+        QCOMPARE(updater.received(), 0);
+        const auto file = updater.m_file.fileName();
+        updater.cancel();
+        QCoreApplication::processEvents();
+        QCOMPARE(updater.phase(), Updater::Available);
+        QVERIFY(!QFile::exists(file));
+        QCOMPARE(network.requests.size(), 3);
     }
 
     void runtimeReplacementRequiresAllOtherClientsToExit()
@@ -174,17 +300,25 @@ private slots:
             if (change < 0) network.body.chop(1);
             else if (change > 0) network.body.append('x');
             else network.body[0] = 'x';
+            const auto before = network.requests.size();
             updater.download();
             QTRY_COMPARE(updater.phase(), Updater::Failed);
+            QCOMPARE(network.requests.size(), before + 1);
             QVERIFY(!QFile::exists(updater.m_file.fileName()));
         }
     }
 
     void publicRelease()
     {
-        if (qEnvironmentVariableIsEmpty("SR_TEST_PUBLIC_VERSION")) QSKIP("Optional live GitHub check");
+        if (qEnvironmentVariableIsEmpty("SR_TEST_PUBLIC_VERSION")) QSKIP("Optional live update check");
         Session session({{QHostAddress::LocalHost, 8}}, 0);
-        Updater updater(session);
+        const bool forceBackup = qEnvironmentVariableIntValue("SR_TEST_FORCE_BACKUP") == 1;
+        const bool requirePrimary = qEnvironmentVariableIntValue("SR_TEST_REQUIRE_PRIMARY") == 1;
+        QVERIFY2(!(forceBackup && requirePrimary), "Conflicting live test options");
+        PrimaryUnavailableNetwork unavailable;
+        bool usedBackup = false;
+        Updater updater(session, forceBackup ? &unavailable : nullptr);
+        connect(&updater, &Updater::changed, this, [&] { usedBackup |= updater.usingBackup(); });
         connect(updater.m_network, &QNetworkAccessManager::finished, this, [](QNetworkReply *reply) {
             qInfo() << reply->url().host() << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
                     << reply->error();
@@ -207,6 +341,8 @@ private slots:
         QCoreApplication::setApplicationVersion(updater.version());
         updater.check();
         QTRY_COMPARE_WITH_TIMEOUT(updater.phase(), Updater::Current, 30000);
+        if (requirePrimary) QVERIFY2(!usedBackup, "At least one request had to fall back to GitHub");
+        if (forceBackup) QVERIFY2(usedBackup, "Backup was not exercised");
     }
 };
 

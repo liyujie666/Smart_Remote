@@ -1,4 +1,4 @@
-**[下载 Smart Remote {tag} 安装包（Windows 10 / 11 x64）](https://github.com/liyujie666/Smart_Remote/releases/download/{tag}/SmartRemote-Setup-x64.exe)**
+**[下载 Smart Remote {tag} 安装包（Windows 10 / 11 x64）](https://47.93.200.196/smartremote/releases/download/{tag}/SmartRemote-Setup-x64.exe)** · [GitHub 下载](https://github.com/liyujie666/Smart_Remote/releases/download/{tag}/SmartRemote-Setup-x64.exe)
 
 {notes}
 

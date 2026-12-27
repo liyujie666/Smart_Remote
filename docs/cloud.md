@@ -8,7 +8,9 @@
 | 服务器 UDP 45875 | 协调两端 UDP 打洞 |
 | 服务器 TCP 45876 | 直连未成功时转发两端的加密数据 |
 
-客户端先尝试局域网，其次 P2P，最后中继。服务端监听 `0.0.0.0`，客户端填公网地址。只需为上表三项配置入站规则，按两端实际来源限制范围。Windows 直连用的 45873 和独立手动中继的 45874 不需要在云端开放。参阅[阿里云轻量应用服务器防火墙](https://help.aliyun.com/zh/simple-application-server/user-guide/manage-the-firewall-of-a-server)，同时检查系统和宝塔的防火墙。
+客户端先尝试局域网，其次 P2P，最后中继。服务端监听 `0.0.0.0`，客户端填公网地址。仅部署账号与中继服务时，为上表三项配置入站规则，按两端实际来源限制范围。Windows 直连用的 45873 和独立手动中继的 45874 不需要在云端开放。参阅[阿里云轻量应用服务器防火墙](https://help.aliyun.com/zh/simple-application-server/user-guide/manage-the-firewall-of-a-server)，同时检查系统和宝塔的防火墙。
+
+官方云机还单独运行 [HTTPS 更新服务](../deploy/updates/README.md)，使用 TCP 443 分发安装包并保留 TCP 80 供证书验证。常规客户端发布使用 [Publish.ps1](../release/README.md)，不会触发 Hub 停服或升级。自建账号服务器无需安装更新服务。
 
 ## 1. 准备运行包
 

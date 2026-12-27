@@ -111,6 +111,11 @@ internal fun AccountHome(account: AccountState, model: LanModel, page: HomePage,
                         }
                     }
                     if (page != HomePage.Devices) Title(page.title)
+                    if (page == HomePage.Devices && model.updates.release != null)
+                        TextButton(onClick = model.updates::show) {
+                            Glyph(Symbol.Update, Blue, 17.dp)
+                            Text("  发现新版 v" + model.updates.release?.version + "，查看更新")
+                        }
                     if (page == errorPage && error.isNotBlank())
                         Text(error, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.error)
                     when (page) {

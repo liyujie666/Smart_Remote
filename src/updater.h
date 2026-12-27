@@ -37,6 +37,7 @@ class Updater final : public QObject {
     Q_PROPERTY(QString notes READ notes NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(bool patch READ patch NOTIFY changed)
+    Q_PROPERTY(bool usingBackup READ usingBackup NOTIFY changed)
     Q_PROPERTY(bool installed READ installed CONSTANT)
     Q_PROPERTY(bool hasStandardLauncher READ hasStandardLauncher CONSTANT)
     Q_PROPERTY(qint64 size READ size NOTIFY changed)
@@ -54,6 +55,7 @@ public:
     QString notes() const { return m_release.notes; }
     QString error() const { return m_error; }
     bool patch() const { return m_patch; }
+    bool usingBackup() const { return m_usingBackup; }
     bool installed() const { return !m_runtime.isEmpty(); }
     static constexpr int ReturnForUpdate = 70;
     static constexpr int ReturnForPeerUpdate = 71;
@@ -91,7 +93,7 @@ private:
     const updates::Asset &asset() const { return m_patch ? m_release.patch : m_release.setup; }
     void setPhase(Phase phase);
     void fail(const QString &message);
-    void fetch(const QUrl &url);
+    void fetch();
     void readData();
     void finish();
     void resetTransfer();
@@ -106,6 +108,7 @@ private:
     QString m_error;
     Phase m_phase = Idle;
     bool m_automatic = true, m_patch = false;
+    bool m_usingBackup = false;
     bool m_launcher = false;
     bool m_allowPeerUpdates = true;
     QString m_peerTarget;

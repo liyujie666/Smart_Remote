@@ -227,7 +227,7 @@ bool PeerUpdate::receive(const wire::Message &message)
         complete(status == HostBusy && data[1] == 1 ? tr("本次需完整安装。请先退出被控端其他客户端（含托盘），当前连接继续。") :
             status == HostBusy ? tr("被控端正忙或暂不允许更新，请稍后再试。") :
             status == Cancelled ? tr("被控端已取消更新，连接继续。") :
-            tr("被控端更新失败，当前连接继续。请检查 GitHub 访问和正式版更新包。"));
+            tr("被控端更新失败，当前连接继续。请检查被控端的网络连接和正式版更新包。"));
         return true;
     }
     if (status == CheckingRelease && m_phase == Checking) return true;

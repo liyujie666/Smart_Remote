@@ -22,7 +22,9 @@
 #include <bcrypt.h>
 
 namespace {
-const QString Releases = QStringLiteral("https://github.com/liyujie666/Smart_Remote/releases/");
+const QUrl Primary(QStringLiteral("https://47.93.200.196/smartremote/releases/"));
+const QUrl Backup(QStringLiteral("https://github.com/liyujie666/Smart_Remote/releases/"));
+const QString Manifest = QStringLiteral("SmartRemote-Windows-x64.json");
 const QString Setup = QStringLiteral("SmartRemote-Setup-x64.exe");
 const QString Patch = QStringLiteral("SmartRemote-Update-x64.exe");
 constexpr qint64 ManifestLimit = 32 * 1024;
@@ -110,10 +112,15 @@ bool updates::validVersion(const QString &version)
 
 bool updates::trustedUrl(const QUrl &url)
 {
-    if (!url.isValid() || url.scheme() != "https" || url.port(443) != 443 || !url.userInfo().isEmpty())
+    if (!url.isValid() || url.scheme() != "https" || url.port(443) != 443 ||
+        url.authority().contains('@') || url.hasFragment())
         return false;
-    return (url.host() == "github.com" && url.path().startsWith("/liyujie666/Smart_Remote/releases/"))
-        || url.host() == "release-assets.githubusercontent.com" || url.host() == "objects.githubusercontent.com";
+    if (url.host() == "release-assets.githubusercontent.com" || url.host() == "objects.githubusercontent.com")
+        return true;
+    const auto path = url.path(QUrl::FullyEncoded);
+    if (path.contains('%') || path.contains("..")) return false;
+    return (url.host() == Primary.host() && path.startsWith(Primary.path()) && !url.hasQuery())
+        || (url.host() == Backup.host() && path.startsWith(Backup.path()));
 }
 
 bool updates::newer(const QString &candidate, const QString &current)
@@ -281,8 +288,9 @@ void Updater::check()
     m_error.clear();
     m_release = {};
     m_patch = false;
+    m_usingBackup = false;
     m_phase = Checking;
-    fetch(QUrl(Releases + "latest/download/SmartRemote-Windows-x64.json"));
+    fetch();
 }
 
 void Updater::returnForUpdate()
@@ -306,12 +314,18 @@ void Updater::download()
     if (!m_dir->isValid() || !m_file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return fail(tr("无法创建临时文件，请检查磁盘空间和写入权限。"));
     m_phase = Downloading;
-    // Pin the version the user saw even if a newer release appears mid-download.
-    fetch(QUrl(Releases + "download/v" + m_release.version + "/" + (m_patch ? Patch : Setup)));
+    fetch();
 }
 
-void Updater::fetch(const QUrl &url)
+void Updater::fetch()
 {
+    // Both origins use the same immutable tag paths. Never refresh latest
+    // when retrying a package or resolving a peer's exact version.
+    const auto version = m_phase == Checking ? m_peerTarget : m_release.version;
+    const auto dir = version.isEmpty() ? QStringLiteral("latest/download/") : "download/v" + version + "/";
+    const auto name = m_phase == Checking ? Manifest : (m_patch ? Patch : Setup);
+    const auto url = (m_usingBackup ? Backup : Primary).resolved(QUrl(dir + name));
+    if (!updates::trustedUrl(url)) return fail(tr("更新地址未通过验证。"));
     QNetworkRequest request(url);
     request.setRawHeader("User-Agent", "SmartRemote-Updater/1");
     request.setRawHeader("Accept-Encoding", "identity");
@@ -319,11 +333,15 @@ void Updater::fetch(const QUrl &url)
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     request.setMaximumRedirectsAllowed(5);
-    request.setTransferTimeout(m_phase == Checking ? 12000 : 30000);
+    request.setTransferTimeout(m_phase == Checking ? (m_usingBackup ? 12000 : 6000)
+                                                   : (m_usingBackup ? 30000 : 10000));
     m_reply = m_network->get(request);
     m_reply->setReadBufferSize(256 * 1024);
     connect(m_reply, &QNetworkReply::redirected, this, [this](const QUrl &target) {
-        if (!updates::trustedUrl(target)) return fail(tr("更新地址未通过验证。"));
+        // The static primary never redirects. Only GitHub can redirect to
+        // its release CDN, and cannot redirect back to the primary.
+        if (!m_usingBackup || target.host() == Primary.host() || !updates::trustedUrl(target))
+            return fail(tr("更新地址未通过验证。"));
         m_reply->redirectAllowed();
     });
     connect(m_reply, &QNetworkReply::readyRead, this, &Updater::readData);
@@ -360,12 +378,30 @@ bool Updater::verifiedFile() const
 void Updater::finish()
 {
     const int status = m_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (status == 404 && m_phase == Checking)
-        return fail(tr("GitHub 最新版本尚未提供更新清单，请稍后再试。"));
-    if (m_reply->error() != QNetworkReply::NoError || status != 200 || !updates::trustedUrl(m_reply->url()))
-        return fail(tr("无法从 GitHub 获取更新，请检查网络后重试。"));
+    const auto url = m_reply->url();
+    if (!updates::trustedUrl(url) || (m_usingBackup ? url.host() == Primary.host() : url != m_reply->request().url()))
+        return fail(tr("更新地址未通过验证。"));
+    if (m_reply->error() != QNetworkReply::NoError || status != 200) {
+        if (m_usingBackup) {
+            if (status == 404 && m_phase == Checking)
+                return fail(tr("GitHub 备用源未找到对应版本的更新清单，请稍后再试。"));
+            return fail(tr("无法从阿里云和 GitHub 获取更新，请检查网络后重试。"));
+        }
+        // Retry transport/HTTP errors only. Discard partial bytes, keeping
+        // the verified manifest for the peer's restart handoff.
+        m_reply->disconnect(this);
+        m_reply->deleteLater();
+        m_reply = nullptr;
+        m_received = 0;
+        if (m_phase == Checking) m_manifest.clear();
+        else if (!m_file.resize(0) || !m_file.seek(0))
+            return fail(tr("无法重置临时文件，请检查磁盘空间和写入权限。"));
+        m_usingBackup = true;
+        return fetch();
+    }
+    auto *reply = m_reply;
     if (m_reply->bytesAvailable()) readData();
-    if (!m_reply) return;
+    if (m_reply != reply) return;
     m_reply->deleteLater();
     m_reply = nullptr;
     if (m_phase == Checking) {
@@ -415,7 +451,8 @@ void Updater::checkPeerVersion(const QString &target)
     m_error.clear();
     m_patch = false;
     m_release = {};
-    fetch(QUrl(Releases + "download/v" + target + "/SmartRemote-Windows-x64.json"));
+    m_usingBackup = false;
+    fetch();
 }
 
 void Updater::abandonPeerUpdate()

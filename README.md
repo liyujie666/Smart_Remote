@@ -3,8 +3,8 @@
 <p align="center">Windows 10 / 11 x64 远程协助 · Android 主控 · C++20 · Qt 6 / QML · Kotlin / Compose</p>
 
 <p align="center">
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.5-m5/SmartRemote-Android-0.3.5-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
+  <a href="https://47.93.200.196/smartremote/releases/download/v0.12.6/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
+  <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.6-m5/SmartRemote-Android-0.3.6-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v0.12.5 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.5-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v0.12.6 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.6-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
@@ -32,7 +32,7 @@
 | 无互联网或仅在内网使用 | 电脑端选「设置 → 高级连接 → 局域网直连」，手机端在登录页点「局域网直连」，无需登录。 |
 | 私有部署 | 在「设置 → 高级连接 → 自定义服务器」指定域名或 IP 和证书指纹。 |
 
-> 从 v0.8.1 起默认连接 `47.93.200.196:45875`。升级时，旧校园网地址与原证书指纹均匹配的配置会切换到新地址，其他自定义配置保留。账号功能需管理员先完成[服务器迁移](docs/cloud.md)。若原校园网服务仍在使用，可在「设置 → 高级连接 → 自定义服务器」手动保存原地址。检查更新通过 GitHub 进行，无需登录账号。
+> 从 v0.8.1 起默认连接 `47.93.200.196:45875`。升级时，旧校园网地址与原证书指纹均匹配的配置会切换到新地址，其他自定义配置保留。账号功能需管理员先完成[服务器迁移](docs/cloud.md)。若原校园网服务仍在使用，可在「设置 → 高级连接 → 自定义服务器」手动保存原地址。检查更新无需登录，修改账号服务器不会改变官方更新地址。
 
 ![我的设备](docs/screenshots/account-devices.png)
 
@@ -57,12 +57,16 @@
 
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [Windows 离线安装包（EXE）](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe) | [最新正式版](https://github.com/liyujie666/Smart_Remote/releases/latest) |
-| Android 8.0 及以上，arm64-v8a / x86_64 | [安卓 APK（19.8 MiB）](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.5-m5/SmartRemote-Android-0.3.5-m5.apk) | [0.3.5-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.5-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.5-m5/SHA256SUMS.txt) |
+| Windows 10 / 11 x64 | [阿里云 v0.12.6](https://47.93.200.196/smartremote/releases/download/v0.12.6/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v0.12.6/SmartRemote-Setup-x64.exe) | [v0.12.6 说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v0.12.6) |
+| Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.6-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.6-m5/SmartRemote-Android-0.3.6-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.6-m5/SmartRemote-Android-0.3.6-m5.apk) | [0.3.6-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.6-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.6-m5/SHA256SUMS.txt) |
+
+**从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。无法访问 GitHub 时，可从上表的阿里云链接下载新版并覆盖安装一次。
+
+支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
 ### 安卓安装与使用
 
-在要控制的电脑上安装并打开 Windows 客户端。在手机上下载上表中的 APK，打开文件并按系统提示安装。安卓更新请从[发布列表](https://github.com/liyujie666/Smart_Remote/releases)选择新版 Android APK。
+在要控制的电脑上安装并打开 Windows 客户端。在手机上下载上表中的 APK，打开文件并按系统提示安装。支持应用内更新的版本可在登录页或「我的 → 检查更新」查看新版。默认在前台空闲时自动检查，支持关闭。下载后还会核对包名、版本和发行签名。按 Android 系统提示允许此来源安装应用，返回后点击「安装更新」并确认。
 
 > [!IMPORTANT]
 > **装过旧调试版的用户**请先确认能重新登录，并记下自建服务器地址和证书指纹。新版使用独立发行签名，需先卸载旧调试版。卸载会清除本地登录信息和设置。重新登录后，请核对设备身份和电脑上的单独授权。
@@ -84,12 +88,12 @@
 
 ### Windows 安装与更新
 
-1. **首次安装**。在每台参与远控的 Windows 电脑上运行 [SmartRemote-Setup-x64.exe](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe)。只需这一个文件，可以通过 U 盘或局域网传给其他电脑。安装包自带依赖，安装过程无需联网。客户端安装到当前用户的 `%LOCALAPPDATA%\Programs\SmartRemote\app`，从桌面或开始菜单启动。可在 Windows「已安装的应用」中卸载。
+1. **首次安装**。在每台参与远控的 Windows 电脑上运行[上表](#安装与更新)中的 `SmartRemote-Setup-x64.exe`。只需这一个文件，可以通过 U 盘或局域网传给其他电脑。安装包自带依赖，安装过程无需联网。客户端安装到当前用户的 `%LOCALAPPDATA%\Programs\SmartRemote\app`，从桌面或开始菜单启动。可在 Windows「已安装的应用」中卸载。
 2. **从旧版迁移**。v0.5.0 及更早的便携版需要手动安装一次。退出旧版后再安装，之后请使用新建的快捷方式。安装版沿用同一 Windows 用户的客户端资料，旧便携目录不会被覆盖。若旧目录还在运行账号或中继服务，请保留该目录。
-3. **检查更新**。从 v0.6.0 起，启动约 3 秒后及运行期间每 6 小时在空闲时检查 GitHub Releases。在「设置 → 检查更新」可手动检查或关闭自动检查。默认管理员模式下如发现更新，选择「切换到普通模式」，退出本次登录后将重新检查更新。发现新版时点击版本提示，阅读说明与大小，选择「下载更新」。下载校验完成后，点击「退出并安装」打开安装向导。可以取消下载或稍后再说，开始远控会话时会关闭更新窗口并取消尚未完成的更新。
-4. **下载量**。已安装的运行库与新版一致时只下载客户端更新包，可跨版本更新。运行库变化或使用便携版时下载完整安装包。小包不能用于首次安装。更新不需要自建云服务器，在线检查和下载需要能访问 GitHub。无法联网时可以手动传递完整安装包进行覆盖安装，局域网协助仍可使用。
+3. **检查更新**。启动约 3 秒后及运行期间每 6 小时在空闲时检查更新。在「设置 → 检查更新」可手动检查或关闭自动检查。默认管理员模式下如发现更新，选择「切换到普通模式」，退出本次登录后将重新检查更新。发现新版时点击版本提示，阅读说明与大小，选择「下载更新」。下载校验完成后，点击「退出并安装」打开安装向导。可以取消下载或稍后再说，开始远控会话时会关闭更新窗口并取消尚未完成的更新。
+4. **下载量**。已安装的运行库与新版一致时只下载客户端更新包，可跨版本更新。运行库变化或使用便携版时下载完整安装包。小包不能用于首次安装。
 
-客户端使用内置公钥验证更新清单，并核对安装文件的长度和 SHA-256。首次下载请核对[官方发布页](https://github.com/liyujie666/Smart_Remote/releases/latest)上的安装包 SHA-256，可在下载目录运行 `Get-FileHash .\SmartRemote-Setup-x64.exe`。安装包未使用 Windows Authenticode 证书签名，可能出现 [SmartScreen 提示](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)。来源不明或校验不符时请勿运行。
+客户端使用内置公钥验证更新清单，并核对安装文件的长度和 SHA-256。首次下载请在下载目录运行 `Get-FileHash .\SmartRemote-Setup-x64.exe`，与对应版本的[官方发布页](https://github.com/liyujie666/Smart_Remote/releases)上的 SHA-256 比对。安装包未使用 Windows Authenticode 证书签名，可能出现 [SmartScreen 提示](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)。来源不明或校验不符时请勿运行。
 
 | [其他发布文件](https://github.com/liyujie666/Smart_Remote/releases/latest) | 用途 |
 | --- | --- |
@@ -103,7 +107,7 @@
 **首次使用前，两端都需要 v0.8.0 或更高版本。** v0.7.3 及更早的客户端不会报告版本，请先通过「设置 → 检查更新」或完整安装包升级一次。此后主控端版本更高时，已获控制权限的用户会看到版本差异。仅查看、版本相同或被控端更新时，主控端不会发起安装。
 
 1. 先完成文件传输并关闭文件面板。在主控端右上角点击「更新被控端」。选择「稍后」可以继续使用原版本，点击「版本差异」可再展开。
-2. 主控端保留窗口及全屏状态，显示「被控端版本更新中」。被控端从本项目 GitHub Releases 获取与主控端版本号一致的签名清单，下载并校验对应更新包。下载期间连接保留，远程键鼠暂停。被控端可取消更新。获取或校验失败时原会话继续。
+2. 主控端保留窗口及全屏状态，显示「被控端版本更新中」。被控端从其支持的更新源获取与主控端版本号一致的签名清单，下载并校验对应更新包。下载期间连接保留，远程键鼠暂停。被控端可取消更新。获取或校验失败时原会话继续。
 3. 被控端安装后立即重启客户端。主控端保留原窗口，显示重连倒计时，最多等待两分钟。只有收到目标版本和首帧画面才会提示更新成功。主控端可随时断开。
 4. 如果重连后仍是旧版本，可以继续控制。右上角会保留「更新未完成」和实际版本，本次重连不再提供安装按钮。请从被控端系统托盘退出其他 Smart Remote 实例，重新建立会话后再试。若持续失败，请退出所有客户端后运行完整安装包。点窗口的 × 只会收起到托盘。
 
@@ -113,7 +117,7 @@
 
 **适用条件**
 
-- 被控端须为安装版，可访问项目发布页，并允许远程更新。安装版默认开启，可在「设置 → 常规设置」关闭「允许已获控制权限的对方发起官方更新并重连」。此开关与空闲时自动检查更新相互独立。手动以管理员身份打开的客户端需要先通过普通快捷方式启动。
+- 被控端须为安装版，可访问至少一个包含目标版本的受信更新源，并允许远程更新。安装版默认开启，可在「设置 → 常规设置」关闭「允许已获控制权限的对方发起官方更新并重连」。此开关与空闲时自动检查更新相互独立。手动以管理员身份打开的客户端需要先通过普通快捷方式启动。
 - 手动局域网和账号局域网直连沿用原地址与端口。手动中继沿用原服务器。账号 P2P 和账号中继在更新前预留一个临时中继房间，需开放账号服务器的中继端口。重连沿用本次控制和声音授权，以普通权限运行。被控端可以取消等待。
 - 运行库匹配时，v0.8.2 的远程更新补丁会自检并切换客户端程序，其他运行中的实例继续用原版本直至退出。更换运行库需要完整安装。v0.8.2 起的被控端会在重启前检查其他实例，发现占用时保留原连接和登录。
 

@@ -1,0 +1,32 @@
+{
+	admin off
+	auto_https disable_redirects
+	default_sni 47.93.200.196
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			idle 30s
+		}
+	}
+}
+
+https://47.93.200.196 {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			profile shortlived
+		}
+	}
+	root * /srv/smartremote-updates/public
+	header X-Content-Type-Options nosniff
+	header /smartremote/releases/latest/* Cache-Control "no-store"
+	@assets {
+		method GET HEAD
+		path_regexp assets ^/smartremote/releases/(latest/download/SmartRemote-(Windows-x64|Android)\.json|download/(v[0-9]+\.[0-9]+\.[0-9]+/SmartRemote-(Windows-x64\.json|(Setup|Update)-x64\.exe)|android-v[0-9][0-9A-Za-z.-]*/SmartRemote-Android(\.json|-[0-9][0-9A-Za-z.-]*\.apk)))$
+	}
+	handle @assets {
+		file_server
+	}
+	respond 404
+}

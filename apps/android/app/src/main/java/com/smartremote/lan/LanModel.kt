@@ -61,6 +61,7 @@ private fun endMessage(reason: Int) = when (reason) {
 /** Main-thread owner. Session identity fences network/codec callbacks, epoch fences gestures. */
 class LanModel(app: Application) : AndroidViewModel(app) {
     internal val preferences = RemotePreferences(app)
+    internal val updates = AndroidUpdater(app)
     var state by mutableStateOf(LanState(limit = preferences.limit))
         private set
     private val service = Intent(app, RemoteSessionService::class.java)
@@ -622,6 +623,7 @@ class LanModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun syncService() {
+        updates.idle(visible && !disposed, state.phase != Phase.Idle)
         val app = getApplication<RemoteApplication>()
         val status = connectionStatus
         if (status == null) {
@@ -649,6 +651,7 @@ class LanModel(app: Application) : AndroidViewModel(app) {
 
     fun visible(show: Boolean) {
         if (!show) {
+            updates.idle(false, state.phase != Phase.Idle)
             background.hide(state.phase == Phase.Viewing)
             focus(false)
             main.removeCallbacks(returnTimeout)
@@ -748,6 +751,7 @@ class LanModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        updates.dispose()
         main.removeCallbacks(reconnect)
         main.removeCallbacks(feedbackTimeout)
         feedback.clear()

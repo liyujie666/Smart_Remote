@@ -49,6 +49,7 @@ private slots:
         Session host(loop, 0);
         host.setElevated(policy >= 3);
         TestUpdateNetwork network;
+        network.status = 404;
         Updater updater(host, &network);
         updater.m_runtime = policy == 1 ? QByteArray{} : QByteArray(32, 'x');
         updater.m_allowPeerUpdates = policy != 2;
@@ -74,9 +75,11 @@ private slots:
         }
         job->request();
         job->request();
-        QTRY_COMPARE(network.requests.size(), 1);
-        QCOMPARE(network.requests.first().path(),
-                 "/liyujie666/Smart_Remote/releases/download/v0.9.1/SmartRemote-Windows-x64.json");
+        QTRY_COMPARE(network.requests.size(), 2);
+        QCOMPARE(network.requests.first(),
+                 QUrl("https://47.93.200.196/smartremote/releases/download/v0.9.1/SmartRemote-Windows-x64.json"));
+        QCOMPARE(network.requests.last(),
+                 QUrl("https://github.com/liyujie666/Smart_Remote/releases/download/v0.9.1/SmartRemote-Windows-x64.json"));
         QTRY_VERIFY(!job->busy());
         QVERIFY(viewer.notice().contains("失败"));
         QCOMPARE(host.state(), Session::Sharing);
@@ -127,7 +130,7 @@ private slots:
         QTest::addColumn<QString>("mode");
         for (const auto *mode : {"lan", "manualRelay", "accountLan", "accountRelay", "accountPunch", "process",
                                  "accountProcess", "rollback", "accountRollback", "accountExpiredLogin",
-                                 "expired", "damaged", "wrongVersion"})
+                                 "expired", "damaged", "wrongVersion", "backupPackage"})
             QTest::newRow(mode) << QString::fromLatin1(mode);
     }
 
@@ -158,6 +161,10 @@ private slots:
         host.peerUpdate()->m_localVersion = "0.0.1";
         TestUpdateNetwork network;
         network.replies = {manifest, patch};
+        if (mode == "backupPackage") {
+            network.replies = {manifest, patch.left(2048), patch};
+            network.errors = {QNetworkReply::NoError, QNetworkReply::RemoteHostClosedError};
+        }
         Updater updater(host, &network);
         updater.m_allowPeerUpdates = true;
         updater.m_runtime = release->runtime;
@@ -204,7 +211,12 @@ private slots:
         QVERIFY2(!install.isEmpty(), qPrintable(host.notice()));
         QVERIFY(updater.m_prepared);
         QCOMPARE(clicks.size(), 0);
-        QCOMPARE(network.requests.size(), 2);
+        QCOMPARE(network.requests.size(), mode == "backupPackage" ? 3 : 2);
+        if (mode == "backupPackage") {
+            QCOMPARE(network.requests.at(1).host(), "47.93.200.196");
+            QCOMPARE(network.requests.last().host(), "github.com");
+            QCOMPARE(updater.m_manifest, manifest);
+        }
         QCOMPARE(network.requests.last().fileName(), "SmartRemote-Update-x64.exe");
         const auto id = host.account()->id(), number = host.account()->deviceNumber();
         // Replace only the installer/process boundary. The real signed

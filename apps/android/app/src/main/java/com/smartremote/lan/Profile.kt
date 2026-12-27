@@ -71,6 +71,9 @@ internal fun Profile(account: AccountState, model: LanModel, logout: () -> Unit)
         HorizontalDivider(color = DividerColor)
         HomeLink("意见反馈", Symbol.Feedback) { panel = ProfilePanel.Feedback }
         HorizontalDivider(color = DividerColor)
+        HomeLink("检查更新", Symbol.Update, model.updates.release?.let { "发现 v" + it.version }
+            ?: "v" + BuildConfig.VERSION_NAME, action = model.updates::show)
+        HorizontalDivider(color = DividerColor)
         HomeLink("关于 Smart Remote", Symbol.Info) { panel = ProfilePanel.About }
     }
 

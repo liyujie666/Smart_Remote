@@ -4,6 +4,10 @@ plugins {
 }
 
 val nativeRoot = rootProject.file("../..")
+// Build both clients from the same public release key (Windows BCRYPT_RSAPUBLIC_BLOB).
+val updateKey = Regex("""UpdatePublicKey\[\]\s*=\s*"([A-Za-z0-9+/=]+)";""")
+    .find(nativeRoot.resolve("src/updatekey.h").readText())?.groupValues?.get(1)
+    ?: error("Missing release public key in src/updatekey.h")
 val openssl = providers.gradleProperty("srOpenSslDir")
     .getOrElse(nativeRoot.resolve("build-m2/openssl").absolutePath)
 
@@ -16,8 +20,9 @@ android {
         applicationId = "com.smartremote.lan"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.3.5-m5"
+        versionCode = 9
+        versionName = "0.3.6-m5"
+        buildConfigField("String", "UPDATE_KEY", "\"$updateKey\"")
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild.cmake {
             arguments += listOf("-DSR_PRODUCT=viewer", "-DBUILD_TESTING=OFF",
@@ -29,7 +34,10 @@ android {
         path = nativeRoot.resolve("CMakeLists.txt")
         version = providers.gradleProperty("srCmakeVersion").getOrElse("3.22.1")
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -52,4 +60,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     testImplementation("junit:junit:4.13.2")
+    // The Android SDK stub has no JSON parser in local JVM tests.
+    testImplementation("org.json:json:20250517")
 }

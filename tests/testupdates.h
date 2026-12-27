@@ -15,7 +15,7 @@ inline QByteArray releaseFile(const QString &name)
 // Exercises the production reply handlers without network traffic or a test key in the client.
 class TestUpdateReply : public QNetworkReply {
 public:
-    TestUpdateReply(const QNetworkRequest &request, QByteArray body, int status,
+    TestUpdateReply(const QNetworkRequest &request, QByteArray body, int status, NetworkError error,
                     const QUrl &redirect, QObject *parent, int delay = 0)
         : QNetworkReply(parent), data(std::move(body))
     {
@@ -23,12 +23,16 @@ public:
         setUrl(request.url());
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
         open(ReadOnly | Unbuffered);
-        QTimer::singleShot(delay, this, [this, redirect] {
+        QTimer::singleShot(delay, this, [this, redirect, error] {
             if (isFinished()) return;
-            if (!redirect.isEmpty()) emit redirected(redirect);
+            if (!redirect.isEmpty()) {
+                connect(this, &QNetworkReply::redirectAllowed, this, [this, redirect] { setUrl(redirect); });
+                emit redirected(redirect);
+            }
             if (isFinished()) return;
             emit readyRead();
             if (isFinished()) return;
+            if (error != NoError) setError(error, "simulated transfer error");
             setFinished(true);
             emit finished();
         });
@@ -60,11 +64,13 @@ public:
     int status = 200;
     int delay = 0;
     QList<QByteArray> replies;
+    QList<QNetworkReply::NetworkError> errors;
     QList<QUrl> requests;
 protected:
     QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
     {
         requests.append(request.url());
-        return new TestUpdateReply(request, replies.isEmpty() ? body : replies.takeFirst(), status, redirect, this, delay);
+        const auto error = errors.isEmpty() ? QNetworkReply::NoError : errors.takeFirst();
+        return new TestUpdateReply(request, replies.isEmpty() ? body : replies.takeFirst(), status, error, redirect, this, delay);
     }
 };

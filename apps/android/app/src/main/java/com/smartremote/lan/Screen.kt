@@ -64,6 +64,8 @@ fun RemoteScreen(model: LanModel) {
             else -> AccountHome(account, model, page, { page = it },
                 assistTarget, { assistTarget = it })
         }
+        if (model.updates.open && state.phase == Phase.Idle && activity != null)
+            UpdateSheet(model.updates, activity)
     }
 }
 
