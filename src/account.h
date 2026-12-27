@@ -86,6 +86,7 @@ signals:
 private:
     friend class Session;
     friend class PeerUpdate;
+    friend class AccountTests;
     friend class Updater;
     enum class LoginMode { Password, Remember, Resume, Update };
     QString savedTicket() const;
@@ -103,6 +104,9 @@ private:
     void handle(const QJsonObject &msg);
     void begin(const QJsonObject &msg);
     void end();
+    bool canInteractLocally() const;
+    bool reloadPeerAuthorization();
+    void rejectLocked();
     bool active() const { return !m_peerId.isEmpty(); }
     bool trusted() const;
     bool canAutoGrant() const;

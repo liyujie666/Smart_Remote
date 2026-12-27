@@ -275,7 +275,7 @@ bool NativeInput::applyText(const QString &text)
 {
     // Respect injected test backends, and never deliver a line while a remote
     // modifier is held. Send both halves of surrogate pairs in the same batch.
-    if (!m_native || !m_keys.isEmpty() || text.isEmpty() || text.size() > wire::MaxTextBytes / 2)
+    if (!m_native || !m_keys.isEmpty() || text.isEmpty() || text.size() > sr::wire::MaxTextBytes / 2)
         return false;
     std::vector<INPUT> events;
     events.reserve(text.size() * 2);

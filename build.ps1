@@ -5,6 +5,7 @@ param(
     [string]$OpenSslBin = 'D:\MiniConda\pkgs\openssl-3.5.10-hbb43b14_0\Library\bin',
     [string]$VcRuntimeBin = 'D:\MiniConda\pkgs\vc14_runtime-14.44.35208-h4927774_12\Library\bin',
     [switch]$Package,
+    [switch]$ConsoleServiceInstaller,
     [string]$DefaultServer = $env:SMART_REMOTE_SERVER,
     [string]$DefaultPin = $env:SMART_REMOTE_PIN,
     [switch]$Installer,
@@ -49,7 +50,7 @@ try {
     $env:QT_FORCE_STDERR_LOGGING = '1'
     $env:SR_TEST_RELEASE_DIR = $null
     $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=ON',
-        "-DFFMPEG_ROOT=$FfmpegRoot", '-DRELAY_ONLY=OFF',
+        "-DFFMPEG_ROOT=$FfmpegRoot", '-DSR_PRODUCT=desktop', '-DRELAY_ONLY=OFF',
         "-DOPENSSL_ROOT_DIR=$OpenSslBin\..", "-DOPENSSL_INCLUDE_DIR:PATH=$OpenSslBin\..\include",
         '-ULIB_EAY', '-USSL_EAY', '-UOPENSSL_CRYPTO_LIBRARY',
         "-DCMAKE_PREFIX_PATH=$QtRoot", "-DCMAKE_CXX_COMPILER=$compiler\bin\g++.exe")
@@ -64,6 +65,11 @@ try {
     Assert-RemoteExit 'Build'
     & ctest --test-dir $build --output-on-failure
     Assert-RemoteExit 'Tests'
+    # Separate opt-in artifact. The user-mode installer and portable client
+    # never install a service, run this MSI, or require its presence.
+    if ($ConsoleServiceInstaller) {
+        & "$PSScriptRoot\release\console\Package.ps1" -ServiceExe "$build\SmartRemoteConsole.exe" -OutputDir $outRoot
+    }
     if (!$Package -and !$Installer) { return }
 
     New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
@@ -154,7 +160,7 @@ try {
     Compress-Archive -LiteralPath $relayDir -DestinationPath $relayZip -Force
     $zip = Join-Path $outRoot 'SmartRemote-Windows-x64.zip'
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zip -Force
-    $sources = @('src','qml','tests','docs','release','deploy','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','.gitattributes','README.md','THIRD_PARTY.md') |
+    $sources = @('src','sdk','qml','tests','docs','release','deploy','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','.gitattributes','README.md','THIRD_PARTY.md') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $sourceZip = Join-Path $outRoot 'SmartRemote-Source.zip'
     foreach ($item in $sources) {

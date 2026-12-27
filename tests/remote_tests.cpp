@@ -198,34 +198,6 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
-    void mobileTextFraming()
-    {
-        Message message{};
-        for (auto header : {"5352021500000000", "5352021500000003", "5352021500000802"}) {
-            auto bytes = QByteArray::fromHex(header);
-            QCOMPARE(take(bytes, message), Result::Invalid);
-        }
-        for (int size : {0, 3, MaxTextBytes + 2}) {
-            const QByteArray bytes(size, 'A');
-            QVERIFY(pack(Type::Text, bytes).isEmpty());
-            QVERIFY(!decodeText(bytes));
-        }
-        const QByteArray line(MaxTextBytes, 'A');
-        auto bytes = pack(Type::Text, line);
-        QCOMPARE(bytes.first(HeaderSize), QByteArray::fromHex("5352021500000800"));
-        bytes += pack(Type::Ping);
-        QCOMPARE(take(bytes, message), Result::Ready);
-        QCOMPARE(message.type, Type::Text);
-        QCOMPARE(message.payload, line);
-        QVERIFY(decodeText(message.payload));
-        QCOMPARE(take(bytes, message), Result::Ready);
-        QCOMPARE(message.type, Type::Ping);
-        QVERIFY(bytes.isEmpty());
-        for (auto bad : {"0000", "000d", "000a", "0009", "007f", "0085", "2028", "2029",
-                         "dc00", "d800", "d8000020", "d800d800"})
-            QVERIFY(!decodeText(QByteArray::fromHex(bad)));
-    }
-
     void mobileText_data()
     {
         QTest::addColumn<bool>("control");
@@ -262,11 +234,6 @@ private slots:
         if (control && negotiated && valid) {
             QTRY_COMPARE(texts.size(), 1);
             QCOMPARE(texts.front().front().toString(), QStringLiteral("a\u4f60\U0001f600"));
-            host.transfer()->setPanelOpen(true);
-            QSignalSpy releases(&host, &Session::releaseRequested);
-            QVERIFY(viewer.write(pack(Type::Text, line) + pack(Type::Release)) > 0);
-            QTRY_COMPARE(releases.size(), 1);
-            QCOMPARE(texts.size(), 1);
             QCOMPARE(host.state(), Session::Sharing);
         } else {
             QTRY_COMPARE(host.state(), Session::Idle);
@@ -528,6 +495,71 @@ private slots:
         QCOMPARE(host.targetHeight(), 1080);
         host.stop();
         QTRY_COMPARE(viewer.state(), Session::Idle);
+    }
+
+    void switchRolesWithoutRestart()
+    {
+        // Reuse the very same Session. An unacknowledged frame, mute, active
+        // mouse button or desktop request must not cross a role change.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Session first(endpoints, 0, dir.filePath("first.dat"));
+        first.host(loop);
+        QVERIFY(first.listeningPort());
+        Session client(endpoints, first.listeningPort(), dir.filePath("client.dat"));
+        client.configureVideo(720, 30, 8, 2, false);
+        QSignalSpy frames(&client, &Session::frameReceived);
+        QSignalSpy releases(&first, &Session::releaseRequested);
+        QSignalSpy inputs(&first, &Session::inputReceived);
+        client.join(loop, first.code());
+        QTRY_COMPARE(first.state(), Session::Authorizing);
+        first.approve(true, true);
+        QTRY_COMPARE(client.state(), Session::Viewing);
+        QVERIFY(client.audioAllowed() && client.canSwitchDisplay());
+        client.setMuted(true);
+        client.requestDesktopMode({1280, 720});
+        client.sendInput({Input::Down, 1});
+        QTRY_COMPARE(inputs.count(), 1);
+        first.sendFrame("abandoned");
+        QTRY_COMPARE(frames.count(), 1);
+        first.stop();
+        QTRY_COMPARE(client.state(), Session::Idle);
+        QCOMPARE(releases.count(), 1);
+        QVERIFY(!client.muted() && !client.audioAllowed() && !client.controlAllowed());
+
+        client.host(loop);
+        QCOMPARE(client.state(), Session::Listening);
+        Session observer(endpoints, client.listeningPort(), dir.filePath("observer.dat"));
+        QSignalSpy received(&observer, &Session::frameReceived);
+        QSignalSpy acks(&client, &Session::frameAcknowledged);
+        QSignalSpy blocked(&client, &Session::inputReceived);
+        observer.join(loop, client.code());
+        QTRY_COMPARE(client.state(), Session::Authorizing);
+        QVERIFY(!client.canSendFrame());
+        client.approve(false, false);
+        QTRY_COMPARE(observer.state(), Session::Viewing);
+        QVERIFY(!client.audioAllowed() && !client.canSwitchDisplay());
+        QCOMPARE(client.targetHeight(), 720);
+        QCOMPARE(client.targetFps(), 30);
+        QCOMPARE(client.targetMbps(), 8);
+        QCOMPARE(client.codecMode(), 2);
+        QVERIFY(!client.adaptive() && client.canSendFrame());
+        client.frameDecoded(); // late callback from the previous role
+        observer.sendInput({Input::Down, 1});
+        client.sendFrame("new");
+        QTRY_COMPARE(received.count(), 1);
+        observer.frameDecoded();
+        QTRY_COMPARE(acks.count(), 1);
+        QCOMPARE(blocked.count(), 0);
+        observer.stop();
+        QTRY_COMPARE(client.state(), Session::Idle);
+
+        client.host(loop);
+        observer.join(loop, client.code());
+        QTRY_COMPARE(client.state(), Session::Authorizing);
+        client.reject();
+        QTRY_COMPARE(observer.state(), Session::Idle);
+        QVERIFY(!client.controlAllowed() && !client.audioAllowed() && !client.canSendFrame());
     }
 
     void stalledViewer()

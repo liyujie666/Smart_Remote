@@ -9,7 +9,8 @@ ApplicationWindow {
     height: 580
     minimumWidth: viewing ? 740 : 858
     minimumHeight: viewing ? 430 : 540
-    title: viewing ? session.peer + "  ·  " + session.routeLabel + "  ·  Smart Remote" :
+    title: viewing ? (session.remoteLocked ? "等待电脑解锁  ·  " : "") + session.peer + "  ·  " + session.routeLabel + "  ·  Smart Remote" :
+           session.state === Session.Sharing && session.desktopLocked ? "已暂停共享  ·  Smart Remote" :
            session.state === Session.Sharing ? (session.controlAllowed ? "远程控制中" : "屏幕共享中") +
                (session.audioAllowed ? " · 声音共享中" : "") + "  ·  Smart Remote" :
            "Smart Remote  ·  远程协助"
@@ -39,6 +40,7 @@ ApplicationWindow {
     }
     property Updater updater: null
     property string captureBackend: ""
+    property string consoleStatus: ""
     property bool paused: false
     function showUpdates() { updatePanel.open() }
     property bool wasMaximized: false
@@ -115,6 +117,15 @@ ApplicationWindow {
                 root.leaveFullScreen()
             }
         }
+        function onRemoteLockChanged() {
+            if (session.remoteLocked) {
+                files.close()
+                controls.close()
+                displayMenu.close()
+            } else if (root.viewing) {
+                Qt.callLater(root.focusDesktop)
+            }
+        }
         function onNoticeChanged() {
             if (session.notice.length) toastTimer.restart()
         }
@@ -125,6 +136,7 @@ ApplicationWindow {
         visible: !root.viewing
         hotkeyActive: root.hotkeyActive
         captureBackend: root.captureBackend
+        consoleStatus: root.consoleStatus
         updater: root.updater
         trayAvailable: root.trayAvailable
         onTrayRequested: root.hideToTray()
@@ -190,6 +202,7 @@ ApplicationWindow {
                 anchors.rightMargin: root.full ? 0 : 14
                 RemoteButton {
                     objectName: "viewerResolution"
+                    enabled: !session.remoteLocked
                     text: "分辨率"
                     kind: "light"; height: 36; font.pixelSize: 14
                     onClicked: {
@@ -199,6 +212,7 @@ ApplicationWindow {
                 }
                 RemoteButton {
                     objectName: "viewerFiles"
+                    enabled: !session.remoteLocked
                     text: session.transfer.pending ? "收文件" : session.transfer.busy ? "传输中" : "文件"
                     kind: "light"; height: 36; font.pixelSize: 14
                     onClicked: {
@@ -208,6 +222,7 @@ ApplicationWindow {
                 }
                 RemoteButton {
                     objectName: "mute"
+                    enabled: !session.remoteLocked
                     visible: session.audioAllowed
                     text: session.muted ? "打开声音" : "静音"
                     kind: "light"; height: 36; font.pixelSize: 14
@@ -219,12 +234,13 @@ ApplicationWindow {
                 }
                 RemoteButton {
                     objectName: "pauseControl"
-                    text: !session.controlAllowed ? "仅查看" : root.paused ? "恢复控制" : "暂停控制"
+                    text: session.remoteLocked ? "已锁屏" :
+                          !session.controlAllowed ? "仅查看" : root.paused ? "恢复控制" : "暂停控制"
                     symbol: !session.controlAllowed || root.paused ? "eye" : "pointer"
                     kind: "light"
                     height: 36
                     font.pixelSize: 14
-                    enabled: session.controlAllowed
+                    enabled: session.controlAllowed && !session.remoteLocked
                     onClicked: {
                         root.paused = !root.paused
                         controls.close()
@@ -266,12 +282,12 @@ ApplicationWindow {
             anchors.top: viewerBar.bottom
             anchors.bottom: parent.bottom
             width: parent.width
-            interactive: root.viewing && session.controlAllowed && !root.paused && !session.peerUpdate.busy
+            interactive: root.viewing && session.controlAllowed && !session.remoteLocked && !root.paused && !session.peerUpdate.busy
                          && !session.transfer.inputBlocked && !controls.visible && !displayMenu.visible
             Text {
                 visible: desktop.frameSize.width < 1 && !session.peerUpdate.busy
                 anchors.centerIn: parent
-                text: "正在等待第一帧画面…"
+                text: session.remoteLocked ? "等待电脑解锁" : "正在等待第一帧画面…"
                 color: "#c6d6ed"
                 font.pixelSize: 16
             }
@@ -538,7 +554,7 @@ ApplicationWindow {
                     ["怎么用自建中继？", "共享方选择「公网中继」，填写中继地址和接入密钥。只把中继地址和连接码发给对方。"],
                     ["怎么更换账号服务器？", "先退出登录，在「自定义服务器」中填写地址和管理员提供的证书指纹。"]
                 ] : session.state === Session.Idle ? [
-                    ["怎么连接自己的电脑？", "两台电脑登录同一账号，点设备卡片上的「连接」。普通模式默认免确认，管理员控制需单独授权。"],
+                    ["怎么连接自己的电脑？", "登录同一账号，点设备卡片上的「连接」。开启同账号免确认后，普通模式可直接控制。管理员模式下，Android 主控设备首次连接也可直接控制。"],
                     ["怎么请别人帮忙？", "双方登录后，在「远程协助」点「开启接收」。只把 ID 和验证码发给信任的人，核对后再允许。"],
                     ["怎么帮别人？", "在「远程协助」输入对方的设备 ID 和验证码，点「发起协助」，等对方确认。"],
                     ["怎么收回控制权限？", "在「设置 → 安全设置」关闭同账号免确认。已单独信任的设备可在「管理单独授权」中撤销。"]

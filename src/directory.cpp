@@ -686,7 +686,11 @@ struct Directory::Impl {
         if (binary(sid).isEmpty()) return p->fail("无效的会话编号。");
         if (sid != p->sid) return; // late fallback / close of a previous attempt
         auto &call = calls.find(sid).value();
-        if (op == "end") return end(sid, p, "对方已结束连接。");
+        if (op == "end") {
+            if (p == call.host && msg["reason"].toString() == "locked" && p->user == call.viewer->user)
+                return end(sid, p, "电脑已锁屏，本次连接需要在电脑上确认。请先解锁后重试。");
+            return end(sid, p, "对方已结束连接。");
+        }
         if (call.stage == "committed") return;
         if (op == "lan") {
             if (call.stage != "lan") return;

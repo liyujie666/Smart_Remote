@@ -30,7 +30,7 @@ public:
     explicit FileTransfer(QObject *parent = nullptr);
     void setTransport(Send send, Writable writable);
     void setActive(bool active);
-    bool receive(QByteArrayView packet);
+    bool receive(QByteArrayView packet, bool refuseOffers = false);
 
     bool active() const { return m_active; }
     bool busy() const { return m_state != Idle; }

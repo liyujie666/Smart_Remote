@@ -5,6 +5,7 @@
 #include <QMutex>
 #include <QObject>
 #include <array>
+#include <sr/wire.h>
 #include <memory>
 
 struct SwrContext;
@@ -12,8 +13,9 @@ struct tWAVEFORMATEX;
 
 namespace audio {
 constexpr int Rate = 48000;
-constexpr int Frames = Rate / 100; // 10 ms, interleaved stereo
-constexpr int PacketBytes = 6 + Frames - 1;
+constexpr int Frames = sr::wire::AudioFrames;
+constexpr int PacketBytes = sr::wire::AudioBytes;
+static_assert(Frames == Rate / 100); // 10 ms, interleaved stereo
 using PcmBlock = std::array<qint16, Frames * 2>;
 
 QByteArray encode(const PcmBlock &pcm);

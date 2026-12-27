@@ -1,14 +1,26 @@
-#include "streamcontrol.h"
-#include <algorithm>
+#include <sr/stream_control.h>
+#include <sr/wire.h>
 
-void StreamControl::reset(codec::VideoSettings settings, bool adaptive)
+namespace sr::session {
+std::optional<VideoSettings> VideoSettings::fromOptions(int height, int fps, int mbps, int mode)
+{
+    if ((height != 720 && height != 1080 && height != 1440) || fps < 15 || fps > 240
+        || mbps < 1 || mbps > 100 || mode < 0 || mode > 2)
+        return std::nullopt;
+    return VideoSettings{height, fps, mbps * 1000, mode == 0, mode == 2};
+}
+
+void StreamControl::reset(VideoSettings settings, bool adaptive)
 {
     *this = StreamControl();
+    // A non-UI caller must not be able to overflow the budgets or divide by zero.
+    settings.fps = std::clamp(settings.fps, 1, 240);
+    settings.bitrateKbps = std::clamp(settings.bitrateKbps, 400, 100000);
     m_target = settings;
     m_adaptive = adaptive;
 }
 
-codec::VideoSettings StreamControl::current() const
+VideoSettings StreamControl::current() const
 {
     static constexpr int percent[] = {100, 75, 50, 30, 15, 7, 3};
     // Keep desktop text legible while reducing the refresh rate and bit budget.
@@ -51,23 +63,23 @@ int StreamControl::audioQueueLimit() const
 
 bool StreamControl::full() const
 {
-    return m_pending.size() >= window() || m_bytes >= flightLimit();
+    return pendingCount() >= window() || m_bytes >= flightLimit();
 }
 
-bool StreamControl::ready(qint64 now, qint64 queued) const
+bool StreamControl::ready(std::int64_t now, std::int64_t queued) const
 {
     return now >= m_next && !full() && queued < queueLimit();
 }
 
-bool StreamControl::stalled(qint64 now) const
+bool StreamControl::stalled(std::int64_t now) const
 {
-    return !m_pending.isEmpty() && now - m_pending.head().sent > 10000;
+    return !m_pending.empty() && now - m_pending.front().sent > LivenessMs;
 }
 
-bool StreamControl::push(qint64 now, int bytes, bool jpeg)
+bool StreamControl::push(std::int64_t now, int bytes, bool jpeg)
 {
-    if (m_pending.size() >= MaxFrames) return false;
-    m_pending.enqueue({now, bytes});
+    if (bytes <= 0 || bytes > wire::MaxFrame || pendingCount() >= MaxFrames) return false;
+    m_pending.push_back({now, bytes});
     m_bytes += bytes;
     // JPEG has no native rate controller. Pace the next capture according to
     // actual frame bytes; never queue up copies of a stale desktop.
@@ -87,24 +99,25 @@ bool StreamControl::push(qint64 now, int bytes, bool jpeg)
     return true;
 }
 
-bool StreamControl::ack(qint64 now)
+bool StreamControl::ack(std::int64_t now)
 {
-    if (m_pending.isEmpty()) return false;
+    if (m_pending.empty()) return false;
     const bool limited = full();
-    const auto frame = m_pending.dequeue();
+    const auto frame = m_pending.front();
+    m_pending.pop_front();
     m_bytes -= frame.bytes;
     const int ms = int(now - frame.sent);
     if (m_base < 0 || (!m_adaptive && ms < m_base)) m_base = ms;
     m_delay = m_delay < 0 ? ms : (m_delay * 7 + ms + 4) / 8;
     if (m_adaptive && m_times.size() < 512) {
-        m_times.append(ms);
+        m_times.push_back(ms);
         m_ackedBytes += frame.bytes;
         if (limited) ++m_limited;
     }
     return true;
 }
 
-void StreamControl::sample(qint64 now, qint64 queued, qint64 elapsed)
+void StreamControl::sample(std::int64_t now, std::int64_t queued, std::int64_t elapsed)
 {
     if (!m_adaptive) return;
     // ACKs include network, scheduling and decoding. A steady 230 ms path
@@ -119,7 +132,7 @@ void StreamControl::sample(qint64 now, qint64 queued, qint64 elapsed)
     const bool backedUp = limited && (median > base + margin ||
         (m_limited * 2 >= count && low > base + margin / 2));
     const bool stalled = m_pending.size() >= 2
-        && now - m_pending.head().sent > std::max(400, base + 3 * margin);
+        && now - m_pending.front().sent > std::max(400, base + 3 * margin);
     const bool blocked = queued >= queueLimit() || stalled;
     // If a rate cut didn't move even the lower quintile, a route/scheduling
     // change may have raised the delay floor. Relearn it instead of repeatedly
@@ -135,11 +148,11 @@ void StreamControl::sample(qint64 now, qint64 queued, qint64 elapsed)
     else if (count && low < base) m_base = (base + low) / 2;
     else if (count && !pressure)
         m_base += std::min(count < 3 ? 5 : 25, (low - base + 2) / 4);
-    const auto delivered = m_ackedBytes * 8 / std::max<qint64>(1, elapsed);
+    const auto delivered = m_ackedBytes * 8 / std::max<std::int64_t>(1, elapsed);
     // Drain a severe backlog immediately, even while collecting evidence
     // for a profile change. The temporary cap expires at the next sample.
     m_drainLimit = backedUp && !rebase && median > base + 2 * margin && delivered > 0
-        ? int(std::clamp<qint64>(delivered * (base + 2 * margin) / 8, 8192, 1536 * 1024)) : 0;
+        ? int(std::clamp<std::int64_t>(delivered * (base + 2 * margin) / 8, 8192, 1536 * 1024)) : 0;
     m_ackedBytes = 0;
     m_times.clear();
     m_limited = 0;
@@ -159,7 +172,7 @@ void StreamControl::sample(qint64 now, qint64 queued, qint64 elapsed)
     // Desktop interaction is intermittent. Idle periods neither restore
     // quality on their own nor erase evidence from previous short scrolls.
     if (healthy) ++m_good;
-    else if (count || pressure || !m_pending.isEmpty()) m_good = 0;
+    else if (count || pressure || !m_pending.empty()) m_good = 0;
     if (m_level < 6 && m_bad >= (m_level < 3 ? 2 : 3)) {
         if (backedUp) m_beforeCut = median;
         ++m_level;
@@ -177,4 +190,5 @@ void StreamControl::sample(qint64 now, qint64 queued, qint64 elapsed)
     } else return;
     m_good = m_bad = 0;
     m_settle = 1;
+}
 }

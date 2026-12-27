@@ -1,20 +1,50 @@
-cmake_minimum_required(VERSION 3.24)
-project(SmartRemote VERSION 0.12.0 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.22...3.24)
+project(SmartRemote VERSION 0.12.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(RELAY_ONLY "Build the headless relay without the Windows client" OFF)
+set(SR_PRODUCT "" CACHE STRING "Product: desktop (default), hub or core")
+set_property(CACHE SR_PRODUCT PROPERTY STRINGS "" desktop hub core)
+if(SR_PRODUCT STREQUAL "")
+    if(RELAY_ONLY)
+        set(SR_PRODUCT hub)
+    else()
+        set(SR_PRODUCT desktop)
+    endif()
+elseif(RELAY_ONLY AND NOT SR_PRODUCT STREQUAL "hub")
+    message(FATAL_ERROR "RELAY_ONLY=ON conflicts with SR_PRODUCT=${SR_PRODUCT}")
+elseif(NOT SR_PRODUCT MATCHES "^(desktop|hub|core)$")
+    message(FATAL_ERROR "Unsupported SR_PRODUCT=${SR_PRODUCT}. Choose desktop, hub or core.")
+endif()
+
+if(MSVC)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4>")
+else()
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
+endif()
+
+# Configure the portable targets before Qt setup and Windows definitions.
+if(NOT SR_PRODUCT STREQUAL "hub")
+    include(CTest)
+    add_subdirectory(sdk/wire)
+    add_subdirectory(sdk/session)
+    add_subdirectory(sdk/host)
+    add_subdirectory(sdk/viewer)
+    if(BUILD_TESTING)
+        add_subdirectory(tests/core)
+    endif()
+    if(SR_PRODUCT STREQUAL "core")
+        return()
+    endif()
+endif()
+
 find_package(Qt6 6.6 REQUIRED COMPONENTS Core Network Sql)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup()
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-endif()
-if(MSVC)
-    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4>")
-else()
-    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
 endif()
 
 add_library(remote_route STATIC src/relayprotocol.cpp src/relayprotocol.h src/punch.cpp src/punch.h)
@@ -33,7 +63,7 @@ if(WIN32)
     target_sources(SmartRemoteRelay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/relay.rc")
 endif()
 target_link_libraries(SmartRemoteRelay PRIVATE remote_relay Qt6::Sql)
-if(RELAY_ONLY)
+if(SR_PRODUCT STREQUAL "hub")
     install(TARGETS SmartRemoteRelay RUNTIME DESTINATION bin)
     option(BUILD_TESTING "Build the headless hub tests" OFF)
     if(BUILD_TESTING)
@@ -55,7 +85,7 @@ if(RELAY_ONLY)
     return()
 endif()
 if(NOT WIN32)
-    message(FATAL_ERROR "Use -DRELAY_ONLY=ON to build just the relay on this platform.")
+    message(FATAL_ERROR "Use -DSR_PRODUCT=core for the SDK or -DSR_PRODUCT=hub for the relay.")
 endif()
 find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2 Concurrent)
 set(FFMPEG_ROOT "D:/ffmpeg/ffmpeg-7.1-full_build-shared" CACHE PATH "FFmpeg 7.1 development files")
@@ -71,7 +101,6 @@ add_library(remote_core STATIC
     src/video.cpp src/video.h
     src/mfencoder.cpp src/mfencoder.h
     src/audio.cpp src/audio.h
-    src/streamcontrol.cpp src/streamcontrol.h
     src/devices.cpp src/devices.h
     src/account.cpp src/account.h
     src/wallpaper.cpp src/wallpaper.h
@@ -101,7 +130,7 @@ target_compile_definitions(remote_core PRIVATE SMART_REMOTE_VERSION="${PROJECT_V
                                                SMART_REMOTE_PIN="${SMART_REMOTE_PIN}")
 target_include_directories(remote_core PUBLIC src)
 target_include_directories(remote_core SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
-target_link_libraries(remote_core PUBLIC remote_route Qt6::Gui Qt6::Network
+target_link_libraries(remote_core PUBLIC sr_viewer_role sr_host remote_route Qt6::Gui Qt6::Network
     PRIVATE Qt6::Concurrent ${avcodec_LIB} ${avutil_LIB} ${swscale_LIB} ${swresample_LIB}
     ole32 uuid mfuuid strmiids crypt32 bcrypt user32 OpenSSL::Crypto)
 
@@ -115,7 +144,19 @@ add_library(remote_desktop STATIC
     src/bridge.cpp src/bridge.h
 )
 target_link_libraries(remote_desktop PUBLIC remote_core Qt6::Quick Qt6::QuickControls2
-    PRIVATE d3d11 dxgi gdi32 user32 wtsapi32 dwmapi shell32)
+    PRIVATE d3d11 dxgi gdi32 user32 wtsapi32 dwmapi shell32 advapi32)
+
+# Optional, independently installed status monitor. No Qt, transport or input backend.
+set(REMOTE_FILE_NAME SmartRemoteConsole)
+set(REMOTE_DESCRIPTION "Smart Remote - local console status")
+configure_file(src/remote.rc.in console.rc @ONLY)
+add_executable(SmartRemoteConsole src/console/console_service.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/console.rc")
+set_target_properties(SmartRemoteConsole PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_link_libraries(SmartRemoteConsole PRIVATE advapi32 wtsapi32)
+if(MINGW)
+    target_link_options(SmartRemoteConsole PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
 
 set(REMOTE_FILE_NAME SmartRemote)
 set(REMOTE_DESCRIPTION "Smart Remote - desktop sharing")
@@ -127,9 +168,15 @@ target_link_libraries(SmartRemote PRIVATE remote_desktop shell32 advapi32)
 file(GLOB UI_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.svg")
 qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 
-include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_subdirectory(tests/interop)
+    add_executable(console_status_tests tests/console_status_tests.cpp)
+    set_target_properties(console_status_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_include_directories(console_status_tests PRIVATE src)
+    target_link_libraries(console_status_tests PRIVATE advapi32 wtsapi32)
+    add_test(NAME console_status_tests COMMAND console_status_tests)
+    add_test(NAME console_self_test COMMAND SmartRemoteConsole --self-test)
     foreach(suite remote video audio stream filetransfer feature punch account directory update peerupdate)
         qt_add_executable(${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(${suite}_tests PRIVATE remote_core Qt6::Test)
@@ -143,6 +190,12 @@ if(BUILD_TESTING)
     qt_add_executable(nativeinput_tests tests/nativeinput_tests.cpp)
     target_link_libraries(nativeinput_tests PRIVATE remote_desktop Qt6::Test)
     add_test(NAME nativeinput_tests COMMAND nativeinput_tests)
+
+    qt_add_executable(lockscreen_tests tests/lockscreen_tests.cpp)
+    target_link_libraries(lockscreen_tests PRIVATE remote_desktop Qt6::Test)
+    add_test(NAME lockscreen_tests COMMAND lockscreen_tests)
+    set_tests_properties(lockscreen_tests PROPERTIES ENVIRONMENT
+        "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_SCALE_FACTOR=1")
 
     qt_add_executable(displaymode_tests tests/displaymode_tests.cpp)
     target_link_libraries(displaymode_tests PRIVATE remote_desktop Qt6::Test)

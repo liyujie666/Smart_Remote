@@ -5,7 +5,9 @@
 #include "devices.h"
 #include "account.h"
 #include "filetransfer.h"
-#include "streamcontrol.h"
+#include "video.h"
+#include <sr/host.h>
+#include <sr/viewer_role.h>
 #include "peerupdate.h"
 #include <QElapsedTimer>
 #include <QQueue>
@@ -20,11 +22,13 @@ private:
     void incomingConnection(qintptr fd) override { accept(fd); }
 };
 
-// The same state machine runs at both ends. Only the host in Sharing can
-// dispatch input. Only the viewer in Viewing can dispatch a frame.
+// Qt adapter for the two SDK roles. Session owns the socket, platform services
+// and QML-facing state. Only a verified connection may enter either role.
 class Session final : public QObject {
     Q_OBJECT
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
+    Q_PROPERTY(bool desktopLocked READ desktopLocked NOTIFY desktopChanged)
+    Q_PROPERTY(bool remoteLocked READ remoteLocked NOTIFY remoteLockChanged)
     Q_PROPERTY(QStringList addresses READ addresses NOTIFY addressesChanged)
     Q_PROPERTY(QString address READ address NOTIFY stateChanged)
     Q_PROPERTY(QString peer READ peer NOTIFY stateChanged)
@@ -59,7 +63,7 @@ class Session final : public QObject {
     Q_PROPERTY(int codecMode READ codecMode NOTIFY profileChanged)
     Q_PROPERTY(bool followDisplay MEMBER m_followDisplay NOTIFY displayPreferenceChanged)
     Q_PROPERTY(bool displayNegotiated READ displayNegotiated NOTIFY stateChanged)
-    Q_PROPERTY(bool canSwitchDisplay READ canSwitchDisplay NOTIFY stateChanged)
+    Q_PROPERTY(bool canSwitchDisplay READ canSwitchDisplay NOTIFY displayCapabilityChanged)
     Q_PROPERTY(QSize desktopPixels READ desktopPixels NOTIFY desktopPixelsChanged)
     Q_PROPERTY(QString streamInfo READ streamInfo NOTIFY statsChanged)
     Q_PROPERTY(QString backend READ backend NOTIFY statsChanged)
@@ -76,11 +80,13 @@ public:
     QString address() const { return viaRelay() ? m_relay : m_local.address.toString(); }
     QString peer() const { return m_peer; }
     QString code() const { return m_code; }
-    bool controlAllowed() const { return m_control; }
+    bool controlAllowed() const { return m_state == Viewing ? m_viewer.control() : m_state == Sharing && m_host.control(); }
     int exitRemaining() const { return m_exitRemaining; }
     Q_INVOKABLE bool requestExit();
     Q_INVOKABLE void cancelExit();
     Q_INVOKABLE bool confirmExit();
+    bool desktopLocked() const { return m_locked; }
+    bool remoteLocked() const { return m_state == Viewing && m_viewer.desktopLocked(); }
     bool elevated() const { return m_elevated; }
     static bool adminOnStart();
     void setAdminOnStart(bool enabled);
@@ -91,7 +97,7 @@ public:
     int remaining() const;
     int seconds() const { return int((m_clock.elapsed() - m_since) / 1000); }
     int fps() const { return m_fps; }
-    int latency() const { return m_latency; }
+    int latency() const { return m_viewer.latency(); }
     QString notice() const { return m_notice; }
     QString machine() const;
     int port() const { return m_port; }
@@ -103,21 +109,25 @@ public:
     bool autoGranted() const { return m_account.m_autoGranted; }
     bool viaRelay() const { return !m_relay.isEmpty() || m_account.stage() == "relay"; }
     QString routeLabel() const;
-    bool audioAllowed() const { return m_audio; }
+    bool audioAllowed() const { return m_state == Viewing ? m_viewer.audio() : m_state == Sharing && m_host.audio(); }
     bool muted() const { return m_muted; }
     void setMuted(bool muted);
     FileTransfer *transfer() { return &m_transfer; }
     PeerUpdate *peerUpdate() { return &m_peerUpdate; }
     Devices *devices() { return &m_devices; }
     codec::VideoSettings videoSettings() const;
-    bool displayNegotiated() const { return m_displayNegotiated; }
-    bool canSwitchDisplay() const { return m_desktopNegotiated && m_control; }
+    bool displayNegotiated() const {
+        return m_state == Viewing ? m_viewer.displayNegotiated() : m_state == Sharing && m_host.displayNegotiated();
+    }
+    bool canSwitchDisplay() const {
+        return m_state == Viewing ? m_viewer.canSwitchDisplay() : m_state == Sharing && m_host.canSwitchDisplay();
+    }
     QSize desktopPixels() const { return m_desktopPixels; }
-    int targetHeight() const { return m_stream.target().height; }
-    int targetFps() const { return m_stream.target().fps; }
-    int targetMbps() const { return m_stream.target().bitrateKbps / 1000; }
-    bool adaptive() const { return m_stream.adaptive(); }
-    int codecMode() const { return m_stream.target().jpegOnly ? 2 : m_stream.target().hardware ? 0 : 1; }
+    int targetHeight() const { return m_host.stream().target().height; }
+    int targetFps() const { return m_host.stream().target().fps; }
+    int targetMbps() const { return m_host.stream().target().bitrateKbps / 1000; }
+    bool adaptive() const { return m_host.stream().adaptive(); }
+    int codecMode() const { return m_host.stream().target().jpegOnly ? 2 : m_host.stream().target().hardware ? 0 : 1; }
     QString streamInfo() const;
     QString backend() const { return m_backend; }
     void setBackend(const QString &backend);
@@ -151,6 +161,9 @@ public:
 
 signals:
     void stateChanged();
+    void desktopChanged();
+    void remoteLockChanged();
+    void displayCapabilityChanged();
     void exitRemainingChanged();
     void routeChanged();
     void addressesChanged();
@@ -175,11 +188,16 @@ signals:
 
 private:
     friend class Bridge;
+    friend class AccountTests;
+    void desktopState(bool locked, bool disconnected);
+    bool notifyDesktopLock();
     friend class Account;
     friend class PeerUpdate;
     void syncAvailability() { m_account.syncAvailability(); }
+    void hostConnected(bool autoApprove, bool audio = false);
     void grant(bool control, bool audio);
     void deliverEncoded(const QByteArray &frame);
+    void completeFrame(sr::viewer::Viewer::FrameId frame);
     void flushAudio();
     void transition(State next);
     void incoming(qintptr fd);
@@ -193,6 +211,8 @@ private:
     bool send(wire::Type type, QByteArrayView payload = {});
     void receive();
     bool handle(const wire::Message &msg);
+    bool handleHost(const wire::Message &msg, qint64 now);
+    bool handleViewer(const wire::Message &msg, qint64 now);
     void tick();
 
     QList<lan::Endpoint> m_endpoints;
@@ -202,21 +222,22 @@ private:
     QSslSocket *m_socket = nullptr;
     QTimer m_tick;
     QElapsedTimer m_clock;
-    qint64 m_since = 0, m_handshakeAt = 0, m_lastPeer = 0, m_pingAt = 0;
-    qint64 m_sampleAt = 0, m_lastWarning = -5000, m_videoBytes = 0;
+    qint64 m_since = 0, m_handshakeAt = 0;
+    qint64 m_sampleAt = 0, m_videoBytes = 0;
     qint64 m_nextFileChunk = 0;
     qint64 m_exitDeadline = 0;
     int m_exitRemaining = 0;
-    int m_fps = 0, m_frames = 0, m_latency = -1, m_failures = 0;
-    bool m_control = false, m_pingPending = false, m_audio = false, m_muted = false;
+    int m_fps = 0, m_frames = 0, m_failures = 0;
+    bool m_muted = false;
     int m_throughput = 0;
     struct AudioPacket { QByteArray data; qint64 expires; };
     QQueue<AudioPacket> m_pendingAudio;
     QTimer m_audioRetry;
-    StreamControl m_stream;
-    bool m_followDisplay = false, m_displayNegotiated = false;
+    sr::host::Host m_host;
+    sr::viewer::Viewer m_viewer;
+    bool m_followDisplay = false;
     bool m_showStreamStats = true;
-    bool m_elevated = false, m_adminPending = false, m_desktopNegotiated = false;
+    bool m_elevated = false, m_adminPending = false;
     QSize m_desktopRequest, m_desktopPixels;
     QTimer m_modeTimer;
     qint64 m_nextModeAt = 0;
@@ -227,6 +248,7 @@ private:
     Account m_account;
     PeerUpdate m_peerUpdate;
     bool m_locked = false;
+    bool m_disconnectedSession = false;
     QString m_relay, m_backend;
     QByteArray m_room, m_adminKey;
     enum RoutePhase { Direct, Challenge, Reply, Paired } m_route = Direct;

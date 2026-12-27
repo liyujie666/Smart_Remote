@@ -1230,6 +1230,12 @@ private slots:
         waitForLayout(local);
         auto *automatic = local->findChild<QQuickItem *>("allowSameAccountControl");
         QVERIFY(automatic && automatic->isVisible() && automatic->property("checked").toBool());
+        auto *scope = local->findChild<QQuickItem *>("sameAccountScope");
+        auto *warning = local->findChild<QQuickItem *>("mobileAdminWarning");
+        QVERIFY(scope && scope->isVisible() && scope->property("text").toString().contains("Android"));
+        QVERIFY(scope->property("text").toString().contains("管理员模式"));
+        QVERIFY(warning && warning->isVisible() && warning->property("text").toString().contains("自行上报"));
+        QVERIFY(warning->property("text").toString().contains("单独信任"));
         preview(local, "account-security.png");
         click(local, "allowSameAccountControl");
         QVERIFY(!host.account()->allowSameAccountControl());

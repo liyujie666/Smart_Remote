@@ -37,6 +37,18 @@ struct Hub {
 
 class AccountTests final : public QObject {
     Q_OBJECT
+    static void loginAndroid(Hub &hub, Session &viewer)
+    {
+        // The test client supplies Android's metadata at login. The real Hub
+        // creates the directory and both peers negotiate a real TLS channel.
+        hub.login(viewer, "phone");
+        auto *b = viewer.account();
+        QVERIFY(!b->m_login.isEmpty());
+        b->m_login["platform"] = "android";
+        b->m_login["deviceType"] = "phone";
+        b->m_login["canHost"] = false;
+    }
+
 private slots:
     void initTestCase() { QVERIFY(lan::initTls()); }
 
@@ -770,6 +782,305 @@ private slots:
         QTRY_COMPARE(second.state(), Session::Idle);
         QTRY_COMPARE(a->verificationCode().size(), 6);
         QVERIFY(a->verificationCode() != code);
+    }
+
+    void lockedDesktopLoginAndPresence()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        Session host(loop, 0, hub.tmp.filePath("host.dat")), viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        auto *a = host.account(), *b = viewer.account();
+        hub.login(host, "host", true);
+        QTRY_VERIFY(a->online());
+        const auto id = a->id();
+        hub.login(viewer, "viewer");
+        QTRY_COMPARE(b->devices().size(), 2);
+        const auto peer = [&] { return b->devices().first().toMap(); };
+        QCOMPARE(peer()["id"].toString(), id);
+        a->disconnectForRestart();
+        QTRY_VERIFY(!peer()["online"].toBool());
+        host.desktopState(true, false);
+        QVERIFY(a->canResume());
+        a->autoLogin();
+        QTRY_COMPARE(a->id(), id);
+        QTRY_VERIFY(peer()["online"].toBool());
+        QVERIFY(!peer()["busy"].toBool());
+        b->call(id);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.desktopLocked() && host.autoGranted() && !viewer.audioAllowed());
+        QTRY_VERIFY(viewer.remoteLocked());
+        QVERIFY(viewer.controlAllowed() && !viewer.canSwitchDisplay());
+        QTRY_VERIFY(peer()["busy"].toBool()); // a real session occupies the host
+
+        // Only synthetic bytes and Qt signals, no system lock or native input.
+        QSignalSpy inputs(&host, &Session::inputReceived);
+        QSignalSpy releases(&host, &Session::releaseRequested);
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        host.sendFrame("private");
+        viewer.sendInput({wire::Input::Move, 0, 10, 20});
+        viewer.releaseInput(); // ordered after the mouse event on the same socket
+        QTRY_VERIFY(!releases.isEmpty());
+        QVERIFY(inputs.isEmpty() && frames.isEmpty());
+        host.desktopState(false, false);
+        QCOMPARE(host.state(), Session::Sharing);
+        QTRY_VERIFY(!viewer.remoteLocked());
+        host.sendFrame("public");
+        QTRY_COMPARE(frames.size(), 1);
+        QCOMPARE(frames.first().first().toByteArray(), QByteArray("public"));
+        viewer.frameDecoded();
+        viewer.sendInput({wire::Input::Move, 0, 30, 40});
+        QTRY_COMPARE(inputs.size(), 1);
+        QCOMPARE(inputs.first().first().value<wire::Input>().x, 30);
+
+        host.desktopState(true, false);
+        QCOMPARE(host.state(), Session::Sharing);
+        host.desktopState(false, true);
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QCOMPARE(host.state(), Session::Idle);
+        QVERIFY(a->online());
+        QTRY_VERIFY(peer()["busy"].toBool());
+        b->call(id);
+        QTRY_VERIFY(b->error().contains("忙"));
+        QCOMPARE(host.state(), Session::Idle);
+        host.desktopState(true, false);
+        QTRY_VERIFY(!peer()["busy"].toBool());
+        b->call(id);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+    }
+
+    void lockedDesktopRejectsConsentAndAssistance()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        Session host(loop, 0, hub.tmp.filePath("host.dat")), viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        Session guest(loop, 0, hub.tmp.filePath("guest.dat"));
+        auto *a = host.account(), *b = viewer.account(), *c = guest.account();
+        a->setAllowSameAccountControl(false);
+        hub.login(host, "host", true);
+        QTRY_VERIFY(a->online());
+        hub.login(viewer, "viewer");
+        c->login(hub.server(), hub.identity.pin(), "other", password, "guest", true);
+        QTRY_COMPARE(b->devices().size(), 2);
+        QTRY_VERIFY(c->online());
+        a->setAssistance(true);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        const auto code = a->verificationCode();
+        host.desktopState(true, false);
+        a->setAssistance(true);
+        a->refreshCode();
+        QVERIFY(!a->assistanceEnabled() && a->verificationCode().isEmpty());
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY2(viewer.notice().contains("锁屏"), qPrintable(viewer.notice()));
+        QCOMPARE(host.state(), Session::Idle);
+        c->assist(a->deviceNumber(), code);
+        QTRY_COMPARE(guest.state(), Session::Idle);
+        QVERIFY(!c->error().isEmpty() && !c->error().contains("锁屏"));
+        QCOMPARE(host.state(), Session::Idle);
+        host.desktopState(false, false);
+        QVERIFY(!a->assistanceEnabled() && a->verificationCode().isEmpty());
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.desktopState(true, false);
+        host.approve(true, false, true);
+        QCOMPARE(host.state(), Session::Idle);
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(a->trustedDevices().isEmpty());
+
+        host.desktopState(false, false);
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        host.desktopState(true, false);
+        QCOMPARE(host.state(), Session::Sharing);
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        b->call(a->id()); // one-time consent did not become persistent
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(viewer.notice().contains("锁屏"));
+    }
+
+    void lockedAdministratorRechecksAuthorization()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        const auto path = hub.tmp.filePath("host.dat");
+        Session host(loop, 0, path), viewer(loop, 0, hub.tmp.filePath("phone.dat"));
+        host.setElevated(true);
+        auto *a = host.account(), *b = viewer.account();
+        hub.login(host, "host", true);
+        QTRY_VERIFY(a->online());
+        loginAndroid(hub, viewer);
+        QTRY_COMPARE(b->devices().size(), 2);
+        QTRY_COMPARE(a->devices().size(), 2);
+        host.desktopState(true, false);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.autoGranted() && !host.trustedPeer() && !viewer.audioAllowed());
+        host.revokePeer();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(viewer.notice().contains("锁屏"));
+
+        Profiles saved(path);
+        QVERIFY(saved.select(hub.identity.pin(), "campus"));
+        const auto key = b->m_profiles.publicKey();
+        QVERIFY(saved.grant(b->id(), "phone", key, false));
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(viewer.notice().contains("锁屏")); // no upgrade from ordinary trust
+        a->setAllowSameAccountControl(false);
+        QVERIFY(saved.grant(b->id(), "phone", key, true));
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.trustedPeer() && !host.autoGranted());
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(saved.grant(b->id(), "phone", relay::nonce(), true));
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(host.notice().contains("身份验证失败"));
+
+        // Revoke after introduction but before the TLS route commits.
+        QVERIFY(saved.grant(b->id(), "phone", key, true));
+        bool revoked = false, admitted = false;
+        QObject watch;
+        connect(&host, &Session::stateChanged, &watch, [&] {
+            if (host.state() == Session::Connecting) revoked = saved.revoke(b->id(), false);
+            if (host.state() == Session::Authorizing || host.state() == Session::Sharing) admitted = true;
+        });
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(revoked && !admitted);
+        QCOMPARE(host.state(), Session::Idle);
+    }
+
+    void androidAdminRequiresLiveDirectoryRole()
+    {
+        QTemporaryDir tmp;
+        Session host(loop, 0, tmp.filePath("host.dat"));
+        host.setElevated(true);
+        auto *a = host.account();
+        a->m_host = true;
+        a->m_id = QString(64, 'a');
+        a->m_peerId = QString(64, 'b');
+        a->m_peerKey = relay::nonce();
+        const QVariantMap phone{{"id", a->m_peerId}, {"online", true},
+                                {"platform", "android"}, {"canHost", false}};
+        a->m_devices = {phone};
+        QVERIFY(a->canAutoGrant());
+        a->m_assist = true;
+        QVERIFY(!a->canAutoGrant());
+        a->m_assist = false;
+        const QVariantMap legacy{{"id", a->m_peerId}, {"name", "Android"}, {"online", true}};
+        a->m_devices = {legacy};
+        QVERIFY(!a->canAutoGrant());
+        const auto replace = [&](const QString &key, const QVariant &value) {
+            auto row = phone;
+            if (value.isValid()) row[key] = value;
+            else row.remove(key);
+            a->m_devices = {row};
+            return a->canAutoGrant();
+        };
+        QVERIFY(!replace("id", QString(64, 'c')));
+        QVERIFY(!replace("id", a->m_peerId.toLatin1()));
+        QVERIFY(!replace("online", {}));
+        QVERIFY(!replace("online", false));
+        QVERIFY(!replace("online", QString("true")));
+        QVERIFY(!replace("platform", "windows"));
+        QVERIFY(!replace("platform", QByteArray("android")));
+        QVERIFY(!replace("platform", {}));
+        QVERIFY(!replace("canHost", {}));
+        QVERIFY(!replace("canHost", true));
+        QVERIFY(!replace("canHost", 0));
+        QVERIFY(!replace("canHost", QString("false")));
+        // Ordinary same-account mode still supports older directories.
+        a->m_devices = {legacy};
+        host.setElevated(false);
+        QVERIFY(a->canAutoGrant());
+    }
+
+    void androidAdminFirstCallAndRevocation()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        const auto path = hub.tmp.filePath("host.dat");
+        Session host(loop, 0, path), viewer(loop, 0, hub.tmp.filePath("phone.dat"));
+        host.setElevated(true);
+        auto *a = host.account(), *b = viewer.account();
+        hub.login(host, "host", true);
+        QTRY_VERIFY(a->online());
+        loginAndroid(hub, viewer);
+        QTRY_COMPARE(a->devices().size(), 2);
+        QTRY_COMPARE(b->devices().size(), 2);
+        QVERIFY(a->allowSameAccountControl() && a->trustedDevices().isEmpty());
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.autoGranted() && !host.trustedPeer());
+        QVERIFY(viewer.controlAllowed() && !viewer.audioAllowed());
+        a->setAllowSameAccountControl(false);
+        QCOMPARE(host.state(), Session::Idle);
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(!Profiles(path).allowSameAccountControl());
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.reject();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+
+        a->setAllowSameAccountControl(true);
+        a->setAssistance(true);
+        QTRY_COMPARE(a->verificationCode().size(), 6);
+        b->assist(a->deviceNumber(), a->verificationCode());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        QVERIFY(!host.autoGranted() && !host.trustedPeer());
+        host.reject();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        a->setAssistance(false);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.autoGranted());
+        host.revokePeer();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        Profiles saved(path);
+        QVERIFY(saved.select(hub.identity.pin(), "campus"));
+        QVERIFY(saved.requiresConfirmation(b->id()) && !saved.trusted(b->id()));
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.reject();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+
+        // Ordinary trust must never silently upgrade to an administrator grant.
+        host.setElevated(false);
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true, false, true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        host.setElevated(true);
+        b->call(a->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        QVERIFY(!host.trustedPeer() && !host.autoGranted());
+        host.approve(true, false, false, true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.trustedPeer() && !host.autoGranted());
+        a->setAllowSameAccountControl(false);
+        QCOMPARE(host.state(), Session::Sharing);
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        b->call(a->id());
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(host.trustedPeer() && !host.autoGranted());
+        host.stop();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
     }
 
     void adminTrustIsExplicitAndNeverAppliesToAssistance()

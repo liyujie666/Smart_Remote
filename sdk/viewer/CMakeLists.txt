@@ -1,0 +1,4 @@
+add_library(sr_viewer_role STATIC viewer_role.cpp)
+target_include_directories(sr_viewer_role PUBLIC include)
+target_link_libraries(sr_viewer_role PUBLIC sr_session)
+target_compile_features(sr_viewer_role PUBLIC cxx_std_20)

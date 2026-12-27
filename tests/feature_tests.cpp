@@ -4,13 +4,15 @@
 #include "relayprotocol.h"
 #include "relayserver.h"
 #include "session.h"
-#include "streamcontrol.h"
+#include <sr/stream_control.h>
 #include <QDir>
 #include <QFileInfo>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <utility>
+
+using sr::session::StreamControl;
 
 namespace {
 const QString loop = QStringLiteral("127.0.0.1");
@@ -403,7 +405,7 @@ private slots:
 
     void streamAdaptationAndRecovery()
     {
-        const codec::VideoSettings target{1440, 240, 10000};
+        const sr::session::VideoSettings target{1440, 240, 10000};
         StreamControl stream;
         stream.reset(target, true);
         QVERIFY(stream.push(0, 1000, false));

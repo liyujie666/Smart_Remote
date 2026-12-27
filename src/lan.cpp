@@ -15,6 +15,8 @@ constexpr int CodeLength = 24;
 const QByteArray Identity("SmartRemote/2");
 const QByteArray DisplayProtocol("smartremote-display/1");
 const QByteArray TextProtocol("smartremote-text/1");
+const QByteArray MobileLockProtocol("smartremote-text/2");
+const QByteArray DesktopLockProtocol("smartremote-update/2");
 const QByteArray DesktopProtocol("smartremote-display/2");
 const QByteArray UpdateProtocol("smartremote-update/1");
 const QString Suite = QStringLiteral("ECDHE-PSK-CHACHA20-POLY1305");
@@ -100,8 +102,11 @@ bool configure(QSslSocket *socket, const QByteArray &key, bool server)
     // Legacy peers reject unknown message types. Only use display requests
     // if both endpoints explicitly negotiated the extension during TLS.
     // Mobile text includes video limits only, never mode switches or updates.
-    QList<QByteArray> protocols{UpdateProtocol, DesktopProtocol, DisplayProtocol};
-    if (server) protocols.prepend(TextProtocol);
+    QList<QByteArray> protocols{DesktopLockProtocol, UpdateProtocol, DesktopProtocol, DisplayProtocol};
+    if (server) {
+        protocols.prepend(TextProtocol);
+        protocols.prepend(MobileLockProtocol);
+    }
     config.setAllowedNextProtocols(protocols);
     config.setSslOption(QSsl::SslOptionDisableSessionTickets, true);
     config.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
@@ -135,7 +140,14 @@ bool supportsDisplayLimit(const QSslSocket &socket)
 
 bool supportsText(const QSslSocket &socket)
 {
-    return socket.sslConfiguration().nextNegotiatedProtocol() == TextProtocol;
+    const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
+    return protocol == TextProtocol || protocol == MobileLockProtocol;
+}
+
+bool supportsDesktopLock(const QSslSocket &socket)
+{
+    const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
+    return protocol == MobileLockProtocol || protocol == DesktopLockProtocol;
 }
 
 bool supportsDesktopMode(const QSslSocket &socket)
@@ -145,6 +157,7 @@ bool supportsDesktopMode(const QSslSocket &socket)
 
 bool supportsPeerUpdate(const QSslSocket &socket)
 {
-    return socket.sslConfiguration().nextNegotiatedProtocol() == UpdateProtocol;
+    const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
+    return protocol == UpdateProtocol || protocol == DesktopLockProtocol;
 }
 }

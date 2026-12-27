@@ -8,6 +8,7 @@ Popup {
     objectName: "preferences"
     property string section: "常规设置"
     property Updater updater: null
+    property string consoleStatus: ""
     signal adminRequested()
     signal trustRequested()
     function show(title) { section = title; open() }
@@ -89,12 +90,13 @@ Popup {
                 onToggled: session.account.allowSameAccountControl = checked
             }
             Hint {
-                text: "仅限普通模式。开启后，新登录同一账号的设备首次连接也能直接操作本机。关闭后，仅单独信任的设备可免确认。"
+                objectName: "sameAccountScope"
+                text: "开启后，普通模式下同账号设备首次连接即可控制。管理员模式下，同账号 Android 主控设备首次连接也能直接操作高权限窗口。"
             }
             Hint {
-                color: session.elevated ? "#934608" : "#526582"
-                text: (session.elevated ? "本机正在以管理员身份运行。" : "") +
-                      "管理员控制需单独授权。通过设备 ID 发起的协助每次都要确认。"
+                objectName: "mobileAdminWarning"
+                color: "#934608"
+                text: "平台由设备自行上报，请勿共享账号。关闭开关将结束当前自动授予的管理员控制，已单独信任的设备仍按原授权连接。验证码协助每次都需确认。"
             }
             RemoteButton {
                 objectName: "manageTrust"; kind: "outline"; height: 42; font.pixelSize: 14
@@ -107,6 +109,10 @@ Popup {
             width: parent.width; spacing: 15
             Hint { text: "Smart Remote   v" + Qt.application.version + "   ·   Windows x64" }
             Hint { text: "主屏幕共享、键鼠控制、系统声音和文件传输。连接方式和实时性能可在会话中查看。" }
+            Hint {
+                visible: dialog.consoleStatus.length > 0
+                text: "控制台状态服务 · " + dialog.consoleStatus + "。此组件只核验锁屏状态，不提供远程解锁。"
+            }
             Hint { text: "项目仓库  github.com/liyujie666/Smart_Remote" }
         }
         RemoteButton {
