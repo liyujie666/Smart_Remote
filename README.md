@@ -4,31 +4,32 @@
 
 <p align="center">
   <a href="https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
-  <a href="#安装与更新">安装与更新</a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.5-m5/SmartRemote-Android-0.3.5-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
+</p>
+
+<p align="center">
+  <a href="#windows-安装与更新">Windows 安装与更新</a> ·
+  <a href="#安卓安装与使用">安卓安装与使用</a> ·
   <a href="#同账号远程控制">我的设备</a> ·
   <a href="#远程协助">远程协助</a> ·
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/latest">最新 Release</a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases">所有版本</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#功能展示">功能展示</a> ·
   <a href="#技术架构">技术架构</a> ·
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote v0.12.5** 在两台 Windows 电脑上使用同一个客户端。共享主屏、控制键鼠、传输系统声音和文件都在同一条加密连接上完成。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v0.12.5 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.5-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
 电脑锁屏时，符合免确认条件的同账号设备可以连接并等待。正在进行的远控会在被控电脑本地解锁后恢复。此版本无法远程输入 Windows 密码。
 
-本版 Windows 被控端支持接收兼容移动端提交的整段文字。获得控制权限后，在电脑上选中输入框，用手机输入法完成选词后提交即可。文字通过会话直接输入，保留两端剪贴板内容。移动客户端单独分发。
-
-**Android 主控 0.3.5-m5** 的[源码](apps/android)和[构建步骤](docs/m2-android-lan.md#从源码构建)已并入仓库。手机可以通过同账号、验证码协助或手动直连控制 Windows 电脑。使用说明见[连接与声音](docs/m4-android-p2p.md#连接与声音)、[手势与重连](docs/android-m4-fix3.md)、[后台在线](docs/m5-online.md)和[锁屏等待](docs/m5-console.md)。手机端暂不支持被控和文件传输。
-
 | 使用场景 | 操作 |
 | --- | --- |
-| 连接自己的电脑 | 两端通过右上角的账户图标登录同一账号，点击设备卡片上的「连接」。 |
+| 连接自己的电脑 | 两端登录同一账号，在「我的设备」中找到在线电脑，点「连接」。[手机操作指南](#安卓安装与使用) |
 | 帮助朋友 | 双方登录各自账号。在「远程协助」输入伙伴的设备 ID 和临时验证码，由对方确认权限。 |
-| 无互联网或仅在内网使用 | 选择「设置 → 高级连接 → 局域网直连」，无需登录。 |
+| 无互联网或仅在内网使用 | 电脑端选「设置 → 高级连接 → 局域网直连」，手机端在登录页点「局域网直连」，无需登录。 |
 | 私有部署 | 在「设置 → 高级连接 → 自定义服务器」指定域名或 IP 和证书指纹。 |
 
 > 从 v0.8.1 起默认连接 `47.93.200.196:45875`。升级时，旧校园网地址与原证书指纹均匹配的配置会切换到新地址，其他自定义配置保留。账号功能需管理员先完成[服务器迁移](docs/cloud.md)。若原校园网服务仍在使用，可在「设置 → 高级连接 → 自定义服务器」手动保存原地址。检查更新通过 GitHub 进行，无需登录账号。
@@ -54,7 +55,36 @@
 
 ## 安装与更新
 
-1. **首次安装**。两台电脑各运行一次 [SmartRemote-Setup-x64.exe](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe)。只需这一个文件，可以通过 U 盘或局域网传给其他电脑。安装包自带依赖，安装过程无需联网。客户端安装到当前用户的 `%LOCALAPPDATA%\Programs\SmartRemote\app`，从桌面或开始菜单启动。可在 Windows「已安装的应用」中卸载。
+| 平台 | 下载安装包 | 版本说明与校验 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | [Windows 离线安装包（EXE）](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe) | [最新正式版](https://github.com/liyujie666/Smart_Remote/releases/latest) |
+| Android 8.0 及以上，arm64-v8a / x86_64 | [安卓 APK（19.8 MiB）](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.5-m5/SmartRemote-Android-0.3.5-m5.apk) | [0.3.5-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.5-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.5-m5/SHA256SUMS.txt) |
+
+### 安卓安装与使用
+
+在要控制的电脑上安装并打开 Windows 客户端。在手机上下载上表中的 APK，打开文件并按系统提示安装。安卓更新请从[发布列表](https://github.com/liyujie666/Smart_Remote/releases)选择新版 Android APK。
+
+> [!IMPORTANT]
+> **装过旧调试版的用户**请先确认能重新登录，并记下自建服务器地址和证书指纹。新版使用独立发行签名，需先卸载旧调试版。卸载会清除本地登录信息和设置。重新登录后，请核对设备身份和电脑上的单独授权。
+
+| 连接方式 | Windows 电脑上 | 安卓手机上 |
+| --- | --- | --- |
+| 控制自己的电脑 | 登录账号，在「设置 → 安全设置」核对同账号免确认开关。 | 登录同一账号，在「我的设备」找到在线电脑，点「连接」。 |
+| 帮助他人 | 登录后在「远程协助」点「开启接收」，将设备 ID 和临时验证码告知协助人。 | 登录自己的账号，在「远程协助」输入 9 位设备 ID 和 6 位临时验证码，点「发起协助」。 |
+| 同一局域网，免登录 | 在「设置 → 高级连接 → 局域网直连」点「开启共享」。 | 在登录页点「局域网直连」，输入电脑的 IPv4 地址和 24 位连接码，点「发起连接」。已登录时，从「我的设备」右上角的「＋」进入。 |
+
+验证码协助和手动直连都需要电脑端逐次确认。需要听到电脑声音时，请使用这两种方式之一，并在电脑端确认时勾选共享系统声音。
+
+- **屏幕触控**模式下，轻点目标左击，长按松手右击，双指捏合或张开可缩放桌面。
+- **触控板和鼠标指针**模式下，单指滑动移动光标，轻点左击，双指轻点右击。长按后滑动可拖拽，双指上下滑动可滚动页面。
+- **输入中文**时，先选中电脑上的输入框，再点手机「键盘」。用手机输入法完成选词，点「发送」或按输入法回车即可提交整段文字，双方剪贴板内容保持不变。要向电脑发送回车键，点「按键 → 回车」。
+- **结束会话**时，竖屏点「更多」，横屏点「设置」，再点「断开远控 → 断开连接」。切到后台可能仍会保持连接。
+
+更多说明见[连接与声音](docs/m4-android-p2p.md#连接与声音)、[手势与重连](docs/android-m4-fix3.md)、[后台在线](docs/m5-online.md)和[锁屏等待](docs/m5-console.md)。
+
+### Windows 安装与更新
+
+1. **首次安装**。在每台参与远控的 Windows 电脑上运行 [SmartRemote-Setup-x64.exe](https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe)。只需这一个文件，可以通过 U 盘或局域网传给其他电脑。安装包自带依赖，安装过程无需联网。客户端安装到当前用户的 `%LOCALAPPDATA%\Programs\SmartRemote\app`，从桌面或开始菜单启动。可在 Windows「已安装的应用」中卸载。
 2. **从旧版迁移**。v0.5.0 及更早的便携版需要手动安装一次。退出旧版后再安装，之后请使用新建的快捷方式。安装版沿用同一 Windows 用户的客户端资料，旧便携目录不会被覆盖。若旧目录还在运行账号或中继服务，请保留该目录。
 3. **检查更新**。从 v0.6.0 起，启动约 3 秒后及运行期间每 6 小时在空闲时检查 GitHub Releases。在「设置 → 检查更新」可手动检查或关闭自动检查。默认管理员模式下如发现更新，选择「切换到普通模式」，退出本次登录后将重新检查更新。发现新版时点击版本提示，阅读说明与大小，选择「下载更新」。下载校验完成后，点击「退出并安装」打开安装向导。可以取消下载或稍后再说，开始远控会话时会关闭更新窗口并取消尚未完成的更新。
 4. **下载量**。已安装的运行库与新版一致时只下载客户端更新包，可跨版本更新。运行库变化或使用便携版时下载完整安装包。小包不能用于首次安装。更新不需要自建云服务器，在线检查和下载需要能访问 GitHub。无法联网时可以手动传递完整安装包进行覆盖安装，局域网协助仍可使用。
@@ -209,7 +239,7 @@ Windows 向账号服务提交按服务器和账号区分的系统标识摘要。
 
 ## 快速开始
 
-下文介绍无需账号的手动邀请流程。
+用手机连接电脑请看[安卓安装与使用](#安卓安装与使用)。下文介绍两台 Windows 电脑之间无需账号的手动邀请流程。
 
 以下步骤适用于同一 IPv4 子网内的两台电脑。双方在「设置 → 高级连接」选择「局域网直连」。跨网络连接时先完成[公网中继配置](#公网中继)，再按相同流程授权。
 
@@ -305,7 +335,7 @@ Windows 会限制普通程序向更高权限的窗口发送输入。若任务管
 [共享 C++20 内核](docs/cross-platform-refactor.md)将 SR/2 报文校验放在 [sr_wire](sdk/wire)，会话状态和流控放在 [sr_session](sdk/session)。Windows 和 Android 共用 [sr_viewer_role](sdk/viewer/include/sr/viewer_role.h) 处理主控权限和帧确认。Windows 被控端通过 [sr_host](sdk/host) 检查输入、维护心跳和管理在途帧。迁移范围和回退记录见 [M5 Windows 迁移](docs/m5-windows.md)。
 
 - **Windows** 的 [Session](src/session.cpp) 管理 Qt 连接和界面状态，[Bridge](src/bridge.cpp) 协调媒体线程、显示和输入。[Account](src/account.cpp) 与账号服务 [Directory](src/directory.cpp) 协调呼叫，[CallRoute](src/callroute.cpp) 依次尝试直连、[UDP 打洞](src/punch.cpp) 和中继。[Profiles](src/profiles.cpp) 保管本机身份和信任记录。
-- **Android** 通过 [JNI](bindings/android) 调用[原生主控](sdk/viewer/lan_viewer.cpp)和[网络传输层](transport/lan)。Kotlin 管理界面、手势、音视频输出和应用生命周期。[账号互通测试](tests/m3/README.md)使用独立的临时 Hub。
+- **[Android 客户端](apps/android)** 通过 [JNI](bindings/android) 调用[原生主控](sdk/viewer/lan_viewer.cpp)和[网络传输层](transport/lan)。Kotlin 管理界面、手势、音视频输出和应用生命周期。[账号互通测试](tests/m3/README.md)使用独立的临时 Hub。
 
 桌面会话共用一条 TLS 字节流传输视频、音频、输入、帧确认和文件消息。下图为 Windows 手动邀请流程。
 
