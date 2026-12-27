@@ -3,8 +3,8 @@
 <p align="center">Windows 10 / 11 x64 远程协助 · Android 主控 · C++20 · Qt 6 / QML · Kotlin / Compose</p>
 
 <p align="center">
-  <a href="https://47.93.200.196/smartremote/releases/download/v0.12.6/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
-  <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.6-m5/SmartRemote-Android-0.3.6-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
+  <a href="https://47.93.200.196/smartremote/releases/download/v0.12.7/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
+  <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v0.12.6 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.6-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v0.12.7 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.7-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
@@ -57,20 +57,20 @@
 
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [阿里云 v0.12.6](https://47.93.200.196/smartremote/releases/download/v0.12.6/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v0.12.6/SmartRemote-Setup-x64.exe) | [v0.12.6 说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v0.12.6) |
-| Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.6-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.6-m5/SmartRemote-Android-0.3.6-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.6-m5/SmartRemote-Android-0.3.6-m5.apk) | [0.3.6-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.6-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.6-m5/SHA256SUMS.txt) |
+| Windows 10 / 11 x64 | [阿里云 v0.12.7](https://47.93.200.196/smartremote/releases/download/v0.12.7/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v0.12.7/SmartRemote-Setup-x64.exe) | [v0.12.7 说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v0.12.7) |
+| Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.7-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) | [0.3.7-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.7-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.7-m5/SHA256SUMS.txt) |
 
 **从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。无法访问 GitHub 时，可从上表的阿里云链接下载新版并覆盖安装一次。
 
 支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
-从 Windows v0.12.5 升级到 v0.12.6 时，随附的第三方许可说明有变动，更新器会选择约 24.1 MiB 的完整安装包。安装前请退出其他 Smart Remote 实例，包括托盘中的实例。Android 0.3.6-m5 安装包约 19.9 MiB，可覆盖安装在原发行版上。
+Windows v0.12.7 和 Android 0.3.7-m5 统一使用深蓝色双光标图标。从 Windows v0.12.6 升级时，运行库一致的设备可下载约 747 KiB 的增量包。手动安装完整包前，请退出所有 Smart Remote 实例，包括托盘中的实例。Android 安装包约 19.9 MiB，沿用原发行证书，可直接覆盖安装。
 
 上表中两个安装包的 SHA-256 如下。
 
 ```text
-dc29bfad48e7ed19eb5f7a9d2b9fe636da790dc6d85ed8da7efcd90e06ed1a8f  SmartRemote-Setup-x64.exe
-291751ac0771ee096f6c5142b45a106759a2aef042ca4765e4c206e74d724a1f  SmartRemote-Android-0.3.6-m5.apk
+5d4f4b42b2764f8612974037cf383dd10ec9f073eae0e99151a7239c4d417c5d  SmartRemote-Setup-x64.exe
+a051ea8e9bd47eed6b862ad2d7ab859f559a2dea13edbf1d39a128e9a445175d  SmartRemote-Android-0.3.7-m5.apk
 ```
 
 ### 安卓安装与使用
