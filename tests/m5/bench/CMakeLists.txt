@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.22)
+# Reuse a completed MinGW Release desktop build, including its matching headers.
+load_cache("${DESKTOP}" READ_WITH_PREFIX d_ CMAKE_HOME_DIRECTORY CMAKE_BUILD_TYPE
+    CMAKE_CXX_COMPILER Qt6_DIR LIB_EAY avcodec_LIB avutil_LIB swscale_LIB swresample_LIB)
+set(CMAKE_CXX_COMPILER "${d_CMAKE_CXX_COMPILER}")
+project(MediaBench LANGUAGES CXX)
+if(NOT MINGW OR NOT d_CMAKE_BUILD_TYPE STREQUAL "Release")
+    message(FATAL_ERROR "Requires a MinGW Release desktop build")
+endif()
+set(Qt6_DIR "${d_Qt6_DIR}")
+find_package(Qt6 REQUIRED COMPONENTS Gui Network Concurrent)
+add_executable(media_bench bench.cpp)
+target_compile_features(media_bench PRIVATE cxx_std_20)
+target_compile_definitions(media_bench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+target_include_directories(media_bench PRIVATE "${d_CMAKE_HOME_DIRECTORY}/src")
+target_link_libraries(media_bench PRIVATE "${DESKTOP}/libremote_core.a")
+foreach(module viewer host session wire)
+    target_include_directories(media_bench PRIVATE "${d_CMAKE_HOME_DIRECTORY}/sdk/${module}/include")
+    file(GLOB archives "${DESKTOP}/sdk/${module}/libsr_*.a")
+    if(archives)
+        target_link_libraries(media_bench PRIVATE ${archives})
+    endif()
+endforeach()
+target_link_libraries(media_bench PRIVATE "${DESKTOP}/libremote_route.a" Qt6::Gui Qt6::Network Qt6::Concurrent
+    "${d_avcodec_LIB}" "${d_avutil_LIB}" "${d_swscale_LIB}" "${d_swresample_LIB}" "${d_LIB_EAY}"
+    ole32 uuid mfuuid strmiids crypt32 bcrypt user32 psapi)

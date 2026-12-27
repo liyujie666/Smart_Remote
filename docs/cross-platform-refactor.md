@@ -4,7 +4,7 @@
 
 **首个里程碑是 Android 真机控制现有 Windows 电脑。** 两端在同一局域网，手机输入地址和连接码，电脑分别验证拒绝、仅查看和允许控制。手机能连续显示桌面、点击四角、拖动、滚动并安全断开。这个里程碑不依赖账号服务器升级。
 
-**实现进度**　[旧版授权迁移修复](refactor-baseline.md#开发版授权迁移回归)及 [M1 独立内核验收](m1-core.md)已完成。第 2 节描述重构起点。后续 Android 真机接入按 M2 单独验收。
+**实现进度**　[M0 兼容基线](refactor-baseline.md)与 [M1 独立内核](m1-core.md)已完成。[M2 局域网](m2-android-lan.md)、[M3 账号与中继](m3-android-account.md)、[M4 完整选路与声音](m4-android-p2p.md)已接入。详见 [M4 模拟器复验](m4-recheck.md)。真机、真实公网与实体输入仍待验收。[M5 Windows 切换](m5-windows.md)已将两个角色接入共享 SDK，保留 Qt 网络及 Windows 系统适配。M6 尚未开展。第 2 节记录拆分前的状态。
 
 ## 01 架构决策与产品边界
 
@@ -35,7 +35,7 @@
 | 源码入口 | 基线版本耦合的职责 | 第一次改动与保护条件 |
 | --- | --- | --- |
 | [CMakeLists.txt](../CMakeLists.txt) | 全局查找 Qt Sql、创建 Hub，并限制客户端平台 | 先分离构建目标。只编协议和会话时不查找 Qt、FFmpeg 或 Windows 库 |
-| [protocol](../src/protocol.cpp) 与 [streamcontrol](../src/streamcontrol.h) | 报文校验引用音频设备头，流控经视频设置引入 QImage | 独立定义线上的长度常量、尺寸与视频设置。以旧实现产出的报文和时钟轨迹验证 |
+| [protocol](../src/protocol.cpp) 与 [流控](../sdk/session/include/sr/stream_control.h) | 报文校验引用音频设备头，流控经视频设置引入 QImage | 独立定义线上的长度常量、尺寸与视频设置。以旧实现产出的报文和时钟轨迹验证 |
 | [Session](../src/session.h) 与 [Bridge](../src/bridge.cpp) | 会话、UI、更新、媒体线程与 Win32 事件相互引用 | 保留 QML 属性和枚举。先抽主控收包与权限判断，Windows 被控端继续走旧链路 |
 | [Account](../src/account.cpp) 与 [Profiles](../src/profiles.cpp) | 登录、呼叫、授权、DPAPI 存取和壁纸管理混在一起 | 分离账号状态、被控授权和凭据存储。保持设备身份、票据、信任与撤销记录 |
 | [CallRoute](../src/callroute.cpp) 与 [Punch](../src/punch.cpp) | 选路流程依赖 QSslSocket，可靠 UDP 经本机 TCP 回环交给 Qt TLS | 分离路由决策与网络执行。旧 Qt 路径先保留，按序重组、超时和重传行为受测试保护 |
@@ -58,7 +58,7 @@ flowchart TB
     A["桌面 Qt / QML"] --> C["客户端装配层"]
     B["Android / iOS / 鸿蒙"] --> F["JNI / C API / Node-API"]
     F --> C
-    C --> V["主控 sr_viewer"]
+    C --> V["主控 sr_viewer_role，移动端经 sr_viewer 接入"]
     C --> H["可选被控 sr_host"]
     C --> R["可选账号与选路"]
     C --> D["系统与网络适配器"]
@@ -90,7 +90,7 @@ flowchart TB
 
 ### 公共接口草案
 
-内部采用 C++ 值类型和接口。跨语言边界使用不透明句柄、固定宽度整数、UTF-8 字节串及明确的长度。结构体携带大小和接口版本，异常不跨越 C 边界。以下是建议接口，仓库目前尚未提供这些符号。
+内部采用 C++ 值类型和接口。跨语言边界使用不透明句柄、固定宽度整数、UTF-8 字节串及明确的长度。结构体携带大小和接口版本，异常不跨越 C 边界。以下是接口设计。M2 已实现局域网主控子集，具体签名与回调约定见 [lan_viewer.h](../sdk/viewer/include/sr/lan_viewer.h)。
 
 | 调用或事件 | 约定 |
 | --- | --- |
@@ -166,7 +166,7 @@ sequenceDiagram
 | 触控与输入法 | 对显示变换求逆，排除黑边后映射到 0 至 65535。触控板累积相对位移。连接旧 Windows 时仅发送可映射的虚拟键和组合键，隐藏尚无协议支持的中文整段提交 |
 | 暂未开放的功能 | 已授权音频仍按规则校验并消费，处理 AudioStopped。合法文件邀请按事务号回复 Cancel。收到 InputBlocked 提示用户，禁止自动重放旧点击 |
 
-H.264 优先通过 [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec) 输出到 Surface，UI 层不搬运逐帧 RGB。由 [NDK](https://developer.android.com/ndk/guides) 绑定传入显示目标。对照 [VideoDecoder](../src/video.cpp) 和 [帧确认](../src/streamcontrol.cpp) 逐帧验证。
+H.264 优先通过 [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec) 输出到 Surface，UI 层不搬运逐帧 RGB。由 [NDK](https://developer.android.com/ndk/guides) 绑定传入显示目标。对照 [VideoDecoder](../src/video.cpp) 和 [帧确认](../sdk/session/stream_control.cpp) 逐帧验证。
 
 ## 07 账号选路与被控授权
 
@@ -186,7 +186,7 @@ H.264 优先通过 [MediaCodec](https://developer.android.com/reference/android/
 | v0.10.1 同账号呼叫 | 验证本机已保存的设备身份和授权等级。未受信任时等待确认。已有信任的公钥不匹配则终止 |
 | v0.11.0 同账号自动授权 | 普通模式本机开关默认开启，在线且符合条件的首次连接可直接控制，不含声音。关闭开关保留显式信任。撤销例外优先 |
 | 开发版读取旧授权资料 | 已保存的开关继续生效。存在 `grants` 但未保存开关时恢复逐台确认，即使表为空或仍有其他有效授权。见[迁移回归](refactor-baseline.md#开发版授权迁移回归) |
-| 已撤销或管理员模式 | `requireConfirmation` 例外阻止默认免确认。管理员模式仅使用匹配的显式管理员信任。普通权限不得自动升级 |
+| 已撤销或管理员模式 | `requireConfirmation` 例外阻止默认免确认。v0.11.0 管理员模式仅使用匹配的显式管理员信任。M5 后的[开发版](m5-online.md)额外允许开关开启时同账号 Android 首次控制。普通权限不得自动升级 |
 | 仅查看、失焦与失联 | 仅查看不发控制消息。原本有控制权时，失焦先释放。断线由被控端独立清理按键，不能依赖最后一包送达 |
 
 保留[现有授权测试](../tests/account_tests.cpp)，增加反向呼叫、混合版本、撤销后重启与迟到回调。诊断日志仅记录错误码、线路与必要时序，排除凭据、验证码、输入和画面。
@@ -195,12 +195,12 @@ H.264 优先通过 [MediaCodec](https://developer.android.com/reference/android/
 
 ### 保留既有入口，增加可独立验证的目标
 
-根目录 CMake 已实现互斥的 `SR_PRODUCT` 配置。默认值 `desktop` 保持当前 Windows 构建。兼容参数 `RELAY_ONLY=ON` 选择 `hub`。如调用方传入矛盾的产品选项，配置阶段给出错误。`viewer` 为后续产品目标，M1 只提供主控状态库。
+根目录 CMake 已实现互斥的 `SR_PRODUCT` 配置。默认值 `desktop` 保持当前 Windows 构建。兼容参数 `RELAY_ONLY=ON` 选择 `hub`。如调用方传入矛盾的产品选项，配置阶段给出错误。`viewer` 使用 OpenSSL 3，Android 工具链下另构建 JNI 和解码后备。
 
 | 产品 | 构建内容 | 依赖限制与验收 |
 | --- | --- | --- |
-| `core` | sr_wire、sr_session 和无界面测试 | 仅 C++20 标准库。无 Qt、无 Windows SDK 的 Linux 环境可编译测试 |
-| `viewer`（规划中） | 主控、C 接口、所选网络和平台适配 | 由目标工具链构建。手动局域网配置关闭账号和被控模块。产物不含 Qt、Win32 和 Windows FFmpeg 依赖 |
+| `core` | sr_wire、sr_session、sr_viewer_role、sr_host 和无界面测试 | 仅 C++20 标准库。无 Qt、无 Windows SDK 的 Linux 环境可编译测试 |
+| `viewer` | 主控、C 接口、所选网络和平台适配 | 由目标工具链构建。手动局域网配置关闭账号和被控模块。产物不含 Qt、Win32 和 Windows FFmpeg 依赖 |
 | `desktop` | 桌面角色、Qt UI 和对应平台实现 | 保留 Windows 客户端、原有 Hub 和测试入口。macOS 按功能逐项装配，不链接 Windows 系统库 |
 | `hub` | 当前账号、信令、打洞和中继服务 | 保持 Qt Core、Network、Sql、OpenSSL 依赖。独立安装，Linux 迁移用例继续执行 |
 

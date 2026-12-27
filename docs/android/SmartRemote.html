@@ -124,6 +124,26 @@ h3{font-size:16px}
 .avatar{width:54px;height:54px;background:linear-gradient(145deg,#70a8ff,#3355ee);display:grid;place-items:center;color:white;border-radius:50%;font-size:21px;font-weight:650}
 .profile p{margin-top:3px;color:var(--sub);font-size:13px}
 
+/* Profile and feedback */
+.me .group{padding:0 16px}
+.me .page>small{display:block;font-size:13px;font-weight:550;margin-left:4px}
+.me .group.panel{margin:9px 0 21px}
+.me .group .link{min-height:clamp(49px,7.4cqh,64px)}
+.me .group .link>svg:first-child{color:#4566b2}
+.me .group .link small{font-size:13px;font-weight:450}
+.me .sheet .feedback-field{display:block;padding:13px 14px 10px;cursor:text;margin:0 0 11px}
+.feedback-field textarea{display:block;resize:none;line-height:1.6;min-height:106px;font-weight:400;scrollbar-width:thin}
+.feedback-count{display:block;text-align:right;font-size:12px;font-variant-numeric:tabular-nums}
+.feedback-note{display:flex;align-items:center;gap:6px;font-size:12px;line-height:1.6}
+.feedback-note svg{color:#5275c5}
+.feedback-record{padding:15px;background:var(--bg);border-radius:14px;margin-top:14px}
+.feedback-record strong{font-size:13px;color:var(--blue)}
+.feedback-record p{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+@container (max-height:700px){
+  .me .profile{padding:14px 16px;margin-bottom:15px}
+  .me .group.panel{margin:7px 0 13px}
+}
+
 /* Remote screen */
 .app.remote{background:#10151f;color:#f6f9ff}
 .remote .sys,.remote .gesture{color:white;background:none}
@@ -574,6 +594,7 @@ h3{font-size:16px}
 <symbol id="iGlobe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
 <symbol id="iLink" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
 <symbol id="iClipboard" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
+<symbol id="iMessageSquareText" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M7 11h10"/><path d="M7 15h6"/><path d="M7 7h8"/></symbol>
 <linearGradient id="lcase" x2=".8" y2="1">
   <stop stop-color="#9acbff"/><stop offset=".43" stop-color="#638aff"/><stop offset="1" stop-color="#344fd2"/>
 </linearGradient>
@@ -721,7 +742,7 @@ function createSession(index,start){
   const root=$('.app',slot),find=q=>$(q,root);
   const local={slot,remote:false,portrait:false};
   sessions.push(local);
-  let page=start==='remote'?'home':start,mode='pad',pref=0,list=false,target=0,devices=defaults.map(d=>({...d}));
+  let page=start==='remote'?'home':start,mode='pad',list=false,target=0,devices=defaults.map(d=>({...d}));
   let timer,timeout,fromAssist=false,readonly=false,paused=false;
   let pointer={x:.599,y:.552},zoom=1,offset={x:0,y:0},explorer=true,selected=2,menu=false,note=null,adaptive=true,quality=1,fps=1;
   let sheetName='',focusPrev=null, favorites,editing=0,controlMode=0,sound=false;
@@ -788,8 +809,38 @@ function createSession(index,start){
   function profile(){
     return `<div class="heading row"><h1>我的</h1></div>
       <div class="panel row profile"><div class="avatar">Y</div><div class="grow"><h2>yujie</h2><p>演示账号 · 已登录</p></div>${tile('Smartphone')}</div>
-      <small>本机</small><div class="group panel">${link('phone','Smartphone','我的手机','Android')}${link('input','Touchpad','默认操作方式',pref?'直接触控':'触控板')}${link('quality','SlidersHorizontal','画面设置',['720p','1080p','2K'][quality])}</div>
-      <small>其他</small><div class="group panel">${link('lan','Network','局域网直连')}${link('guide','Hand','手势指南')}${link('about','Info','关于 Smart Remote')}</div>`;
+      <small>本机</small><div class="group panel">${link('phone','Smartphone','我的手机','Android')}${link('quality','SlidersHorizontal','画面设置',['720p','1080p','2K'][quality])}</div>
+      <small>帮助与反馈</small><div class="group panel">${link('guide','Hand','手势指南')}${link('feedback','MessageSquareText','意见反馈')}${link('about','Info','关于 Smart Remote')}</div>`;
+  }
+  const feedbackTypes=['使用问题','功能建议','其他'];
+  const prompts=['请描述遇到的问题，以及当时的操作步骤。','希望增加什么功能？它能帮你解决什么问题？','写下你想告诉我们的事。'];
+  const feedbackRecords=[];
+  let feedbackType=0,feedbackText='';
+  function feedbackSheet(){
+    sheet('feedback','意见反馈',`
+      <div class="label">反馈类型${feedbackRecords.length?btn('records','反馈记录','text-btn'):''}</div>
+      <div role="group" aria-label="反馈类型">${choices('feedback-type',feedbackTypes,feedbackType)}</div>
+      <label class="label" for="feedback${index}">反馈内容</label>
+      <div class="field feedback-field">
+        <textarea id="feedback${index}" rows="4" maxlength="500" autocomplete="off" placeholder="${prompts[feedbackType]}" required></textarea>
+        <small class="feedback-count"></small>
+      </div>
+      <small class="feedback-note">${icon('ShieldCheck',16)}仅供演示，内容不会上传，刷新后清空。</small>
+      ${btn('submit-feedback','提交反馈','large cta')}`);
+    find('.feedback-field textarea').value=feedbackText;
+    updateFeedback();
+  }
+  function updateFeedback(){
+    const field=find('.feedback-field textarea');
+    feedbackText=field.value;
+    find('.feedback-count').textContent=feedbackText.length+' / '+field.maxLength;
+    find('[data-act="submit-feedback"]').disabled=!feedbackText.trim();
+  }
+  function showRecords(){
+    const records=feedbackRecords.map(({type,text})=>`<article class="feedback-record"><strong>${type}</strong><p>${esc(text)}</p></article>`).join('');
+    sheet('feedback-records','反馈记录',`
+      <small class="feedback-note">${icon('CircleCheck',17)}已在本页记录，刷新后清空。</small>
+      ${records}${btn('close','完成','large cta')}`);
   }
   function render(){
     root.className='app '+(local.remote?'remote dark':page);
@@ -818,7 +869,7 @@ function createSession(index,start){
     },850);
   }
   function openRemote(view){
-    close();readonly=view;paused=false;mouseFolded=false;sound=false;mode=readonly?'view':pref?'direct':'pad';local.remote=true;local.portrait=false;
+    close();readonly=view;paused=false;mouseFolded=false;sound=false;mode=readonly?'view':'pad';local.remote=true;local.portrait=false;
     zoom=1;offset={x:0,y:0};pointer={x:.599,y:.552};explorer=true;selected=2;menu=false;note=null;
     render();layout();
   }
@@ -1195,8 +1246,21 @@ function createSession(index,start){
       case 'lan':sheet('lan','局域网直连',`<p class="copy">电脑端在「高级连接」中开启共享。本页使用示例地址和一次性连接码演示，无需登录。</p><div class="field"><input aria-label="局域网地址" value="192.168.1.36" readonly></div><div class="field"><input aria-label="一次性连接码" value="D6FA J4LM A25N P8Q3 R3CT 4ZM9" readonly></div>${btn('lan-go','模拟连接','cta large')}`);break;
       case 'lan-go':connect(-1);break;
       case 'phone':sheet('phone','本机详情','<h3>我的手机 · Android</h3><p class="copy">演示 ID　165 407 203</p><p class="copy">此设计中，手机可以连接 Windows 电脑，暂不接收控制请求。</p>');break;
-      case 'input':sheet('input','默认操作方式',choices('pref',['触控板','直接触控'],pref)+'<p class="copy">下次连接时生效。会话内可随时切换。</p>');break;
-      case 'pref':pref=i;close();render();break;
+      case 'feedback':feedbackSheet();break;
+      case 'feedback-type':
+        feedbackType=i;
+        find('.sheet .choice').querySelectorAll('button').forEach((item,n)=>{
+          item.classList.toggle('active',n===i);
+          item.setAttribute('aria-pressed',String(n===i));
+        });
+        find('.feedback-field textarea').placeholder=prompts[i];
+        break;
+      case 'submit-feedback':
+        if(!feedbackText.trim())return;
+        feedbackRecords.unshift({type:feedbackTypes[feedbackType],text:feedbackText.trim()});
+        feedbackText='';feedbackType=0;
+        showRecords();break;
+      case 'records':showRecords();break;
       case 'help':sheet('help','如何发起协助？','<p class="copy">1. 双方登录各自的账号。请伙伴在 Windows 端打开「远程协助」，点击「开启接收」。</p><p class="copy">2. 输入伙伴的 9 位设备 ID 和 6 位临时验证码。验证码 5 分钟内有效，只能用一次。</p><p class="copy">3. 对方每次都要确认是否允许控制或仅查看。30 秒内未确认，连接会自动结束。</p>'+btn('example','填入示例','cta large'));break;
       case 'about':sheet('about','Smart Remote','<p class="copy">Android 主控端 · 交互原型</p><p class="copy">所有设备、连接、授权与网络指标均为模拟数据。无需真实账号或验证码。刷新即重置。</p>');break;
       case 'example':close();find('.partner').value='368297145';find('.secret').value='803261';validate();break;
@@ -1220,7 +1284,7 @@ function createSession(index,start){
       case 'watch':
         if(readonly)return;
         paused=!paused;
-        mode=paused?'view':pref?'direct':'pad';
+        mode=paused?'view':'pad';
         menu=false;close();render();settingsSheet();break;
       case 'control':
         if(!canControl())return;
@@ -1278,7 +1342,7 @@ function createSession(index,start){
         ${readonly?'':link('pause',paused?'Play':'Pause',paused?'恢复控制':'暂停控制')}
         ${!wideMode()&&canControl()?link('touch','Hand',mode==='direct'?'使用触控板':'使用直接触控'):''}
         ${link('guide','CircleHelp','手势指南')}${link('stats','Signal','连接信息')}${btn('end','断开连接','large warning')}`);break;
-      case 'pause':if(readonly)return;close();paused=!paused;mode=paused?'view':pref?'direct':'pad';render();break;
+      case 'pause':if(readonly)return;close();paused=!paused;mode=paused?'view':'pad';render();break;
       case 'touch':close();mode=mode==='direct'?'pad':'direct';updatePanel();break;
       case 'guide':sheet('guide','手势指南',`<h3>屏幕触控</h3><p class="copy">轻点定位并左击，长按右击。开启虚拟鼠标后，拖动鼠标本体移动左上角的箭头，左键和右键作用于箭头尖端。点右上角的 × 收起按键，拖动小鼠标仍可移动光标，轻点即可展开。</p><h3>鼠标指针</h3><p class="copy">单指滑动移动指针，轻点左击，双指轻点右击。两个独立按键固定在屏幕中下方，亮色区域分别代表左键和右键。</p><h3>滚轮与缩放</h3><p class="copy">在虚拟鼠标中间或画面右侧的滚轮上滑动。双指缩放画面，鼠标按键大小保持不变。</p><h3>快捷键与输入</h3><p class="copy">长按侧栏快捷键可更换。轻点键盘调用系统输入法，文字会出现在模拟记事本中。</p>`);break;
       case 'stats':sheet('stats','连接信息',`<h3>${find('.topbar .status').textContent}</h3><p class="copy">画面上限　${['720p','1080p','2K'][quality]}<br>目标帧率　${[15,30,60][fps]} fps<br>往返延迟　18 ms<br>网络码率　4.7 Mbps</p><small>以上为模拟数据</small>`);break;
@@ -1287,6 +1351,7 @@ function createSession(index,start){
 
 
   root.addEventListener('input',e=>{
+    if(e.target.matches('.feedback-field textarea'))updateFeedback();
     if(e.target.matches('.partner,.secret'))validate();
     if(e.target.matches('.main-key select'))previewChord();
     if(e.target.matches('.ime-bar textarea')&&canControl()&&!e.isComposing){
@@ -1482,13 +1547,18 @@ function createSession(index,start){
     }
   },{passive:false});
   local.reset=()=>{
-    close();page=start==='remote'?'home':start;local.remote=start==='remote';target=0;zoom=1;mode='pad';pref=0;paused=readonly=list=false;quality=fps=1;adaptive=true;controlMode=0;sound=false;mouseVisible=[false,true];mouseFolded=false;
+    feedbackType=0;feedbackText='';feedbackRecords.length=0;
+    close();page=start==='remote'?'home':start;local.remote=start==='remote';target=0;zoom=1;mode='pad';paused=readonly=list=false;quality=fps=1;adaptive=true;controlMode=0;sound=false;mouseVisible=[false,true];mouseFolded=false;
     devices=defaults.map(d=>({...d}));fromAssist=false;local.portrait=false;favorites=initialPins();
     if(local.remote)openRemote(false);else render();
   };
   favorites=initialPins();
   new ResizeObserver(()=>{if(local.remote&&wideMode())placeMouse()}).observe(root);
   local.demo=hash=>{
+    if(hash==='#me'||hash==='#feedback'){
+      page='me';render();
+      if(hash==='#feedback')feedbackSheet();
+    }
     if(hash==='#pointer'){controlMode=1;updateMouse()}
     if(hash==='#mouse'||hash==='#mini'){controlMode=0;mouseVisible[0]=true;mouseFolded=hash==='#mini';updateMouse()}
     if(hash==='#settings')settingsSheet();
@@ -1509,6 +1579,7 @@ $('#rotate').onclick=()=>{
 $('#reset').innerHTML=icon('RotateCcw',18);
 $('#reset').onclick=()=>{wide=null;primary=0;sessions.forEach(s=>s.reset());layout()};
 window.addEventListener('resize',layout);
+if(['#me','#feedback'].includes(location.hash))sessions[0].demo(location.hash);
 if(['#landscape','#settings','#quality','#mouse','#mini','#pointer'].includes(location.hash)){
   sessions[2].rotate();
   sessions[2].demo(location.hash);

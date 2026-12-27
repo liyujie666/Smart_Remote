@@ -1,8 +1,10 @@
-#include "streamcontrol.h"
+#include <sr/stream_control.h>
 #include <QtTest>
 #include <QQueue>
 #include <algorithm>
 #include <cmath>
+
+using sr::session::StreamControl;
 
 namespace {
 // A serial bottleneck followed by a variable return delay. The TLS byte stream

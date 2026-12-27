@@ -9,7 +9,7 @@
 | 提交 | 核心职责 | Windows 调用位置 |
 | --- | --- | --- |
 | `a96575d`、`dd2e0b7` | [sr_wire](../sdk/wire/include/sr/wire.h) 解析 SR/2 报头和负载边界，编解码输入、尺寸和授权位，校验音频结构 | [protocol.cpp](../src/protocol.cpp) 处理 Qt 值转换及缓冲区所有权，[audio.cpp](../src/audio.cpp) 复用音频检查 |
-| `6ae9d90` | [StreamControl](../sdk/session/stream_control.cpp) 管理码率档位、在途帧、按序确认、发送节奏和积压限制 | [streamcontrol.cpp](../src/streamcontrol.cpp) 保留编码器需要的显示尺寸及 Qt 接口 |
+| `6ae9d90` | [StreamControl](../sdk/session/stream_control.cpp) 管理码率档位、在途帧、按序确认、发送节奏和积压限制 | M1 由 `src/streamcontrol.cpp` 转换 Qt 尺寸，后续在 [M5](m5-windows.md) 移除该适配器 |
 | `23b2118` | [Viewer](../sdk/session/viewer.cpp) 处理连接、等待、观看、断开、控制与声音权限、心跳和解码完成 | [Session](../src/session.cpp) 对接 Qt 连接、信号和扩展事务，[Bridge](../src/bridge.cpp) 将帧编号随异步解码结果带回 |
 
 报文解析返回对接收缓冲区的只读视图。调用方必须在移动或扩容该缓冲区前消费或复制负载。只有完整报文才会推进读取位置。每条连接按顺序处理输入，时间使用外部传入的单调毫秒数。解码编号在本地跨连接递增，过期、重复和乱序完成都不能结算其他画面。报头、帧确认和 ALPN 协商内容未变。

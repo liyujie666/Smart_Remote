@@ -1,0 +1,12 @@
+add_library(sr_viewer_role STATIC viewer_role.cpp)
+target_include_directories(sr_viewer_role PUBLIC include)
+target_link_libraries(sr_viewer_role PUBLIC sr_session)
+target_compile_features(sr_viewer_role PUBLIC cxx_std_20)
+
+if(TARGET sr_lan)
+    find_package(Threads REQUIRED)
+    add_library(sr_viewer STATIC lan_viewer.cpp)
+    target_include_directories(sr_viewer PUBLIC include)
+    target_link_libraries(sr_viewer PRIVATE sr_viewer_role sr_lan Threads::Threads)
+    target_compile_features(sr_viewer PUBLIC cxx_std_20)
+endif()

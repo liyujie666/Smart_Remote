@@ -1,6 +1,6 @@
 # Smart Remote 安卓端界面设计
 
-[打开离线原型](SmartRemote.html) · [直接体验横屏](SmartRemote.html#landscape) · [打开远控设置](SmartRemote.html#settings) · [竖屏总览](overview.png)
+[安卓界面设计稿与验收清单](Android-UI-Design.md) · [打开离线原型](SmartRemote.html) · [我的](SmartRemote.html#me) · [直接体验横屏](SmartRemote.html#landscape) · [打开远控设置](SmartRemote.html#settings) · [竖屏总览](overview.png)
 
 这版先解决从手机连接 Windows 电脑的操作问题。默认已登录，手机是主控端。电脑浏览器宽屏下的三个画面可以独立操作，手机上从「我的设备」开始。只需复制 `SmartRemote.html` 一个文件，刷新即可重置。使用示例数据即可，无需真实账号或验证码。
 
@@ -19,6 +19,14 @@
 | 结束会话 | 竖屏点红色电源，横屏选「设置 → 断开远控」 | 确认后回到发起连接的页面 |
 
 确认面板里的三种授权结果仅用于试演。正式客户端只展示等待状态和取消按钮，授权决定始终由 Windows 端作出。
+
+## 我的与意见反馈
+
+[我的](SmartRemote.html#me)分为两组。「本机」提供手机信息和画面设置，「帮助与反馈」包含手势指南、[意见反馈](SmartRemote.html#feedback)和关于 Smart Remote。会话中仍可切换操作方式，局域网直连入口保留在「我的设备 → 添加设备」。
+
+![我的页面和意见反馈面板](profile-feedback.png)
+
+选择「使用问题」「功能建议」或「其他」，填写内容后点「提交反馈」。最多可输入 500 个字符，空白内容无法提交。关闭面板后可继续编辑草稿，提交后可从「反馈记录」查看本次演示中的内容。草稿与记录仅保存在当前原型页面，刷新或重置后清空，不会上传。
 
 ## 画面与手势
 

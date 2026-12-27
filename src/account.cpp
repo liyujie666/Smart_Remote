@@ -7,7 +7,9 @@
 #include <QJsonDocument>
 #include <QNetworkProxy>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSslConfiguration>
+#include <QSysInfo>
 #include <algorithm>
 #include <utility>
 
@@ -19,6 +21,25 @@ bool validName(const QString &name)
     static const QRegularExpression unsafe(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>&])");
     return !name.isEmpty() && name.size() <= 48 && name == name.trimmed()
         && name.isValidUtf16() && !unsafe.match(name).hasMatch();
+}
+const QVariantMap &windowsInfo()
+{
+    static const auto info = [] {
+        QVariantMap fields{{"platform", "windows"}, {"deviceType", "computer"}, {"canHost", true}};
+        const QSettings bios(R"(HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS)", QSettings::NativeFormat);
+        const auto add = [&](const QString &key, QString value) {
+            static const QRegularExpression placeholder(
+                R"(\A(?:system (?:manufacturer|product name)|to be filled by o\.e\.m\.?|default string|none|unknown|n/a|o\.e\.m\.)\z)",
+                QRegularExpression::CaseInsensitiveOption);
+            value = value.simplified().left(48).trimmed();
+            if (validName(value) && !placeholder.match(value).hasMatch()) fields.insert(key, value);
+        };
+        add("brand", bios.value("SystemManufacturer").toString());
+        add("model", bios.value("SystemProductName").toString());
+        add("system", QSysInfo::prettyProductName());
+        return fields;
+    }();
+    return info;
 }
 bool validNumber(const QString &value)
 {
@@ -93,6 +114,11 @@ QVariantList Account::devices() const
     for (const auto &value : m_devices) {
         auto device = value.toMap();
         const auto id = device["id"].toString();
+        if (id == m_id) {
+            // The local details also work with hubs predating device metadata.
+            device.insert(windowsInfo());
+            if (!m_number.isEmpty()) device["number"] = m_number;
+        }
         device["trusted"] = m_profiles.trusted(id);
         device["administrator"] = m_profiles.trusted(id, {}, true);
         device["pinned"] = m_profiles.devicePinned(id);
@@ -115,8 +141,13 @@ QVariantList Account::devices() const
 
 void Account::setAllowSameAccountControl(bool enabled)
 {
-    if (!m_profiles.setAllowSameAccountControl(enabled))
-        m_session.inform(tr("无法保存同账号免确认设置，请检查本机数据目录后重试。"));
+    const bool saved = m_profiles.setAllowSameAccountControl(enabled);
+    if (!enabled && m_session.elevated() && m_autoGranted) {
+        if (!saved)
+            return close(tr("无法保存关闭设置，已断开管理员控制并退出登录。请重试关闭免确认。"));
+        m_session.finish(tr("已关闭同账号免确认并结束本次管理员控制。"));
+    }
+    if (!saved) m_session.inform(tr("无法保存同账号免确认设置，请检查本机数据目录后重试。"));
     emit changed();
 }
 
@@ -141,6 +172,8 @@ QVariantList Account::trustedDevices() const
             const auto row = item.toMap();
             if (row["id"] == grant["id"]) {
                 grant["name"] = row["name"];
+                grant["deviceType"] = row["deviceType"];
+                grant["platform"] = row["platform"];
                 v = grant;
                 break;
             }
@@ -182,7 +215,7 @@ bool Account::saveProfile(const QString &ticket)
 
 void Account::autoLogin()
 {
-    if (m_socket || m_session.state() != Session::Idle || m_session.m_locked || !canResume()) return;
+    if (m_socket || m_session.state() != Session::Idle || m_session.m_disconnectedSession || !canResume()) return;
     auto server = m_server, pin = m_pin;
     if (!normalizeServer(server, pin).isEmpty() || !lan::initTls() || !m_profiles.select(m_pin, m_user)) {
         problem(tr("无法读取本机登录信息，请重试或输入密码。"));
@@ -231,6 +264,10 @@ void Account::connectService(QJsonObject credentials)
     m_login = std::move(credentials);
     m_login["user"] = m_user;
     m_login["name"] = m_name;
+    for (const auto &[key, value] : windowsInfo().asKeyValueRange())
+        m_login[key] = QJsonValue::fromVariant(value);
+    const auto deviceKey = m_profiles.deviceKey();
+    if (!deviceKey.isEmpty()) m_login["deviceKey"] = deviceKey;
     m_login["deviceCards"] = true;
     m_login["keepName"] = m_name == m_profiles.settings()["name"].toString(m_session.machine());
     m_login["installation"] = hex(m_profiles.installationToken());
@@ -400,7 +437,7 @@ void Account::handle(const QJsonObject &msg)
         resetCode();
         problem(msg["message"].toString());
     } else if (op == "code") {
-        if (!m_accepting || m_manualBusy || m_route) return;
+        if (!canInteractLocally() || !m_accepting || m_manualBusy || m_route) return;
         const auto code = msg["code"].toString();
         const int retry = msg["retry"].toInt(), ttl = msg["ttl"].toInt();
         if (retry < 0 || retry > 300000 || (!retry && (ttl < 1 || ttl > 300000 ||
@@ -471,10 +508,23 @@ bool Account::setServer(QString address, QString pin)
     return true;
 }
 
+bool Account::canInteractLocally() const
+{
+    return !m_session.m_locked && !m_session.m_disconnectedSession;
+}
+
 void Account::syncAvailability()
 {
     if (m_number.isEmpty()) return; // old hub
-    const bool busy = m_session.m_locked || (!active() && m_session.state() != Session::Idle);
+    // A lock leaves previously authorized same-account calls available. Withdraw
+    // the assistance offer separately so the hub cannot reissue its code.
+    if (!canInteractLocally() && m_accepting) {
+        m_accepting = false;
+        resetCode();
+        send({{"op", "offer"}, {"enabled", false}});
+        if (!online()) return;
+    }
+    const bool busy = m_session.m_disconnectedSession || (!active() && m_session.state() != Session::Idle);
     if (m_manualBusy == busy) return;
     m_manualBusy = busy;
     if (busy) resetCode();
@@ -494,7 +544,7 @@ void Account::resetCode()
 
 void Account::setAssistance(bool enabled)
 {
-    if (!online() || m_number.isEmpty() || m_session.state() != Session::Idle) return;
+    if (!canInteractLocally() || !online() || m_number.isEmpty() || m_session.state() != Session::Idle) return;
     m_accepting = enabled;
     resetCode();
     problem({});
@@ -515,7 +565,7 @@ void Account::copyInvitation()
 
 void Account::assist(QString number, QString code)
 {
-    if (!online() || m_number.isEmpty() || m_session.state() != Session::Idle || active()) return;
+    if (!canInteractLocally() || !online() || m_number.isEmpty() || m_session.state() != Session::Idle || active()) return;
     number = number.trimmed().remove(' ').remove('-');
     code = code.trimmed();
     if (!validNumber(number) || number == m_number) return problem(tr("请输入其他设备的 9 位设备 ID。"));
@@ -533,10 +583,11 @@ void Account::assist(QString number, QString code)
 
 void Account::call(const QString &id)
 {
-    if (!online() || m_session.state() != Session::Idle || active()) return;
+    if (!canInteractLocally() || !online() || m_session.state() != Session::Idle || active()) return;
     for (const auto &value : std::as_const(m_devices)) {
         const auto item = value.toMap();
         if (item["id"].toString() != id || id == m_id || !item["online"].toBool()) continue;
+        if (!item.value("canHost", true).toBool()) return problem(tr("该设备仅支持发起远控。"));
         m_peerId = id;
         m_session.m_peer = item["name"].toString();
         m_session.clearNotice();
@@ -546,6 +597,25 @@ void Account::call(const QString &id)
         return;
     }
     problem(tr("请选择其他在线设备。"));
+}
+
+bool Account::reloadPeerAuthorization()
+{
+    // A pinned key must still match even if the local grant changed while
+    // negotiating the route. Ordinary trust cannot become administrator trust.
+    return m_profiles.reload() && (!m_host || m_assist || !m_profiles.trusted(m_peerId)
+                                  || m_profiles.trusted(m_peerId, m_peerKey));
+}
+
+void Account::rejectLocked()
+{
+    // Send just one end, before tearing down the route. Only same-account
+    // callers should learn that the machine is waiting for a local unlock.
+    const auto sid = std::exchange(m_sid, {});
+    QJsonObject message{{"op", "end"}, {"sid", sid}};
+    if (!m_assist) message["reason"] = "locked";
+    send(message);
+    if (active()) m_session.finish(tr("本机已锁屏，未授权本次控制，请解锁后重试。"));
 }
 
 void Account::begin(const QJsonObject &msg)
@@ -558,8 +628,9 @@ void Account::begin(const QJsonObject &msg)
     const bool validOffer = !assistance || (validNumber(number) && number != m_number &&
         (!host || (m_accepting && !verificationCode().isEmpty() && msg["offer"] == m_offer)));
     const bool expected = m_assist == assistance && (assistance ? m_target == number : peer == m_peerId);
-    if (!validOffer || m_route || peer == m_id ||
-        (host ? m_session.state() != Session::Idle || m_session.m_locked || m_session.m_adminPending :
+    if (!validOffer || m_route || peer == m_id || m_session.m_disconnectedSession ||
+        (m_session.m_locked && (!host || assistance)) ||
+        (host ? m_session.state() != Session::Idle || m_session.m_adminPending :
                 m_session.state() != Session::Connecting || !expected))
         return send({{"op", "end"}, {"sid", sid}});
     m_assist = assistance;
@@ -571,9 +642,9 @@ void Account::begin(const QJsonObject &msg)
     m_host = host;
     const auto key = m_profiles.sessionKey(m_peerKey, QByteArray::fromHex(msg["secret"].toString().toLatin1()),
                                            m_sid, m_peerId, host);
-    if (key.isEmpty() || !m_profiles.reload() ||
-        (host && !m_assist && m_profiles.trusted(peer) && !m_profiles.trusted(peer, m_peerKey)))
+    if (key.isEmpty() || !reloadPeerAuthorization())
         return m_session.finish(tr("设备身份验证失败。"));
+    if (m_session.m_locked && !canAutoGrant() && !trusted()) return rejectLocked();
     m_session.clearNotice();
     m_session.m_peer = m_peerName + "  ·  " + (m_assist ? grouped(number) : peer.right(12));
     if (m_session.m_detectInterfaces) {
@@ -594,10 +665,12 @@ void Account::begin(const QJsonObject &msg)
         s->setParent(&m_session);
         m_session.attach(s);
         if (m_host) {
-            if (m_session.m_locked || !m_profiles.reload()) return m_session.finish(tr("本机暂时无法接收控制请求。"));
+            if (m_session.m_disconnectedSession || !reloadPeerAuthorization())
+                return m_session.finish(tr("本机暂时无法接收控制请求。"));
             m_autoGranted = canAutoGrant();
-            if (m_autoGranted || trusted()) m_session.grant(true, false);
-            else m_session.transition(Session::Authorizing);
+            const bool authorized = m_autoGranted || trusted();
+            if (m_session.m_locked && !authorized) return rejectLocked();
+            m_session.hostConnected(authorized);
         } else m_session.transition(Session::Waiting);
         // Grant can arrive on the desktop socket before the signal-channel commit.
         if (m_session.m_socket == s && s->bytesAvailable()) m_session.receive();
@@ -616,7 +689,7 @@ QString Account::updateRelay() const
 
 bool Account::prepareUpdate(const QByteArray &room, const QByteArray &key)
 {
-    if (!online() || !m_updateLogin || (active() && (!m_host || !m_route))) return false;
+    if (!canInteractLocally() || !online() || !m_updateLogin || (active() && (!m_host || !m_route))) return false;
     QJsonObject msg{{"op", "prepareUpdate"}, {"sid", m_sid}};
     if (!room.isEmpty()) {
         if (!m_host || updateRelay().isEmpty() || room.size() != 32 || key.size() != 32) return false;
@@ -631,7 +704,7 @@ bool Account::prepareUpdate(const QByteArray &room, const QByteArray &key)
 
 void Account::resumeUpdate(const QJsonObject &data, const QString &source)
 {
-    if (m_socket || m_user.isEmpty() || m_session.m_locked) return;
+    if (m_socket || m_user.isEmpty() || !canInteractLocally()) return;
     const auto login = data["login"].toObject();
     QString ticket;
     if (!login.isEmpty()) {
@@ -672,23 +745,32 @@ bool Account::canAutoGrant() const
 {
     // A normal call is scoped to the signed-in user's device list by the hub.
     // Never let the default override a revoked grant or a pinned public key.
-    if (!m_host || m_assist || m_session.elevated() || !online() || !allowSameAccountControl()
+    if (!m_host || m_assist || !online() || !allowSameAccountControl()
         || m_peerKey.size() != 32 || m_peerId == m_id || m_profiles.trusted(m_peerId)
         || m_profiles.requiresConfirmation(m_peerId)) return false;
     return std::any_of(m_devices.cbegin(), m_devices.cend(), [this](const QVariant &value) {
         const auto device = value.toMap();
-        return device["id"] == m_peerId && device["online"].toBool();
+        if (device["id"].typeId() != QMetaType::QString || device["id"].toString() != m_peerId
+            || device["online"].typeId() != QMetaType::Bool || !device["online"].toBool()) return false;
+        if (!m_session.elevated()) return true;
+        // Platform is self-reported at login. Only use the current account's
+        // live directory entry for classification, never the call or display name.
+        // Older hubs without explicit Android viewer metadata require consent.
+        return device["platform"].typeId() == QMetaType::QString && device["platform"].toString() == "android"
+            && device["canHost"].typeId() == QMetaType::Bool && !device["canHost"].toBool();
     });
 }
 
 bool Account::trusted() const
 {
-    return m_host && !m_assist && m_peerKey.size() == 32 && m_profiles.trusted(m_peerId, m_peerKey, m_session.elevated());
+    return m_host && !m_assist && m_peerKey.size() == 32 && !m_profiles.requiresConfirmation(m_peerId)
+        && m_profiles.trusted(m_peerId, m_peerKey, m_session.elevated());
 }
 
 bool Account::grant()
 {
-    if (!m_host || m_assist || !m_profiles.grant(m_peerId, m_peerName, m_peerKey, m_session.elevated())) return false;
+    if (!canInteractLocally() || !m_host || m_assist ||
+        !m_profiles.grant(m_peerId, m_peerName, m_peerKey, m_session.elevated())) return false;
     emit changed();
     return true;
 }

@@ -1,4 +1,5 @@
 #include <sr/wire.h>
+#include <sr/ima.h>
 #include "check.h"
 #include <algorithm>
 #include <charconv>
@@ -113,6 +114,33 @@ try {
     CHECK(!decodeGrant({}) && !decodeInput({}) && !decodeDisplayLimit({}) && !validAudio({}));
     CHECK(!encodeDisplayLimit({-1, 0}) && !encodeDisplayLimit({16385, 64}));
     CHECK(!encodeHeader(Type::Frame, std::size_t(-1)));
+    CHECK(!encodeHeader(Type::Text, 0) && !encodeHeader(Type::Text, 3));
+    CHECK(!encodeHeader(Type::DesktopLock, 0) && !encodeHeader(Type::DesktopLock, 2));
+    const auto lockPacket = unpack("535202160000000101", 0);
+    const auto lockHeader = encodeHeader(Type::DesktopLock, 1);
+    CHECK(lockHeader && std::ranges::equal(*lockHeader, Bytes(lockPacket).first(HeaderSize)));
+    auto lockBytes = Bytes(lockPacket);
+    Message lockMsg{};
+    CHECK(take(lockBytes, lockMsg) == Result::Ready && lockBytes.empty());
+    CHECK(lockMsg.type == Type::DesktopLock && lockMsg.payload[0] == 1);
+    CHECK(!encodeHeader(Type::Text, MaxTextBytes + 2));
+    CHECK(validText(unpack("00614f60d83dde00", 0)));
+    CHECK(validText(Buffer(MaxTextBytes, 0x41)));
+    for (const auto bad : {"00", "000d", "007f", "2028", "dc00", "d800", "d8000020", "d800d800"})
+        CHECK(!validText(unpack(bad, 0)));
+    sr::ima::Pcm pcm;
+    Buffer audio(AudioBytes, 0);
+    CHECK(sr::ima::decode(audio, pcm));
+    CHECK(std::all_of(pcm.begin(), pcm.end(), [](auto s) { return s == 0; }));
+    audio[0] = 0xfe; audio[1] = 0xff;
+    audio[3] = 0x34; audio[4] = 0x12;
+    audio[6] = 0xf7;
+    CHECK(sr::ima::decode(audio, pcm));
+    CHECK(pcm[0] == -2 && pcm[1] == 0x1234 && pcm[2] == 9 && pcm[3] == 0x1234 - 11);
+    audio[2] = audio[5] = 88;
+    CHECK(sr::ima::decode(audio, pcm) && pcm[2] == 32767 && pcm[3] == -32768);
+    audio[5] = 89;
+    CHECK(!sr::ima::decode(audio, pcm) && !sr::ima::decode({}, pcm));
     std::cout << "SR/2: " << ready << " ready, " << partial << " partial, " << invalid << " invalid\n";
     return 0;
 } catch (const std::exception &error) {

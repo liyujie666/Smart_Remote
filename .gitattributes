@@ -1,2 +1,7 @@
 deploy/linux/* text eol=lf
 tests/hub_migration.py text eol=lf
+apps/android/gradlew text eol=lf
+apps/android/*.sh text eol=lf
+apps/android/gradle/wrapper/*.jar binary
+apps/android/**/*.kt text eol=lf
+apps/android/gradlew.bat text eol=crlf

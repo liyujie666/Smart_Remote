@@ -109,8 +109,20 @@ bool HubStore::open(const QString &legacyFile, OpenMode mode)
     // also work on a pre-0.9 database without changing a single byte.
     if (mode == OpenMode::Verify) return true;
     QSqlQuery q(db);
-    return q.exec("CREATE TABLE IF NOT EXISTS device_covers (username TEXT NOT NULL, identity TEXT NOT NULL,"
+    // Feedback belongs to the operator's inbox. Removing or re-enrolling
+    // a device must not silently erase a submission the Hub acknowledged.
+    return q.exec("CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY,"
+                  " user TEXT NOT NULL REFERENCES users(username), device TEXT NOT NULL,"
+                  " request_id TEXT NOT NULL CHECK(length(request_id)=32),"
+                  " kind TEXT NOT NULL CHECK(kind IN ('issue','suggestion','other')),"
+                  " text TEXT NOT NULL CHECK(length(text) BETWEEN 1 AND 500),"
+                  " created_ms INTEGER NOT NULL, UNIQUE(user,request_id))")
+        && q.exec("CREATE TABLE IF NOT EXISTS device_covers (username TEXT NOT NULL, identity TEXT NOT NULL,"
                   " tag TEXT NOT NULL, jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 4 AND 40960),"
+                  " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
+                  " REFERENCES user_devices(username,identity) ON DELETE CASCADE)")
+        && q.exec("CREATE TABLE IF NOT EXISTS device_details (username TEXT NOT NULL, identity TEXT NOT NULL,"
+                  " locator TEXT, details TEXT NOT NULL, UNIQUE(username,locator),"
                   " PRIMARY KEY(username,identity), FOREIGN KEY(username,identity)"
                   " REFERENCES user_devices(username,identity) ON DELETE CASCADE)")
         && q.exec("CREATE TABLE IF NOT EXISTS saved_logins (username TEXT NOT NULL, identity TEXT NOT NULL,"
@@ -208,13 +220,82 @@ QString HubStore::allocate(const QString &installation)
     return {};
 }
 
+QString HubStore::previousIdentity(const QString &user, const QString &locator) const
+{
+    if (locator.isEmpty()) return {};
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT identity FROM device_details WHERE username=? AND locator=?")) return {};
+    q.addBindValue(user);
+    q.addBindValue(locator);
+    return q.exec() && q.next() ? q.value(0).toString() : QString{};
+}
+
+QMap<QString, QJsonObject> HubStore::deviceDetails(const QString &user) const
+{
+    QMap<QString, QJsonObject> result;
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT u.identity,i.details,d.number FROM user_devices u "
+                   "LEFT JOIN device_details i USING(username,identity) "
+                   "LEFT JOIN devices d USING(installation) WHERE u.username=?")) return {};
+    q.addBindValue(user);
+    if (!q.exec()) return {};
+    while (q.next()) {
+        auto fields = QJsonDocument::fromJson(q.value(1).toByteArray()).object();
+        if (!q.value(2).isNull()) fields["number"] = q.value(2).toString();
+        result.insert(q.value(0).toString(), fields);
+    }
+    return result;
+}
+
+bool HubStore::saveDetails(const QString &user, const QString &id, const DeviceInfo &info)
+{
+    if (info.details.isEmpty()) return true;
+    QSqlQuery q(db);
+    if (!q.prepare("INSERT INTO device_details(username,identity,locator,details) VALUES(?,?,NULLIF(?,''),?) "
+                   "ON CONFLICT(username,identity) DO UPDATE SET "
+                   "locator=COALESCE(excluded.locator,locator),details=excluded.details")) return false;
+    q.addBindValue(user);
+    q.addBindValue(id);
+    q.addBindValue(info.locator);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(info.details).toJson(QJsonDocument::Compact)));
+    return q.exec();
+}
+
 bool HubStore::enroll(const QString &user, const AccountRecord &record, const QString &id,
                       const QString &installation, QString &number,
-                      const QByteArray &loginDigest, qint64 lifetimeMs)
+                      const QByteArray &loginDigest, qint64 lifetimeMs,
+                      const DeviceInfo &info, const QString &replaces)
 {
     if (!db.transaction()) return false;
     auto rollback = qScopeGuard([this] { db.rollback(); });
     if (!users.contains(user) && !insertUser(user, record)) return false;
+    if (!replaces.isEmpty()) {
+        if (installation.isEmpty() || replaces == id || previousIdentity(user, info.locator) != replaces)
+            return false;
+        QSqlQuery retire(db);
+        if (!retire.prepare("SELECT installation FROM user_devices WHERE username=? AND identity=?")) return false;
+        retire.addBindValue(user);
+        retire.addBindValue(replaces);
+        if (!retire.exec() || !retire.next()) return false;
+        const auto old = retire.value(0).toString();
+        retire.finish();
+        // Delete only the retired enrollment. Its saved ticket, metadata and
+        // thumbnail expire atomically, never transfer trust to the new keys.
+        if (!retire.prepare("DELETE FROM user_devices WHERE username=? AND identity=?")) return false;
+        retire.addBindValue(user);
+        retire.addBindValue(replaces);
+        if (!retire.exec() || retire.numRowsAffected() != 1) return false;
+        // Preserve the public assistance number only for an exclusive binding.
+        // A shared installation (another account) keeps its original number.
+        if (!retire.prepare("UPDATE devices SET installation=? WHERE installation=? "
+                            "AND NOT EXISTS(SELECT 1 FROM user_devices WHERE installation=?) "
+                            "AND NOT EXISTS(SELECT 1 FROM devices WHERE installation=?)")) return false;
+        retire.addBindValue(installation);
+        retire.addBindValue(old);
+        retire.addBindValue(old);
+        retire.addBindValue(installation);
+        if (!retire.exec()) return false;
+    }
     if (!installation.isEmpty()) {
         number = allocate(installation);
         if (number.isEmpty()) return false;
@@ -232,6 +313,7 @@ bool HubStore::enroll(const QString &user, const AccountRecord &record, const QS
     q.addBindValue(record.devices.value(id));
     q.addBindValue(installation);
     if (!q.exec() || q.numRowsAffected() != 1) return false;
+    if (!saveDetails(user, id, info)) return false;
     // A password login replaces any earlier grant, including when the user
     // opts out or logs in with a client that predates saved logins.
     if (loginDigest.isEmpty()) {
@@ -334,6 +416,50 @@ bool HubStore::renameDevice(const QString &user, const QString &id, const QStrin
     if (!q.exec() || q.numRowsAffected() != 1) return false;
     users[user].devices[id] = name;
     return true;
+}
+
+HubStore::FeedbackResult HubStore::saveFeedback(const QString &user, const QString &device,
+                                                const QString &requestId, const QString &kind,
+                                                const QString &text)
+{
+    using Result = FeedbackResult;
+    if (!users.value(user).devices.contains(device) || !db.transaction()) return Result::Unavailable;
+    auto rollback = qScopeGuard([this] { db.rollback(); });
+    QSqlQuery q(db);
+    // The reply can be lost after commit. A retry must be acknowledged even
+    // at the storage limit, but cannot replace or expose the existing entry.
+    if (!q.prepare("SELECT device,kind,text FROM feedback WHERE user=? AND request_id=?"))
+        return Result::Unavailable;
+    q.addBindValue(user);
+    q.addBindValue(requestId);
+    if (!q.exec()) return Result::Unavailable;
+    if (q.next()) {
+        return q.value(0).toString() == device && q.value(1).toString() == kind && q.value(2).toString() == text
+            ? Result::Saved : Result::Conflict;
+    }
+    if (q.lastError().isValid()) return Result::Unavailable;
+
+    // Bound persistent storage per account without evicting unread feedback.
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if (!q.prepare("SELECT COUNT(*),COUNT(CASE WHEN created_ms>? THEN 1 END) FROM feedback WHERE user=?"))
+        return Result::Unavailable;
+    q.addBindValue(now - 86400000);
+    q.addBindValue(user);
+    if (!q.exec() || !q.next()) return Result::Unavailable;
+    if (q.value(0).toInt() >= 500) return Result::Full;
+    if (q.value(1).toInt() >= 10) return Result::DailyLimit;
+    q.finish();
+    if (!q.prepare("INSERT INTO feedback(user,device,request_id,kind,text,created_ms) VALUES(?,?,?,?,?,?)"))
+        return Result::Unavailable;
+    q.addBindValue(user);
+    q.addBindValue(device);
+    q.addBindValue(requestId);
+    q.addBindValue(kind);
+    q.addBindValue(text);
+    q.addBindValue(now);
+    if (!q.exec() || q.numRowsAffected() != 1 || !db.commit()) return Result::Unavailable;
+    rollback.dismiss();
+    return Result::Saved;
 }
 
 QMap<QString, QString> HubStore::coverTags(const QString &user) const

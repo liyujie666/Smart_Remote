@@ -36,7 +36,8 @@ Popup {
             width: list.width - 12; height: 82
             readonly property bool pending: dialog.confirming === modelData.id
             Rectangle { width: parent.width; height: 1; color: "#e1e8f4" }
-            Glyph { anchors.verticalCenter: parent.verticalCenter; name: "monitor"; width: 21 }
+            DeviceInfo { id: info; device: peer.modelData }
+            Glyph { anchors.verticalCenter: parent.verticalCenter; name: info.icon; width: 21 }
             Column {
                 x: 34; width: parent.width - 145; anchors.verticalCenter: parent.verticalCenter; spacing: 2
                 Text {

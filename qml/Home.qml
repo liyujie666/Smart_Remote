@@ -8,6 +8,7 @@ Item {
     property bool trayAvailable: false
     signal trayRequested()
     property string captureBackend: ""
+    property string consoleStatus: ""
     signal helpRequested()
     property Updater updater: null
     signal updateRequested()
@@ -108,6 +109,7 @@ Item {
     }
     AdminPanel { id: admin }
     Preferences {
+        consoleStatus: page.consoleStatus
         id: preferences
         updater: page.updater
         onAdminRequested: admin.open()
@@ -179,6 +181,16 @@ Item {
                     width: 6; height: 6; radius: 3; color: "#099b75"
                 }
             }
+        }
+        RemoteButton {
+            id: disableAutoAdminButton
+            objectName: "disableAutoAdmin"
+            visible: page.sharing && session.elevated && session.autoGranted
+            anchors.right: parent.right; anchors.rightMargin: page.width < 950 ? 22 : 36
+            anchors.verticalCenter: parent.verticalCenter
+            text: "关闭同账号免确认并断开"
+            kind: "cancel"; height: 40; font.pixelSize: 14
+            onClicked: session.account.allowSameAccountControl = false
         }
         component IconButton: RemoteButton {
             id: icon
@@ -366,7 +378,8 @@ Item {
         RemoteButton {
             objectName: "sessionHelp"
             visible: !page.idle
-            anchors.right: parent.right; anchors.rightMargin: 22
+            anchors.right: disableAutoAdminButton.visible ? disableAutoAdminButton.left : parent.right
+            anchors.rightMargin: disableAutoAdminButton.visible ? 8 : 22
             anchors.verticalCenter: parent.verticalCenter
             symbol: "help"; text: "使用帮助"; kind: "quiet"
             onClicked: page.helpRequested()
@@ -428,14 +441,16 @@ Item {
                     anchors.topMargin: 9
                     width: parent.width
                     wrapMode: Text.Wrap
-                    color: page.pending && session.elevated ? "#934608" : page.muted
+                    color: session.elevated && (page.pending || (page.sharing && session.autoGranted)) ? "#934608" : page.muted
                     readonly property bool updateAllowed: !!page.updater && page.updater.installed &&
                                 page.updater.allowPeerUpdates && (!session.elevated || page.updater.hasStandardLauncher)
                     text: page.pending ? (session.elevated ?
                           "管理员控制可操作高权限窗口并临时切换主屏分辨率。" :
                           "允许控制后，对方可操作键鼠并临时切换主屏分辨率。") +
                           (updateAllowed ? "对方还可发起官方更新并重连。" : "仅查看不允许这些操作。") :
-                          page.sharing && session.autoGranted ? "同账号设备已免确认控制本机。撤销并断开后，该设备下次连接需要确认。" :
+                          page.sharing && session.autoGranted ?
+                          (session.elevated ? "同账号设备已免确认获得管理员控制。" : "同账号设备已免确认控制本机。") +
+                          "撤销并断开后，该设备下次连接需要确认。" :
                           page.sharing && session.trustedPeer ? "受信任设备正在控制本机，可立即撤销授权并断开。" :
                           page.listening ? "把右侧的地址和连接码发给可信任的人。" :
                           page.sharing ? (session.controlAllowed ? "对方可查看主屏幕并操作鼠标和键盘。" : "对方仅可查看主屏幕。") :

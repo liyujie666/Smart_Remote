@@ -5,6 +5,7 @@ param(
     [string]$OpenSslBin = 'D:\MiniConda\pkgs\openssl-3.5.10-hbb43b14_0\Library\bin',
     [string]$VcRuntimeBin = 'D:\MiniConda\pkgs\vc14_runtime-14.44.35208-h4927774_12\Library\bin',
     [switch]$Package,
+    [switch]$ConsoleServiceInstaller,
     [string]$DefaultServer = $env:SMART_REMOTE_SERVER,
     [string]$DefaultPin = $env:SMART_REMOTE_PIN,
     [switch]$Installer,
@@ -64,6 +65,11 @@ try {
     Assert-RemoteExit 'Build'
     & ctest --test-dir $build --output-on-failure
     Assert-RemoteExit 'Tests'
+    # Separate opt-in artifact. The user-mode installer and portable client
+    # never install a service, run this MSI, or require its presence.
+    if ($ConsoleServiceInstaller) {
+        & "$PSScriptRoot\release\console\Package.ps1" -ServiceExe "$build\SmartRemoteConsole.exe" -OutputDir $outRoot
+    }
     if (!$Package -and !$Installer) { return }
 
     New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
@@ -111,6 +117,7 @@ try {
         }
     }
     New-Item -ItemType Directory -Force -Path $relayDir | Out-Null
+    Copy-Item -LiteralPath "$PSScriptRoot\deploy\feedback.py" -Destination $relayDir
     foreach ($dir in @($outputDir, $relayDir)) {
         $screens = Join-Path $dir 'docs\screenshots'
         New-Item -ItemType Directory -Path $screens -Force | Out-Null
@@ -154,7 +161,7 @@ try {
     Compress-Archive -LiteralPath $relayDir -DestinationPath $relayZip -Force
     $zip = Join-Path $outRoot 'SmartRemote-Windows-x64.zip'
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zip -Force
-    $sources = @('src','sdk','qml','tests','docs','release','deploy','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','.gitattributes','README.md','THIRD_PARTY.md') |
+    $sources = @('src','sdk','transport','bindings','qml','tests','docs','release','deploy','CMakeLists.txt','build.ps1','Start-Campus.ps1','.gitignore','.gitattributes','README.md','THIRD_PARTY.md') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $sourceZip = Join-Path $outRoot 'SmartRemote-Source.zip'
     foreach ($item in $sources) {
@@ -164,6 +171,15 @@ try {
         }
         if ($private) { throw "Private hub or client data in source tree: $item" }
     }
+    # Android Studio keeps per-user paths, build outputs and signing material
+    # under apps/. Stage only project sources and the Gradle wrapper.
+    $androidSource = Join-Path $stage 'apps\android'
+    New-Item -ItemType Directory -Force -Path "$androidSource\app" | Out-Null
+    foreach ($file in @('build.gradle.kts','settings.gradle.kts','gradle.properties','gradlew',
+                        'gradlew.bat','gradle','build-openssl.sh','prepare-decoder.cmake','app\build.gradle.kts','app\src')) {
+        Copy-Item -LiteralPath "$PSScriptRoot\apps\android\$file" -Destination "$androidSource\$file" -Recurse
+    }
+    $sources += (Join-Path $stage 'apps')
     Compress-Archive -LiteralPath $sources -DestinationPath $sourceZip -Force
     Write-Host "Verified package: $zip"
     Write-Host "Portable client: $exe"

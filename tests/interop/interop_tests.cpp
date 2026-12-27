@@ -532,18 +532,47 @@ private slots:
         QTRY_VERIFY(a->online());
         const auto renewed = Profiles(path).settings()["loginTicket"].toString();
         QVERIFY(!ticket.isEmpty() && !renewed.isEmpty() && renewed != ticket);
+        QString revokedId;
+        if (revoked) {
+            const auto viewerPath = hub.dir.filePath("viewer.dat");
+            QVERIFY(QFileInfo::exists(viewerPath));
+            Profiles peer(viewerPath), saved(path);
+            QVERIFY(peer.select(hub.identity.pin(), "lab") && saved.select(hub.identity.pin(), "lab"));
+            revokedId = peer.id();
+            QVERIFY(revokedId.size() == 64 && revokedId != a->id());
+            QVERIFY(!saved.trusted(revokedId) && !saved.trusted(revokedId, {}, true));
+            if (viewerVersion != "0.10.1") {
+                // Only inspect this case's synthetic profile. A marker must survive
+                // login renewal exactly, with neither a key nor any privileges.
+                QFile synthetic(path);
+                QVERIFY(synthetic.open(QIODevice::ReadOnly));
+                const auto profile = QJsonDocument::fromJson(protectUserData(synthetic.readAll(), false)).object();
+                const auto entries = profile["grants"].toObject()[hub.identity.pin() + "/lab"].toObject();
+                const QJsonObject marker{{"requireConfirmation", true}};
+                QVERIFY(entries[revokedId].toObject() == marker);
+            }
+        }
         if (otherGrant) {
             QCOMPARE(a->trustedDevices().size(), 1);
             const auto remaining = a->trustedDevices().first().toMap();
             QCOMPARE(remaining["id"].toString(), QString(64, 'b'));
             QVERIFY(remaining["administrator"].toBool());
-        } else if (revoked && !a->trustedDevices().isEmpty()) {
-            QVERIFY(frozenRelease && hostVersion == "0.10.1" && viewerVersion == "0.11.0");
-            qWarning("v0.10.1 lists the v0.11.0 confirmation marker as a grant entry");
+        } else if (revoked && frozenRelease && hostVersion == "0.10.1" && viewerVersion != "0.10.1") {
+            // This release lists every stored entry. Accept exactly the verified
+            // marker above, then require the real connection to prompt below.
+            QCOMPARE(a->trustedDevices().size(), 1);
+            const auto listed = a->trustedDevices().first().toMap();
+            QCOMPARE(listed["id"].toString(), revokedId);
+            QVERIFY(!listed["administrator"].toBool());
+            qWarning("v0.10.1 lists the confirmation marker as a grant entry");
+        } else if (revoked) {
+            QVERIFY(a->trustedDevices().isEmpty());
         }
         exchange(reader, hub.dir.path(), revoked ? ObserveRevoke : Trusted,
                  HostStops, SameAccount, lanRoute, &hub);
-        if (QTest::currentTestFailed() || !revoked || frozenRelease) return;
+        if (QTest::currentTestFailed() || !revoked) return;
+        QCOMPARE(peerDevice(a)["id"].toString(), revokedId);
+        if (frozenRelease) return;
         const auto peer = peerDevice(a)["id"].toString();
         a->disconnectForRestart();
         Session reopened(loop, 0, path);

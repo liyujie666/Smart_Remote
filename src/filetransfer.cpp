@@ -244,14 +244,14 @@ void FileTransfer::pump()
     writePacket(Data, m_id, data);
 }
 
-bool FileTransfer::receive(QByteArrayView packet)
+bool FileTransfer::receive(QByteArrayView packet, bool refuseOffers)
 {
     if (!m_active || packet.size() < Header || packet.size() > Header + Chunk) return false;
     const auto op = Op(quint8(packet[0]));
     const auto id = qFromBigEndian<quint64>(packet.data() + 1);
     const auto body = packet.sliced(Header);
     if (!id || op < Offer || op > Cancel) return false;
-    if (op == Offer) return receiveOffer(id, body);
+    if (op == Offer) return refuseOffers ? writePacket(Cancel, id) : receiveOffer(id, body);
     // Chunks and acknowledgements may already be in flight on local cancel.
     if (id == m_retired) return true;
     if (id != m_id) return false;

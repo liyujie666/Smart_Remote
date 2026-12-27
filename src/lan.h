@@ -16,6 +16,8 @@ bool initTls();
 bool configure(QSslSocket *socket, const QByteArray &key, bool server);
 bool verified(const QSslSocket &socket);
 bool supportsDisplayLimit(const QSslSocket &socket);
+bool supportsText(const QSslSocket &socket);
+bool supportsDesktopLock(const QSslSocket &socket);
 bool supportsDesktopMode(const QSslSocket &socket);
 bool supportsPeerUpdate(const QSslSocket &socket);
 }

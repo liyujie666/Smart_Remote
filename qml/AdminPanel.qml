@@ -46,7 +46,9 @@ Popup {
                 width: parent.width - 30
                 wrapMode: Text.Wrap; lineHeight: 1.3
                 font.pixelSize: 14; color: "#8d4c0b"
-                text: "允许控制后，对方将能以管理员身份修改本机设置和文件。只有单独授权过管理员控制的同账号设备可以免确认。"
+                text: "允许控制后，对方可修改本机设置和文件。已单独获得管理员授权的设备可免确认。" +
+                      (session.account.allowSameAccountControl ?
+                       "同账号免确认已开启，Android 主控设备首次连接也可直接获得管理员控制。平台由设备自行上报。" : "")
             }
         }
         Text {

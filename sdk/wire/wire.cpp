@@ -26,7 +26,8 @@ bool validSize(Type type, std::size_t size)
 {
     switch (type) {
     case Type::Frame: return size > 0 && size <= MaxFrame;
-    case Type::Grant: return size == 1;
+    case Type::Grant:
+    case Type::DesktopLock: return size == 1;
     case Type::HostVersion: return size >= 6 && size <= 18; // availability + numeric version
     case Type::RequestUpdate: return size >= 5 && size <= 17;
     case Type::UpdateStatus: return size == 2;
@@ -39,6 +40,7 @@ bool validSize(Type type, std::size_t size)
     case Type::Audio: return size == AudioBytes;
     case Type::File: return size >= 9 && size <= MaxFile;
     case Type::Input: return size == 8;
+    case Type::Text: return size && size <= MaxTextBytes && size % 2 == 0;
     case Type::Deny:
     case Type::FrameAck:
     case Type::Release:
@@ -119,6 +121,22 @@ std::optional<Input> decodeInput(Bytes b)
     default: return std::nullopt;
     }
     return in;
+}
+
+// A single committed line. Editing keys (including Enter) have a separate
+// path and must never be synthesized by submitting a draft.
+bool validText(Bytes bytes)
+{
+    if (!validSize(Type::Text, bytes.size())) return false;
+    bool lowExpected = false;
+    for (std::size_t i = 0; i < bytes.size(); i += 2) {
+        const auto ch = read16(bytes, i);
+        if (ch < 0x20 || (ch >= 0x7f && ch < 0xa0) || ch == 0x2028 || ch == 0x2029)
+            return false;
+        if (lowExpected != (ch >= 0xdc00 && ch <= 0xdfff)) return false;
+        lowExpected = ch >= 0xd800 && ch <= 0xdbff;
+    }
+    return !lowExpected;
 }
 
 bool validAudio(Bytes bytes)

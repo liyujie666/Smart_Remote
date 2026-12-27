@@ -8,3 +8,12 @@ accounts.sqlite3*
 accounts.json
 accounts.json.lock
 account.dat
+/apps/android/.gradle/
+/apps/android/.idea/
+/apps/android/.kotlin/
+/apps/android/local.properties
+/apps/android/**/.cxx/
+/apps/android/**/build/
+/apps/android/**/.externalNativeBuild/
+*.jks
+*.keystore

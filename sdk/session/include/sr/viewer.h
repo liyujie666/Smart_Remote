@@ -14,11 +14,12 @@ public:
         bool desktopMode;
         bool peerUpdate;
         bool requireControl; // reconnect after a host update
+        bool desktopLock = false;
     };
 
     static constexpr int HandshakeMs = 8000;
     static constexpr int RouteMs = 35000;
-    static constexpr int ConsentSeconds = 30;
+    static constexpr int ConsentSeconds = sr::session::ConsentSeconds;
     static constexpr int PingMs = 2000;
 
     void begin(std::int64_t now, bool routed);
@@ -31,7 +32,8 @@ public:
     Phase phase() const { return m_phase; }
     bool control() const { return m_grant.control; }
     bool audio() const { return m_grant.audio; }
-    bool canSendInput(bool paused) const { return control() && !paused; }
+    bool desktopLocked() const { return m_desktopLocked; }
+    bool canSendInput(bool paused) const { return control() && !paused && !desktopLocked(); }
     int latency() const { return m_latency; }
 
     // Frame tickets are local, monotonic across reconnects, never on the wire.
@@ -47,6 +49,7 @@ private:
     Options m_options{};
     wire::Grant m_grant;
     std::int64_t m_deadline = 0, m_lastPeer = 0, m_pingAt = 0;
+    bool m_desktopLocked = false;
     bool m_pingPending = false;
     int m_latency = -1;
     StreamControl m_frames;

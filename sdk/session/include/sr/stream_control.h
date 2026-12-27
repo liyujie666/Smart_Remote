@@ -8,6 +8,7 @@
 
 namespace sr::session {
 inline constexpr int LivenessMs = 10000;
+inline constexpr int ConsentSeconds = 30;
 
 struct VideoSettings {
     int height = 1080;

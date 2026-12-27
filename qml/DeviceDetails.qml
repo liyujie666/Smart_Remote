@@ -11,6 +11,7 @@ Popup {
     property bool removing: false
     property string error: ""
     readonly property var device: account.devices.find(row => row.id === identity) || null
+    DeviceInfo { id: info; device: dialog.device }
     readonly property bool self: identity === account.id
     readonly property bool offline: !!device && !device.online
     readonly property bool editable: account.deviceCards && !!device && !device.busy && !saving
@@ -43,7 +44,7 @@ Popup {
         }
     }
     anchors.centerIn: parent
-    modal: true; focus: true; width: 422; height: body.implicitHeight + 52; padding: 26
+    modal: true; focus: true; width: 448; height: body.implicitHeight + 40; padding: 20
     background: Rectangle { color: "white"; radius: 17 }
     Overlay.modal: Rectangle { color: "#4410203b" }
     component Note: Text {
@@ -52,21 +53,34 @@ Popup {
     component Detail: Item {
         required property string title
         required property string value
-        width: parent.width; height: 23
-        Note { text: parent.title }
-        Note { anchors.right: parent.right; text: parent.value; color: "#192a47" }
+        width: parent.width; height: 20
+        Note { id: label; text: parent.title }
+        Note {
+            anchors.left: label.right; anchors.leftMargin: 16; anchors.right: parent.right
+            horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
+            text: parent.value; color: "#192a47"
+            ToolTip.visible: detailHover.hovered && truncated
+            ToolTip.text: text
+            HoverHandler { id: detailHover }
+        }
     }
     Column {
-        id: body; width: parent.width; spacing: 14
+        id: body; width: parent.width; spacing: 8
         Note {
             text: dialog.self ? "设备详情  ·  本机" : "设备详情"
             font.pixelSize: 19; color: "#172541"; font.weight: Font.DemiBold
         }
         Detail {
             title: "设备状态"
-            value: !dialog.device ? "" : dialog.device.busy ? "忙碌" : dialog.offline ? "离线" : "在线"
+            value: !dialog.device ? "" : dialog.device.busy ? "忙碌" : dialog.offline ? "离线" :
+                   dialog.device.canHost === false ? "在线 · 仅支持发起远控" : "在线"
         }
-        Detail { title: "身份尾号"; value: dialog.identity.slice(-12) }
+        Detail { objectName: "deviceNumberDetail"; title: "设备 ID"; value: info.displayNumber || "未提供" }
+        Detail { objectName: "deviceTypeDetail"; title: "设备类型"; value: info.label || "未提供" }
+        Detail { title: "品牌"; value: info.brand || "未提供" }
+        Detail { title: "型号"; value: info.model || "未提供" }
+        Detail { objectName: "deviceSystemDetail"; title: "操作系统"; value: info.system || "未提供" }
+        Detail { title: "认证身份尾号"; value: dialog.identity.slice(-12) }
         CheckBox {
             objectName: "pinDevice"
             visible: !dialog.self

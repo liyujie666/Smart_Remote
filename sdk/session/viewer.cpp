@@ -9,6 +9,7 @@ void Viewer::stop()
     m_phase = Phase::Idle;
     m_options = {};
     m_grant = {};
+    m_desktopLocked = false;
     m_pingPending = false;
     m_latency = -1;
     if (m_frames.pendingCount()) m_frames.reset({}, false);
@@ -99,6 +100,11 @@ bool Viewer::handle(wire::Message message, std::int64_t now)
     case Type::AudioStopped:
         if (!audio()) return false;
         m_grant.audio = false;
+        return true;
+    case Type::DesktopLock:
+        if (!m_options.desktopLock || payload[0] > 1) return false;
+        // This notification suspends input, never authorizes it or refreshes liveness.
+        m_desktopLocked = payload[0] == 1;
         return true;
     case Type::InputBlocked: return control();
     case Type::DesktopResult: return control() && m_options.desktopMode;

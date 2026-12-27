@@ -26,6 +26,12 @@ public:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
 private:
     void changed();
+    void refreshDesktopAccess();
+    bool inputReady();
+    QTimer m_desktopCheck;
+    bool m_detached = false, m_suspended = false;
+    bool m_lockNotified = false;
+    unsigned long m_sessionId = 0;
     void watchLocalMouse(bool enable);
     void switchDesktop(QSize pixels, int retries = 3);
     void restoreDesktop(int attempts);
@@ -45,6 +51,7 @@ private:
     QThread m_thread;
     MediaWorker *m_worker;
     quint64 m_generation = 0;
+    quint64 m_viewRevision = 0;
     quint64 m_modeRevision = 0;
     bool m_switching = false;
     int m_resumeAfterAcks = 0;

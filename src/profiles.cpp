@@ -7,6 +7,8 @@
 #include <QMessageAuthenticationCode>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QSysInfo>
+#include <QUuid>
 #include <openssl/evp.h>
 #include <windows.h>
 #include <dpapi.h>
@@ -42,6 +44,8 @@ QByteArray mac(const QByteArray &key, const QByteArray &data)
 Profiles::Profiles(QString file) : path(file.isEmpty() ?
     QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/account.dat" : file)
 {
+    // Explicitly separate profiles can represent independent clients on one PC.
+    if (!file.isEmpty()) profileNamespace = QFileInfo(file).absoluteFilePath().toCaseFolded();
     reload();
 }
 
@@ -165,6 +169,17 @@ QByteArray Profiles::installationToken() const
     // send the DPAPI seed or reuse an account's desktop identity as this token.
     return mac(QByteArray::fromHex(data["seed"].toString().toLatin1()),
                "SmartRemote/installation/" + scope.section('/', 0, 0).toLatin1());
+}
+
+QString Profiles::deviceKey() const
+{
+    // A directory hint only. Never derive identity, grants or login credentials
+    // from a Windows installation identifier. Only send the account-scoped hash.
+    const auto guid = QUuid::fromString(QString::fromLatin1(QSysInfo::machineUniqueId()));
+    if (scope.isEmpty() || guid.isNull()) return {};
+    const auto input = "SmartRemote/device/windows/1/" + scope.toUtf8() + '/' +
+                       profileNamespace.toUtf8() + '\0' + guid.toRfc4122();
+    return QString::fromLatin1(QCryptographicHash::hash(input, QCryptographicHash::Sha256).toHex());
 }
 
 QByteArray Profiles::publicKey() const
