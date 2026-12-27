@@ -403,7 +403,7 @@ struct Directory::Impl {
         online.insert(user + '/' + p->id, p);
         if (!p->number.isEmpty()) byNumber.insert(p->number, p);
         QJsonObject reply{{"op", "welcome"}, {"id", p->id}, {"user", user}, {"number", p->number},
-                          {"deviceCards", p->cards}, {"name", p->name}, {"savedLogin", true},
+                          {"deviceCards", p->cards}, {"name", p->name}, {"savedLogin", true}, {"feedback", true},
                           {"updatePort", int(relay.serverPort())}, {"updateLogin", p->canHost && !p->number.isEmpty()}};
         if (!ticket.isEmpty()) reply["loginTicket"] = hex(ticket);
         p->send(reply);
@@ -584,6 +584,37 @@ struct Directory::Impl {
         if (viewer->user != host->user) presence(viewer);
     }
 
+    void feedback(Peer *p, const QJsonObject &msg)
+    {
+        static const QRegularExpression requestFormat(R"(\A[0-9a-f]{32}\z)");
+        // Allow ordinary multi-line text and tabs, but no terminal control codes.
+        static const QRegularExpression controls(R"([\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f])");
+        const auto request = msg["requestId"].toString();
+        const auto kind = msg["kind"].toString();
+        const auto text = msg["text"].toString();
+        const bool validRequest = requestFormat.match(request).hasMatch();
+        QJsonObject reply{{"op", "feedbackResult"}, {"requestId", validRequest ? request : QString{}}, {"ok", false}};
+        if (!allow("feedback:" + p->user, 12))
+            reply["error"] = "提交过于频繁，请稍后重试。";
+        else if (!validRequest || (kind != "issue" && kind != "suggestion" && kind != "other"))
+            reply["error"] = "反馈编号或类型无效。";
+        else if (text.size() > 500 || text.trimmed().isEmpty() || !text.isValidUtf16() || controls.match(text).hasMatch())
+            reply["error"] = "请输入有效的反馈内容，最多 500 个字符。";
+        else {
+            // Only the authenticated sender may receive this acknowledgement.
+            // Never broadcast, log, or echo user-provided feedback.
+            using Result = HubStore::FeedbackResult;
+            switch (db.saveFeedback(p->user, p->id, request, kind, text)) {
+            case Result::Saved: reply["ok"] = true; break;
+            case Result::Conflict: reply["error"] = "反馈编号已使用，请重新提交。"; break;
+            case Result::DailyLimit: reply["error"] = "每个账号 24 小时内最多提交 10 条反馈，请稍后再试。"; break;
+            case Result::Full: reply["error"] = "反馈存储已满，请联系服务管理员。"; break;
+            case Result::Unavailable: reply["error"] = "服务未能保存反馈，请稍后重试。"; break;
+            }
+        }
+        p->send(reply);
+    }
+
     void dispatch(Peer *p, const QJsonObject &msg)
     {
         const auto op = msg["op"].toString();
@@ -603,6 +634,7 @@ struct Directory::Impl {
                 broadcast(p->user, p);
             return p->send({{"op", "pong"}});
         }
+        if (op == "feedback") return feedback(p, msg);
         if (op == "renameDevice" && p->cards) {
             const auto name = msg["name"].toString().trimmed();
             const auto key = p->user + '/' + id;

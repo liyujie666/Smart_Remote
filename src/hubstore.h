@@ -41,6 +41,9 @@ public:
     bool purgeLogins(qint64 lifetimeMs);
     bool remove(const QString &user, const QString &id);
     bool renameDevice(const QString &user, const QString &id, const QString &name);
+    enum class FeedbackResult { Saved, Conflict, DailyLimit, Full, Unavailable };
+    FeedbackResult saveFeedback(const QString &user, const QString &device, const QString &requestId,
+                                const QString &kind, const QString &text);
     QMap<QString, QString> coverTags(const QString &user) const;
     QByteArray cover(const QString &user, const QString &id) const;
     bool setCover(const QString &user, const QString &id, const QByteArray &jpeg);

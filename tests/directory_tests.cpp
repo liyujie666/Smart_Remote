@@ -273,6 +273,121 @@ private slots:
         QVERIFY(gone["jpeg"].toString().isEmpty());
     }
 
+    void feedbackIsPrivateAndSurvivesRestart()
+    {
+        const auto file = tmp.filePath("feedback.json");
+        auto phone = login("owner", true);
+        phone["platform"] = "android";
+        const auto request = randomHex().left(32);
+        const QString text = "切换应用后\n画面显示 '连接中' 😶";
+        const QJsonObject report{{"op", "feedback"}, {"requestId", request}, {"kind", "issue"}, {"text", text},
+                                 {"user", "spoofed"}, {"device", randomHex()}};
+        QString id;
+        {
+            Hub hub;
+            QVERIFY(hub.start(identity, file));
+            Client guest, owner, observer;
+            QVERIFY(guest.dial(hub, identity));
+            guest.send(report);
+            QCOMPARE(guest.op(), "fatal");
+            QVERIFY(owner.dial(hub, identity));
+            owner.send(phone);
+            const auto welcome = owner.next();
+            QCOMPARE(welcome["feedback"], true);
+            id = welcome["id"].toString();
+            QCOMPARE(owner.op(), "devices");
+            QVERIFY(!observer.signIn(hub, identity, login("owner", false)).isEmpty());
+            QCOMPARE(observer.op(), "devices");
+            QCOMPARE(owner.op(), "devices");
+
+            auto invalid = report;
+            invalid["kind"] = "wrong";
+            owner.send(invalid);
+            QCOMPARE(owner.next()["ok"], false);
+            invalid = report;
+            invalid["requestId"] = "x";
+            owner.send(invalid);
+            QCOMPARE(owner.next()["ok"], false);
+            for (const auto &bad : QStringList{" \t\n", QString(501, 'a'), QString(1, QChar(0))}) {
+                invalid = report;
+                invalid["text"] = bad;
+                owner.send(invalid);
+                QCOMPARE(owner.next()["ok"], false);
+            }
+            owner.send(report);
+            const auto receipt = owner.next();
+            QCOMPARE(receipt["op"], "feedbackResult");
+            QCOMPARE(receipt["requestId"], request);
+            QCOMPARE(receipt["ok"], true);
+            QVERIFY(!receipt.contains("text"));
+            observer.send({{"op", "ping"}});
+            QCOMPARE(observer.op(), "pong"); // No receipt or broadcast for a second device.
+        }
+        Hub restarted;
+        QVERIFY(restarted.start(identity, file));
+        phone["create"] = false;
+        Client owner;
+        QCOMPARE(owner.signIn(restarted, identity, phone), id);
+        QCOMPARE(owner.op(), "devices");
+        owner.send(report);
+        QCOMPARE(owner.next()["ok"], true); // Retry after a lost acknowledgement.
+        auto changed = report;
+        changed["text"] = "replacement";
+        owner.send(changed);
+        QCOMPARE(owner.next()["ok"], false);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "feedback-test");
+            db.setDatabaseName(tmp.filePath("feedback.sqlite3"));
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("SELECT user,device,request_id,kind,text,created_ms FROM feedback") && q.next());
+            QCOMPARE(q.value(0).toString(), "owner");
+            QCOMPARE(q.value(1).toString(), id);
+            QCOMPARE(q.value(2).toString(), request);
+            QCOMPARE(q.value(3).toString(), "issue");
+            QCOMPARE(q.value(4).toString(), text);
+            QVERIFY(q.value(5).toLongLong() > 0);
+            QVERIFY(!q.next());
+            QVERIFY(q.exec("CREATE TRIGGER fail_feedback BEFORE INSERT ON feedback "
+                           "BEGIN SELECT RAISE(ABORT,'temporary'); END"));
+            changed["requestId"] = randomHex().left(32);
+            owner.send(changed);
+            const auto failure = owner.next();
+            QCOMPARE(failure["ok"], false);
+            QVERIFY(!failure["error"].toString().isEmpty());
+            QVERIFY(q.exec("DROP TRIGGER fail_feedback"));
+            owner.send(changed);
+            QCOMPARE(owner.next()["ok"], true);
+        }
+        QSqlDatabase::removeDatabase("feedback-test");
+    }
+
+    void feedbackLimitsAreAccountScoped()
+    {
+        Hub hub;
+        QVERIFY(hub.start(identity, tmp.filePath("feedback-limits.json")));
+        Client owner, other;
+        QVERIFY(!owner.signIn(hub, identity, login("first", true)).isEmpty());
+        QCOMPARE(owner.op(), "devices");
+        QJsonObject report{{"op", "feedback"}, {"kind", "suggestion"}, {"text", QString(500, 'a')}};
+        for (int i = 0; i < 10; ++i) {
+            report["requestId"] = randomHex().left(32);
+            owner.send(report);
+            QCOMPARE(owner.next()["ok"], true);
+        }
+        owner.send(report);
+        QCOMPARE(owner.next()["ok"], true);
+        QVERIFY(!other.signIn(hub, identity, login("second", true)).isEmpty());
+        QCOMPARE(other.op(), "devices");
+        other.send(report); // The same request ID is independent across accounts.
+        QCOMPARE(other.next()["ok"], true);
+        report["requestId"] = randomHex().left(32);
+        owner.send(report);
+        QVERIFY(owner.next()["error"].toString().contains("24"));
+        owner.send(report);
+        QVERIFY(owner.next()["error"].toString().contains("频繁"));
+    }
+
     void migrateLegacyWithoutChangingCredentials()
     {
         auto request = login("legacy", true);

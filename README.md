@@ -1,6 +1,6 @@
 <h1 align="center">Smart Remote</h1>
 
-<p align="center">Windows 10 / 11 x64 远程协助工具 · C++20 · Qt 6 / QML · FFmpeg</p>
+<p align="center">Windows 10 / 11 x64 远程协助 · Android 主控 · C++20 · Qt 6 / QML · Kotlin / Compose</p>
 
 <p align="center">
   <a href="https://github.com/liyujie666/Smart_Remote/releases/latest/download/SmartRemote-Setup-x64.exe"><strong>下载 Windows x64 离线安装包</strong></a> ·
@@ -21,6 +21,8 @@
 电脑锁屏时，符合免确认条件的同账号设备可以连接并等待。正在进行的远控会在被控电脑本地解锁后恢复。此版本无法远程输入 Windows 密码。
 
 本版 Windows 被控端支持接收兼容移动端提交的整段文字。获得控制权限后，在电脑上选中输入框，用手机输入法完成选词后提交即可。文字通过会话直接输入，保留两端剪贴板内容。移动客户端单独分发。
+
+**Android 主控 0.3.5-m5** 的[源码](apps/android)和[构建步骤](docs/m2-android-lan.md#从源码构建)已并入仓库。手机可以通过同账号、验证码协助或手动直连控制 Windows 电脑。使用说明见[连接与声音](docs/m4-android-p2p.md#连接与声音)、[手势与重连](docs/android-m4-fix3.md)、[后台在线](docs/m5-online.md)和[锁屏等待](docs/m5-console.md)。手机端暂不支持被控和文件传输。
 
 | 使用场景 | 操作 |
 | --- | --- |
@@ -300,7 +302,12 @@ Windows 会限制普通程序向更高权限的窗口发送输入。若任务管
 
 ## 技术架构
 
-`SmartRemote.exe` 同时实现共享和控制两种角色。`Session` 管理连接状态与权限，`Bridge` 连接 Qt Quick 界面、媒体线程和 Windows 输入接口。双方共用一条 TLS 字节流传输视频、音频、输入、帧确认和文件消息。账号模式由 [Directory](src/directory.cpp) 和 [Account](src/account.cpp) 协调连接，[CallRoute](src/callroute.cpp) 按顺序选择 TCP、[UDP 打洞](src/punch.cpp) 或中继。[Profiles](src/profiles.cpp) 负责本机身份和信任记录。下图为手动邀请流程。
+[共享 C++20 内核](docs/cross-platform-refactor.md)将 SR/2 报文校验放在 [sr_wire](sdk/wire)，会话状态和流控放在 [sr_session](sdk/session)。Windows 和 Android 共用 [sr_viewer_role](sdk/viewer/include/sr/viewer_role.h) 处理主控权限和帧确认。Windows 被控端通过 [sr_host](sdk/host) 检查输入、维护心跳和管理在途帧。迁移范围和回退记录见 [M5 Windows 迁移](docs/m5-windows.md)。
+
+- **Windows** 的 [Session](src/session.cpp) 管理 Qt 连接和界面状态，[Bridge](src/bridge.cpp) 协调媒体线程、显示和输入。[Account](src/account.cpp) 与账号服务 [Directory](src/directory.cpp) 协调呼叫，[CallRoute](src/callroute.cpp) 依次尝试直连、[UDP 打洞](src/punch.cpp) 和中继。[Profiles](src/profiles.cpp) 保管本机身份和信任记录。
+- **Android** 通过 [JNI](bindings/android) 调用[原生主控](sdk/viewer/lan_viewer.cpp)和[网络传输层](transport/lan)。Kotlin 管理界面、手势、音视频输出和应用生命周期。[账号互通测试](tests/m3/README.md)使用独立的临时 Hub。
+
+桌面会话共用一条 TLS 字节流传输视频、音频、输入、帧确认和文件消息。下图为 Windows 手动邀请流程。
 
 ```mermaid
 sequenceDiagram
@@ -336,7 +343,7 @@ sequenceDiagram
 | [系统声音](src/audio.cpp) | 音频线程通过 WASAPI 回环采集，以 48 kHz 双声道、每包 10 ms 的独立 IMA ADPCM 数据传输。连续非静音时有效负载约 388 kbps。 |
 | [桌面交互](src/bridge.cpp) · [键鼠输入](src/nativeinput.cpp) | 控制端按画面区域归一化鼠标坐标。被控端获准后通过 Windows `SendInput` 执行普通输入。自身标题栏优先按 Windows 返回的可见按钮区域匹配按下与抬起位置，使用 `ShowWindow`、`WM_CLOSE` 和 `SetWindowPos` 处理窗口状态、正常关闭与拖动。鼠标释放失败会重试，不重放失败的点击。 |
 | [临时分辨率](src/displaymode.cpp) | 双方协商支持系统切换后，主控端发送物理像素宽高。被控端枚举主屏支持的显示模式，先测试再临时应用，保留最初模式供恢复。切换期间暂停采集，随后重新建立采集和编码。 |
-| [传输调度](src/streamcontrol.cpp) · [文件](src/filetransfer.cpp) · [设备](src/devices.cpp) | 调度器根据帧确认和排队量限制新采集。文件传输单独跟踪分块与校验进度，设备地址簿只保存在本机。 |
+| [传输调度](sdk/session/stream_control.cpp) · [文件](src/filetransfer.cpp) · [设备](src/devices.cpp) | 调度器根据帧确认和排队量限制新采集。文件传输单独跟踪分块与校验进度，设备地址簿只保存在本机。 |
 
 ### 延迟与弱网策略
 
@@ -399,6 +406,20 @@ cmake --build build-relay --parallel
 | 程序打不开 | 安装版请退出后运行完整安装包修复。便携版请完整解压，检查 Qt、OpenSSL 3 x64、FFmpeg DLL、`tls/qopensslbackend.dll` 和 `platforms/qwindows.dll`。 |
 
 ## 构建与验证
+
+### 共享内核与移动主控
+
+使用 CMake 3.22+ 和 C++20 编译器即可构建独立内核。此配置无需 Qt、FFmpeg 或 OpenSSL。
+
+```sh
+cmake -S . -B build-core -DSR_PRODUCT=core -DBUILD_TESTING=ON
+cmake --build build-core --parallel
+ctest --test-dir build-core --output-on-failure
+```
+
+原生主控使用独立构建目录和 OpenSSL 3 开发库。将上面三条命令中的 `build-core` 换成 `build-viewer`，配置参数改为 `-DSR_PRODUCT=viewer`，保留 `-DBUILD_TESTING=ON`。安装 Qt 6.6+ 后还可加 `-DSR_PUNCH_INTEROP_TESTS=ON` 测试与桌面端的 UDP 打洞互通。详见[旧版直连回归](tests/viewer/README.md)和 [Android 构建步骤](docs/m2-android-lan.md#从源码构建)。Hub 可[单独编译](#单独编译中继)，手机意见反馈需要[支持反馈的账号服务](docs/cloud.md#查看-android-意见反馈)。
+
+### Windows 客户端
 
 客户端使用 Qt 6.9.1 MinGW x64、Qt Quick Controls Basic、Qt Quick Dialogs、Network、Test、MinGW 13.1、CMake 3.24+、Ninja、FFmpeg 7.1 的开发文件及 OpenSSL 3 x64。默认路径见 [`build.ps1`](build.ps1)，可传入 `-QtRoot`、`-Tools`、`-FfmpegRoot`、`-OpenSslBin`、`-VcRuntimeBin`。`FfmpegRoot` 下需要 `include` 和 `lib`。便携包使用 Qt 套件 `bin` 目录内的 FFmpeg 运行库。
 
