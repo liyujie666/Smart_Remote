@@ -18,6 +18,7 @@ public:
     void message(const QJsonObject &msg);
     void cancel();
     QString stage() const { return m_stage; }
+    Punch *punch() const { return m_punch; }
 signals:
     void signalPeer(QJsonObject message);
     void stageChanged();

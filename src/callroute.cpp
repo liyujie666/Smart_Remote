@@ -111,7 +111,7 @@ void CallRoute::attach(QSslSocket *socket)
 {
     socket->setParent(this);
     m_socket = socket;
-    if (!lan::configure(socket, m_secret, m_host)) return emit failed();
+    if (!lan::configure(socket, m_secret, m_host, m_punch != nullptr)) return emit failed();
     connect(socket, &QSslSocket::errorOccurred, this, &CallRoute::fault);
     connect(socket, &QSslSocket::disconnected, this, &CallRoute::fault);
     connect(socket, &QSslSocket::encrypted, this, [this] {

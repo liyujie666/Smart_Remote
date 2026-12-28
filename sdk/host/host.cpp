@@ -66,6 +66,8 @@ Host::Event Host::receive(wire::Message message, std::int64_t now, Guards guards
 {
     if (m_phase == Phase::Sharing && wire::validSize(message.type, message.payload.size())) {
         const auto event = handle(message, now, guards);
+        if (event.action == Action::Input || event.action == Action::Text)
+            m_stream.noteInput(now);
         if (event.action != Action::Invalid) return event;
     }
     stop();
@@ -134,11 +136,11 @@ bool Host::canSendFrame(std::int64_t now, std::int64_t queued, bool audioPending
     return m_phase == Phase::Sharing && !audioPending && m_stream.ready(now, queued);
 }
 
-bool Host::encoded(std::int64_t now, wire::Bytes frame)
+bool Host::encoded(std::int64_t now, wire::Bytes frame, bool refinement)
 {
     if (m_phase != Phase::Sharing) return false;
     const bool jpeg = frame.size() >= 2 && frame[0] == 0xff && frame[1] == 0xd8;
-    if (wire::validSize(Type::Frame, frame.size()) && m_stream.push(now, int(frame.size()), jpeg))
+    if (wire::validSize(Type::Frame, frame.size()) && m_stream.push(now, int(frame.size()), jpeg, refinement))
         return true;
     stop();
     return false;

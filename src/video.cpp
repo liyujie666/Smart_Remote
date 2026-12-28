@@ -1,7 +1,11 @@
 #include "video.h"
 #include "codec.h"
+#include "gpuvideo.h"
 #include "mfencoder.h"
 #include "protocol.h"
+#include "screencontent.h"
+#include <QElapsedTimer>
+#include <QLoggingCategory>
 #include <QThread>
 #include <algorithm>
 #include <cstring>
@@ -15,6 +19,8 @@ extern "C" {
 
 namespace codec {
 namespace {
+Q_LOGGING_CATEGORY(videoLog, "smartremote.video", QtInfoMsg)
+
 bool annexB(QByteArrayView bytes)
 {
     return bytes.size() > 4 && (bytes.startsWith(QByteArrayView("\0\0\1", 3))
@@ -34,6 +40,37 @@ bool hasParameterSets(QByteArrayView bytes)
         case 8: return sps;
         case 1:
         case 5: return false;
+        }
+    }
+    return false;
+}
+
+// A fresh decoder needs both parameter sets and an IDR. Android must not
+// receive changed configuration on a predicted picture. Inspect only the
+// access unit prefix, stopping at the first slice.
+bool nativePicture(QByteArrayView bytes, bool first, bool &idr)
+{
+    idr = false;
+    if (!annexB(bytes)) return false;
+    bool sps = false, pps = false;
+    qsizetype pos = 0;
+    while ((pos = bytes.indexOf(QByteArrayView("\0\0\1", 3), pos)) >= 0) {
+        pos += 3;
+        if (pos + 1 >= bytes.size()) return false;
+        switch (bytes[pos] & 31) {
+        case 7:
+            if (sps || pps) return false;
+            sps = true;
+            break;
+        case 8:
+            if (!sps || pps) return false;
+            pps = true;
+            break;
+        case 1: return !first && !sps;
+        case 5:
+            idr = true;
+            qCDebug(videoLog) << "IDR bytes" << bytes.size() << "initial" << first;
+            return (sps && pps) || (!first && !sps);
         }
     }
     return false;
@@ -77,7 +114,7 @@ struct Stream {
 
     // Pixel conversion can take longer than the video engine itself at 2K.
     // Split a frame into slices instead of queueing multiple frames.
-    bool convert(const AVFrame *source, AVFrame *target)
+    bool convert(const AVFrame *source, AVFrame *target, bool detail = false)
     {
         const Conversion next{source->width, source->height, source->format,
                               target->width, target->height, target->format};
@@ -85,7 +122,11 @@ struct Stream {
             sws_freeContext(scale);
             scale = sws_alloc_context();
             if (!scale) return false;
-            av_opt_set_int(scale, "sws_flags", SWS_FAST_BILINEAR, 0);
+            // Use a wider kernel for moderate desktop reductions. Keep the
+            // fast path for large reductions, native size and decoder output.
+            const bool reduce = detail && source->width > target->width &&
+                source->width <= 2 * target->width && source->height <= 2 * target->height;
+            av_opt_set_int(scale, "sws_flags", reduce ? SWS_LANCZOS : SWS_FAST_BILINEAR, 0);
             av_opt_set_int(scale, "srcw", source->width, 0);
             av_opt_set_int(scale, "srch", source->height, 0);
             av_opt_set_int(scale, "src_format", source->format, 0);
@@ -125,38 +166,86 @@ AVPixelFormat chooseFormat(AVCodecContext *ctx, const AVPixelFormat *formats)
 }
 
 struct VideoEncoder::Impl : Stream {
-    enum class Path { Hardware, WindowsCpu, Software, Jpeg };
+    enum class Path { Hardware, FfmpegHardware, WindowsCpu, Software, Jpeg };
     Path path = Path::Jpeg;
-    std::unique_ptr<MfCpuEncoder> cpu;
+    std::unique_ptr<MfEncoder> mf;
     VideoSettings settings;
     QSize size;
     qint64 sequence = 0;
+    int gop = 0, sinceIdr = 0;
+    int initialBuffer = 0;
+    int refinements = 0, refinementBytes = 0, groupExtras = 0;
+    bool boosted = false;
+    bool direct = false;
+    const bool detail = qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_DETAIL") != 1;
+    ScreenContent content;
     AVFrame *source = av_frame_alloc();
     ~Impl() { av_frame_free(&source); }
 
-    bool matches(const VideoSettings &next, QSize dimensions) const
+    int bufferFor(const VideoSettings &s) const
+    {
+        // Some MFTs keep the startup buffer through later bitrate cuts. Leave
+        // headroom for the first downshift without restarting a 1080p stream.
+        const bool adaptive = detail && s.adaptive && path == Path::Hardware;
+        return hrdBytes(s.bitrateKbps, s.fps, s.textProfile ? 200 : 320,
+                        adaptive ? 120000 : 150000);
+    }
+
+    bool configure(const VideoSettings &next, QSize dimensions, VideoEncoder &owner)
     {
         // Changing monitors or limits need not restart H.264 when both
         // requests yield the same encoded dimensions.
-        return size == dimensions && settings.fps == next.fps && settings.bitrateKbps == next.bitrateKbps
-            && settings.hardware == next.hardware && settings.jpegOnly == next.jpegOnly;
+        if (size != dimensions || settings.hardware != next.hardware || settings.jpegOnly != next.jpegOnly)
+            return false;
+        // At the normal 1080p -> 720p transition a new stream would get a
+        // much smaller HRD. Some hardware accepts a live buffer write but
+        // still emits IDRs sized for the original rate. Reopen only on entry
+        // to the retained text profile if that old buffer is oversized.
+        if (next.textProfile && !settings.textProfile && path == Path::Hardware &&
+            initialBuffer > bufferFor(next) * 3 / 2) return false;
+        if (!boosted && settings.fps == next.fps && settings.bitrateKbps == next.bitrateKbps) {
+            settings = next;
+            return true;
+        }
+        if (!mf || !owner.m_liveRate) return false;
+        const int buffer = owner.m_limitBursts ? bufferFor(next) : 0;
+        if (mf->setRate(next.bitrateKbps, next.fps, buffer) != MfEncoder::RateChange::Applied) {
+            ++owner.m_counts.rejectedRetunes;
+            if (boosted) owner.m_refineFailed = true;
+            qCDebug(videoLog) << "rate rejected" << name << next.fps << next.bitrateKbps;
+            return false;
+        }
+        ++owner.m_counts.retunes;
+        boosted = false;
+        qCDebug(videoLog) << "rate applied" << name << next.fps << next.bitrateKbps;
+        settings = next;
+        return true;
     }
 
-    bool open(Path backend)
+    void setLayout()
+    {
+        frame->format = AV_PIX_FMT_NV12;
+        frame->width = size.width();
+        frame->height = size.height();
+    }
+
+    bool open(Path backend, bool limitBursts)
     {
         if (!source || !frame || !packet) return false;
         path = backend;
         sequence = 0;
-        frame->format = AV_PIX_FMT_NV12;
-        frame->width = size.width();
-        frame->height = size.height();
-        if (av_frame_get_buffer(frame, 32) < 0) return false;
-        if (path == Path::WindowsCpu) {
-            cpu = std::make_unique<MfCpuEncoder>();
-            name = QStringLiteral("H.264 · CPU");
-            return cpu->open(size, settings.fps, settings.bitrateKbps);
+        gop = settings.fps * 2;
+        initialBuffer = limitBursts ? bufferFor(settings) : 0;
+        sinceIdr = 0;
+        direct = false;
+        if (path == Path::WindowsCpu || path == Path::Hardware) {
+            mf = std::make_unique<MfEncoder>();
+            name = path == Path::Hardware ? QStringLiteral("H.264 · MF 硬编") : QStringLiteral("H.264 · CPU");
+            return mf->open(size, settings.fps, settings.bitrateKbps, path == Path::Hardware, initialBuffer);
         }
-        const bool hardware = path == Path::Hardware;
+        setLayout();
+        if (av_frame_get_buffer(frame, 32) < 0) return false;
+        const bool hardware = path == Path::FfmpegHardware;
         // The Qt FFmpeg runtime includes h264_mf. A separately supplied
         // FFmpeg build can also provide a zero-delay software encoder.
         const auto *software = hardware ? nullptr : avcodec_find_encoder_by_name("libx264");
@@ -167,9 +256,12 @@ struct VideoEncoder::Impl : Stream {
         context->framerate = {settings.fps, 1};
         context->bit_rate = settings.bitrateKbps * 1000;
         context->rc_max_rate = context->bit_rate;
-        context->rc_buffer_size = int(context->bit_rate / 4);
+        // FFmpeg's MF wrapper passes this directly to ICodecAPI (bytes for
+        // H.264). libx264 expects bits.
+        context->rc_buffer_size = !software && limitBursts
+            ? hrdBytes(settings.bitrateKbps, settings.fps) : int(context->bit_rate / 4);
         context->pix_fmt = AV_PIX_FMT_NV12;
-        context->gop_size = settings.fps * 2;
+        context->gop_size = gop;
         context->max_b_frames = 0;
         context->flags |= AV_CODEC_FLAG_LOW_DELAY;
         if (software) {
@@ -181,15 +273,67 @@ struct VideoEncoder::Impl : Stream {
             av_opt_set(context->priv_data, "rate_control", "cbr", 0);
         }
         if (avcodec_open2(context, context->codec, nullptr) < 0) return false;
-        name = hardware ? QStringLiteral("H.264 · MF 硬编") : QStringLiteral("H.264 · CPU");
+        name = hardware ? QStringLiteral("H.264 · FFmpeg MF 硬编") : QStringLiteral("H.264 · CPU");
         return true;
+    }
+
+    QByteArray submitNative()
+    {
+        auto bytes = direct ? mf->encodeDirect()
+                            : mf->encode(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1]);
+        bool idr = false;
+        if (!nativePicture(bytes, sequence == 1, idr)) return {};
+        if (sequence == 1) qCDebug(videoLog) << "MF NV12" << (direct ? "direct" : "copy") << size;
+        sinceIdr = idr ? 1 : sinceIdr + 1;
+        if (idr) groupExtras = 0;
+        return bytes;
+    }
+
+    bool convertPicture()
+    {
+        if (!convert(source, frame, detail)) return false;
+        if (detail)
+            content.process(frame->data[0], frame->width, frame->height, frame->linesize[0],
+                            settings.bitrateKbps, settings.fps, source->width > frame->width);
+        return true;
+    }
+
+    bool preparePicture()
+    {
+        if (mf) {
+            const auto previous = content;
+            const bool wasDirect = direct;
+            direct = mf->writeDirect([this](uchar *data, int capacity) {
+                // Borrow the locked MF buffer for this conversion only. The
+                // sample (and any later refinement) owns the storage via COM.
+                setLayout();
+                frame->data[0] = data;
+                frame->data[1] = data + frame->width * frame->height;
+                frame->linesize[0] = frame->linesize[1] = frame->width;
+                frame->buf[0] = av_buffer_create(data, capacity, [](void *, uint8_t *) {}, nullptr, 0);
+                const bool ok = frame->buf[0] && convertPicture() && frame->data[0] == data;
+                av_frame_unref(frame);
+                return ok;
+            });
+            if (direct) return true;
+            // Even a failed Unlock must not count the same picture twice.
+            content = previous;
+            if (wasDirect) qCDebug(videoLog) << "MF NV12 copy fallback" << size;
+            if (!frame->buf[0]) {
+                setLayout();
+                if (av_frame_get_buffer(frame, 32) < 0) return false;
+            }
+        }
+        return av_frame_make_writable(frame) >= 0 && convertPicture();
     }
 
     QByteArray compress(const QImage &image)
     {
+        QElapsedTimer timer;
+        if (videoLog().isDebugEnabled()) timer.start();
         const QImage bgra = image.format() == QImage::Format_RGB32 ? image :
             image.convertToFormat(QImage::Format_RGB32);
-        if (bgra.isNull() || av_frame_make_writable(frame) < 0) return {};
+        if (bgra.isNull()) return {};
         // The capture surface is borrowed only for this synchronous conversion.
         source->format = AV_PIX_FMT_BGRA;
         source->width = bgra.width();
@@ -198,15 +342,13 @@ struct VideoEncoder::Impl : Stream {
         source->linesize[0] = int(bgra.bytesPerLine());
         source->buf[0] = av_buffer_create(source->data[0], bgra.sizeInBytes(),
             [](void *, uint8_t *) {}, nullptr, AV_BUFFER_FLAG_READONLY);
-        const bool ok = source->buf[0] && convert(source, frame);
+        const bool ok = source->buf[0] && preparePicture();
         av_frame_unref(source);
         if (!ok) return {};
+        if (timer.isValid()) qCDebug(videoLog) << "convert us" << timer.nsecsElapsed() / 1000;
         frame->pts = sequence++;
-        if (cpu) {
-            auto bytes = cpu->encode(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1]);
-            if (!annexB(bytes) || (sequence == 1 && !hasParameterSets(bytes))) return {};
-            return bytes;
-        }
+        refinements = refinementBytes = 0;
+        if (mf) return submitNative();
         av_packet_unref(packet);
         // An encoder requiring future input would stall on a static desktop.
         // Reject delayed output, even on platforms reporting low-delay support.
@@ -214,6 +356,7 @@ struct VideoEncoder::Impl : Stream {
             || packet->size <= 0 || packet->size > wire::MaxJpeg) return {};
         const QByteArrayView bytes(reinterpret_cast<const char *>(packet->data), packet->size);
         if (!annexB(bytes)) return {};
+        if (packet->flags & AV_PKT_FLAG_KEY) qCDebug(videoLog) << "key bytes" << bytes.size();
         QByteArray result;
         if ((sequence == 1 || (packet->flags & AV_PKT_FLAG_KEY)) && !hasParameterSets(bytes)) {
             const QByteArrayView extra(reinterpret_cast<const char *>(context->extradata),
@@ -227,10 +370,72 @@ struct VideoEncoder::Impl : Stream {
     }
 };
 
-VideoEncoder::VideoEncoder() = default;
+VideoEncoder::VideoEncoder()
+    : m_liveRate(qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_RETUNE") != 1),
+      m_limitBursts(qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_HRD") != 1) {}
 VideoEncoder::~VideoEncoder() = default;
-void VideoEncoder::reset() { d.reset(); }
+void VideoEncoder::reset() { d.reset(); m_counts = {}; m_refineFailed = false; }
 QString VideoEncoder::backend() const { return d ? d->name : QString(); }
+bool VideoEncoder::textDesktop() const
+{
+    return d && d->path == Impl::Path::Hardware && d->content.textDesktop() &&
+        (std::max(d->size.width(), d->size.height()) > 1280 ||
+         std::min(d->size.width(), d->size.height()) > 720);
+}
+
+QByteArray VideoEncoder::refine(const VideoSettings &settings)
+{
+    // Reuse our own converted NV12 planes. Capture/agent BGRA memory is
+    // borrowed and may already contain the next frame. Keep a few slots
+    // before the scheduled IDR for the first real changes after a pause.
+    if (!d || m_refineFailed || d->path != Impl::Path::Hardware || !d->mf->supportsRefinement() ||
+        d->settings != settings || d->sinceIdr + 3 >= d->gop) return {};
+    // Limit the displacement of the next periodic IDR across *all* pauses
+    // in a GOP. Spend most of that allowance on a compressed initial IDR.
+    const int groupLimit = std::clamp(d->gop / 10, 2, 12);
+    const bool initial = d->sinceIdr == d->refinements + 1;
+    const int maxPictures = initial ? std::max(1, groupLimit * 2 / 3) : 3;
+    if (d->groupExtras >= groupLimit || d->refinements >= maxPictures) return {};
+    const int kbps = d->settings.bitrateKbps;
+    // Bound the episode to roughly half a second of video. This is an
+    // admission budget: never discard an already encoded prediction.
+    const int budget = std::min(256000, kbps * 60);
+    if (d->refinementBytes >= budget) return {};
+    if (!d->refinements) {
+        // Spend more bits per picture at a much lower submission cadence.
+        // Keep the existing burst buffer and restore the motion rate in
+        // configure() before the next real frame, even at the same profile.
+        const int rate = initial ? std::min(8 * kbps, settings.fps * 530)
+                                 : std::min(2 * kbps, settings.fps * 240);
+        if (rate > kbps) {
+            const auto result = d->mf->setRate(rate, settings.fps, 0);
+            d->boosted = result != MfEncoder::RateChange::Rejected;
+            if (result != MfEncoder::RateChange::Applied) {
+                ++m_counts.rejectedRetunes;
+                m_refineFailed = true;
+                return {};
+            }
+            ++m_counts.retunes;
+        }
+    }
+    d->frame->pts = d->sequence++;
+    auto bytes = d->submitNative();
+    if (bytes.isEmpty()) {
+        // An unsuccessful submission might have changed decoder references.
+        // Require a fresh independent picture on the next real capture.
+        m_refineFailed = true;
+        d.reset();
+        return {};
+    }
+    ++d->refinements;
+    ++d->groupExtras;
+    d->refinementBytes += int(bytes.size());
+    qCDebug(videoLog) << "refine picture" << d->refinements << "bytes" << bytes.size()
+                      << "total" << d->refinementBytes;
+    if (d->sinceIdr == 1 || bytes.size() > 64000) m_refineFailed = true;
+    if (bytes.size() > std::min(48000, kbps * 20)) d->refinementBytes = budget;
+    return bytes;
+}
 
 QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
 {
@@ -242,30 +447,43 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
     const QSize even(target.width() & ~1, target.height() & ~1);
     using Path = Impl::Path;
     auto first = Path::Jpeg;
-    if (!d || !d->matches(settings, even)) {
+    if (!d || !d->configure(settings, even, *this)) {
+        // A failed native activation can cost a full timeout. For this
+        // resolution keep the working fallback until a reset or mode change.
+        const bool keepPath = d && d->size == even && d->settings.hardware == settings.hardware &&
+                              d->settings.jpegOnly == settings.jpegOnly && d->path != Path::Jpeg;
+        if (!settings.jpegOnly && even.width() >= 64 && even.height() >= 64)
+            first = keepPath ? d->path : (settings.hardware ? Path::Hardware : Path::WindowsCpu);
+        const auto content = keepPath ? d->content : ScreenContent{};
         d = std::make_unique<Impl>();
+        d->content = content;
         d->settings = settings;
         d->size = even;
-        if (!settings.jpegOnly && even.width() >= 64 && even.height() >= 64)
-            first = settings.hardware ? Path::Hardware : Path::WindowsCpu;
     } else if (d->path != Path::Jpeg) {
         auto bytes = d->compress(frame);
         if (!bytes.isEmpty()) return bytes;
         // A device can stop producing packets mid-session. Start an
         // independent CPU stream before resorting to per-frame JPEG.
-        if (d->path == Path::Hardware) first = Path::WindowsCpu;
+        if (d->path == Path::Hardware || d->path == Path::FfmpegHardware) first = Path::WindowsCpu;
         if (d->path == Path::WindowsCpu) first = Path::Software;
-        d->cpu.reset();
+        d->mf.reset();
         d->close();
     }
-    for (auto candidate : {Path::Hardware, Path::WindowsCpu, Path::Software}) {
+    for (auto candidate : {Path::Hardware, Path::FfmpegHardware, Path::WindowsCpu, Path::Software}) {
         if (candidate < first) continue;
+        if (candidate == Path::Hardware && !m_liveRate) continue;
         if (candidate == Path::WindowsCpu && avcodec_find_encoder_by_name("libx264")) continue;
-        if (d->open(candidate)) {
+        if (d->open(candidate, m_limitBursts)) {
             auto bytes = d->compress(frame);
-            if (!bytes.isEmpty()) return bytes;
+            if (!bytes.isEmpty()) {
+                ++m_counts.starts;
+                qCDebug(videoLog) << "stream start" << m_counts.starts << d->name << even
+                                  << settings.fps << settings.bitrateKbps;
+                return bytes;
+            }
         }
-        d->cpu.reset();
+        qCDebug(videoLog) << "encoder fallback" << int(candidate);
+        d->mf.reset();
         d->close();
     }
     // JPEG quality tracks the per-pixel budget. This is not a hard bitrate
@@ -279,6 +497,7 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
 }
 
 struct VideoDecoder::Impl : Stream {
+    GpuConverter gpu;
     AVFrame *download = av_frame_alloc();
     QSize surfaceSize;
     AVBufferPool *rgbPool = nullptr;
@@ -301,26 +520,52 @@ struct VideoDecoder::Impl : Stream {
         context->max_pixels = MaxWidth * MaxHeight;
         context->err_recognition = AV_EF_EXPLODE;
         context->get_format = chooseFormat;
-        if (hardware)
+        if (hardware) {
+            // The scene graph may only become available after the first
+            // decoded picture. Reserve one reference per display slot now.
+            context->extra_hw_frames = GpuConverter::Capacity;
             av_hwdevice_ctx_create(&context->hw_device_ctx, AV_HWDEVICE_TYPE_D3D11VA,
                                    nullptr, nullptr, 0);
+        }
         return avcodec_open2(context, context->codec, nullptr) >= 0;
     }
 
-    QImage decompress(const QByteArray &bytes)
+    bool decompress(const QByteArray &bytes, bool useGpu, QSize skipSize, DisplayFrame &out)
     {
+        if (!useGpu) gpu.reset();
         av_packet_unref(packet);
-        if (av_new_packet(packet, int(bytes.size())) < 0) return {};
+        if (av_new_packet(packet, int(bytes.size())) < 0) return false;
         // av_new_packet supplies FFmpeg's required zero padding at the end.
         std::memcpy(packet->data, bytes.constData(), bytes.size());
         if (avcodec_send_packet(context, packet) < 0 || avcodec_receive_frame(context, frame) < 0
             || frame->flags & AV_FRAME_FLAG_CORRUPT || frame->decode_error_flags
-            || !validDimensions(frame->width, frame->height)) return {};
-        const int w = frame->width, h = frame->height;
-        const AVFrame *pixels = frame;
-        if (frame->format == AV_PIX_FMT_D3D11) {
-            if (!frame->hw_frames_ctx) return {};
-            const auto *hw = reinterpret_cast<const AVHWFramesContext *>(frame->hw_frames_ctx->data);
+            || !validDimensions(frame->width, frame->height)) return false;
+        // Only presentation work is optional. Receive every decoded picture
+        // and check it before bypassing the GPU blit or CPU readback/scaling.
+        if (!name.isEmpty() && !(frame->flags & AV_FRAME_FLAG_KEY) &&
+            skipSize == QSize(frame->width, frame->height) &&
+            (frame->format == AV_PIX_FMT_D3D11 || frame->format == AV_PIX_FMT_NV12 ||
+             frame->format == AV_PIX_FMT_YUV420P)) return true;
+        if (useGpu && frame->format == AV_PIX_FMT_D3D11) {
+            if (auto surface = gpu.convert(frame)) {
+                if (auto *ref = av_frame_clone(frame)) {
+                    name = QStringLiteral("H.264 · D3D11 GPU");
+                    out = {{}, std::move(surface), {ref, [](AVFrame *p) { av_frame_free(&p); }}};
+                    return true;
+                }
+            }
+        }
+        out.image = toImage(frame);
+        return !out.image.isNull();
+    }
+
+    QImage toImage(const AVFrame *decoded)
+    {
+        const int w = decoded->width, h = decoded->height;
+        const AVFrame *pixels = decoded;
+        if (decoded->format == AV_PIX_FMT_D3D11) {
+            if (!decoded->hw_frames_ctx || !download) return {};
+            const auto *hw = reinterpret_cast<const AVHWFramesContext *>(decoded->hw_frames_ctx->data);
             // D3D surfaces may be larger than the visible rectangle. Only
             // reuse the download buffer when both dimensions still match.
             const QSize allocated(hw->width, hw->height);
@@ -329,7 +574,7 @@ struct VideoDecoder::Impl : Stream {
                 av_frame_unref(download);
                 surfaceSize = allocated;
             }
-            if (av_hwframe_transfer_data(download, frame, 0) < 0) return {};
+            if (av_hwframe_transfer_data(download, decoded, 0) < 0) return {};
             pixels = download;
         }
         if (pixels->format != AV_PIX_FMT_NV12 && pixels->format != AV_PIX_FMT_YUV420P) return {};
@@ -363,6 +608,15 @@ struct VideoDecoder::Impl : Stream {
     }
 };
 
+QSize DisplayFrame::size() const { return surface ? surface->size() : image.size(); }
+
+QImage DisplayFrame::toImage() const
+{
+    if (!picture) return image;
+    VideoDecoder::Impl reader;
+    return reader.toImage(picture.get());
+}
+
 VideoDecoder::VideoDecoder() = default;
 VideoDecoder::~VideoDecoder() = default;
 void VideoDecoder::reset() { d.reset(); }
@@ -370,27 +624,37 @@ QString VideoDecoder::backend() const { return d ? d->name : QString(); }
 
 QImage VideoDecoder::decode(const QByteArray &packet, bool hardware)
 {
-    if (packet.isEmpty() || packet.size() > wire::MaxJpeg) return {};
+    return decodeForDisplay(packet, false, hardware).image;
+}
+
+DisplayFrame VideoDecoder::decodeForDisplay(const QByteArray &packet, bool gpu, bool hardware)
+{
+    DisplayFrame result;
+    decodeQueued(packet, gpu, hardware, {}, result);
+    return result;
+}
+
+bool VideoDecoder::decodeQueued(const QByteArray &packet, bool gpu, bool hardware, QSize skipSize,
+                                DisplayFrame &out)
+{
+    out = {};
+    if (packet.isEmpty() || packet.size() > wire::MaxJpeg) return false;
     if (!d) d = std::make_unique<Impl>();
     if (packet.startsWith("\xff\xd8")) {
-        if (d->context) d->close();
+        if (d->context) d = std::make_unique<Impl>();
         d->name = QStringLiteral("JPEG · CPU");
-        return codec::decode(packet);
+        out.image = codec::decode(packet);
+        return !out.image.isNull();
     }
-    if (!annexB(packet) || (!d->context && !hasParameterSets(packet))) return {};
-    if (d->context || d->open(hardware)) {
-        auto image = d->decompress(packet);
-        if (!image.isNull()) return image;
-    }
+    if (!annexB(packet) || (!d->context && !hasParameterSets(packet))) return false;
+    if ((d->context || d->open(hardware)) && d->decompress(packet, gpu && hardware, skipSize, out))
+        return true;
     // D3D may fail even after opening the device. Restart in software only
     // from an independently decodable packet, never from a predicted frame.
     const bool retry = hardware && hasParameterSets(packet);
-    d->close();
-    if (retry && d->open(false)) {
-        auto image = d->decompress(packet);
-        if (!image.isNull()) return image;
-    }
+    d = std::make_unique<Impl>();
+    if (retry && d->open(false) && d->decompress(packet, false, {}, out)) return true;
     reset();
-    return {};
+    return false;
 }
 }

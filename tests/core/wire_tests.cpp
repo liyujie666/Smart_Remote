@@ -16,7 +16,7 @@ using Buffer = std::vector<std::uint8_t>;
 
 Buffer unpack(const std::string &hex, std::size_t zeros)
 {
-    CHECK(!hex.empty() && hex.size() % 2 == 0 && zeros <= MaxFrame);
+    CHECK(!hex.empty() && hex.size() % 2 == 0 && zeros <= MaxVideoBackup);
     Buffer data(hex.size() / 2 + zeros);
     for (std::size_t i = 0; i < hex.size(); i += 2) {
         const char *first = hex.data() + i;
@@ -123,6 +123,38 @@ try {
     Message lockMsg{};
     CHECK(take(lockBytes, lockMsg) == Result::Ready && lockBytes.empty());
     CHECK(lockMsg.type == Type::DesktopLock && lockMsg.payload[0] == 1);
+    CHECK(!encodeHeader(Type::ControlKey, 31) && !encodeHeader(Type::ControlKey, 33));
+    CHECK(!encodeHeader(Type::ControlFallback, 23) && !encodeHeader(Type::ControlFallback, 1153));
+    const auto extension = [](Type type, const char *hex, std::size_t size) {
+        const auto packet = unpack(hex, size);
+        const auto header = encodeHeader(type, size);
+        CHECK(header && std::ranges::equal(*header, Bytes(packet).first(HeaderSize)));
+        auto bytes = Bytes(packet);
+        Message msg{};
+        auto prefix = bytes.first(bytes.size() - 1);
+        CHECK(take(prefix, msg) == Result::NeedMore && prefix.size() == bytes.size() - 1);
+        CHECK(take(bytes, msg) == Result::Ready && bytes.empty());
+        CHECK(msg.type == type && msg.payload.size() == size);
+    };
+    extension(Type::ControlKey, "5352021700000020", 32);
+    extension(Type::ControlFallback, "5352021800000018", 24);
+    extension(Type::ControlFallback, "5352021800000480", 1152);
+    extension(Type::VideoKey, "5352021900000020", 32);
+    extension(Type::VideoIndex, "5352021a0000000c", 12);
+    extension(Type::VideoRepair, "5352021b00000008", 8);
+    extension(Type::VideoBackup, "5352021c00000009", 9);
+    extension(Type::VideoBackup, "5352021c00400008", MaxFrame + 8);
+    CHECK(!encodeHeader(Type::VideoKey, 31) && !encodeHeader(Type::VideoKey, 33));
+    CHECK(!encodeHeader(Type::VideoIndex, 11) && !encodeHeader(Type::VideoIndex, 13));
+    CHECK(!encodeHeader(Type::VideoRepair, 7) && !encodeHeader(Type::VideoRepair, 9));
+    CHECK(!encodeHeader(Type::VideoBackup, 8) && !encodeHeader(Type::VideoBackup, MaxFrame + 9));
+    CHECK(!encodeHeader(Type::VideoBackup, std::size_t(-1)) && !encodeHeader(Type::Frame, MaxFrame + 1));
+    for (const auto hex : {"5352021c00000008", "5352021c00400009", "5352021d00000008"}) {
+        const auto packet = unpack(hex, 0);
+        Bytes bytes(packet);
+        Message msg{};
+        CHECK(take(bytes, msg) == Result::Invalid && bytes.size() == HeaderSize);
+    }
     CHECK(!encodeHeader(Type::Text, MaxTextBytes + 2));
     CHECK(validText(unpack("00614f60d83dde00", 0)));
     CHECK(validText(Buffer(MaxTextBytes, 0x41)));

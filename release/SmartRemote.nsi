@@ -159,6 +159,7 @@ checkVersion:
 !ifdef Patch
     StrCpy $Reason "本机运行库与更新包不匹配，请使用完整安装包。"
     IfFileExists "$INSTDIR\app\SmartRemote.exe" 0 failed
+    IfFileExists "$INSTDIR\app\SmartRemoteDesktopAgent.exe" 0 failed
     IfFileExists "$INSTDIR\app\Uninstall.exe" 0 failed
     ClearErrors
     FileOpen $0 "$INSTDIR\app\runtime.id" r
@@ -206,6 +207,11 @@ checkVersion:
     File /r "${Payload}\*"
     WriteUninstaller "$NewPath\Uninstall.exe"
     IfErrors discard
+    ExecWait '"$NewPath\SmartRemoteDesktopAgent.exe" --self-test' $1
+    IfErrors discard
+    StrCmp $1 0 +3
+    StrCpy $Reason "独立采集代理自检失败，未替换原版本。"
+    Goto discard
     ExecWait '"$NewPath\SmartRemote.exe" --self-test' $1
     IfErrors discard
     StrCmp $1 0 +3

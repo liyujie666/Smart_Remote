@@ -1,13 +1,66 @@
 #include "desktopview.h"
+#include "gpuvideo.h"
 #include <QHoverEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QLoggingCategory>
 #include <QSGImageNode>
 #include <QQuickWindow>
+#include <QtQuick/qsgtexture_platform.h>
 #include <algorithm>
 #include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 using wire::Input;
+
+namespace {
+Q_LOGGING_CATEGORY(viewVideo, "smartremote.video", QtInfoMsg)
+
+// Own the native target for exactly the lifetime of the Qt scene graph
+// wrapper. A new scene graph (even for a static desktop) needs a new target.
+struct ViewNode final : QSGNode {
+    using Result = codec::GpuSurface::Result;
+    QSGImageNode *image;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> target;
+    quint64 revision = 0;
+
+    explicit ViewNode(QQuickWindow *window) : image(window->createImageNode())
+    {
+        appendChildNode(image);
+        image->setOwnsTexture(true);
+        image->setFiltering(QSGTexture::Linear);
+    }
+
+    ~ViewNode() override
+    {
+        removeChildNode(image);
+        delete image;
+    }
+
+    Result upload(QQuickWindow *window, ID3D11Device *device, codec::GpuSurface &surface)
+    {
+        if (!target || image->texture()->textureSize() != surface.size()) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = surface.size().width();
+            desc.Height = surface.size().height();
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture))) return Result::Failed;
+            auto *wrapper = QNativeInterface::QSGD3D11Texture::fromNative(
+                texture.Get(), window, surface.size(), QQuickWindow::TextureIsOpaque);
+            if (!wrapper) return Result::Failed;
+            image->setTexture(wrapper);
+            target = std::move(texture);
+        }
+        const auto result = surface.copyTo(target.Get());
+        if (result == Result::Copied) image->markDirty(QSGNode::DirtyMaterial);
+        return result;
+    }
+};
+}
 
 DesktopView::DesktopView(QQuickItem *parent) : QQuickItem(parent)
 {
@@ -18,7 +71,7 @@ DesktopView::DesktopView(QQuickItem *parent) : QQuickItem(parent)
     m_moveTimer.setTimerType(Qt::PreciseTimer);
     m_moveTimer.setInterval(4);
     connect(&m_moveTimer, &QTimer::timeout, this, [this] {
-        if (m_interactive && window() && window()->isActive()) emit userInput(m_move);
+        if (m_interactive && !m_paintFailed && window() && window()->isActive()) emit userInput(m_move);
     });
 }
 
@@ -64,18 +117,37 @@ void DesktopView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeo
     if (newGeometry.size() != oldGeometry.size()) update();
 }
 
-void DesktopView::present(const QImage &frame)
+void DesktopView::present(const QImage &frame, quint64 sequence, QElapsedTimer received)
 {
-    const QSize old = m_image.size();
-    m_image = frame;
+    presentFrame({frame, {}, {}}, sequence, received);
+}
+
+void DesktopView::presentFrame(const codec::DisplayFrame &frame, quint64 sequence, QElapsedTimer received)
+{
+    // updatePaintNode consumes this ticket only once, while Qt blocks the
+    // GUI thread for scene graph synchronization. A resize may redraw it.
+    if (m_traceFrame) {
+        qCDebug(viewVideo).nospace() << (frame.isNull() ? "clear seq=" : "overwrite seq=") << m_traceFrame
+            << " next=" << sequence << " rx_to_replace_us=" << m_traceReceived.nsecsElapsed() / 1000;
+    }
+    m_traceFrame = received.isValid() ? sequence : 0;
+    m_traceReceived = received;
+    if (!m_traceFrame) m_lastTexture.invalidate();
+    const QSize old = frameSize();
+    m_frame = frame;
+    ++m_revision;
+    if (frame.isNull()) {
+        m_gpuFailed = m_paintFailed = false;
+        m_gpuTimeouts = 0;
+    }
     if (frame.size() != old) emit frameSizeChanged();
     update();
 }
 
 QRectF DesktopView::imageRect() const
 {
-    if (m_image.isNull() || width() <= 0 || height() <= 0) return {};
-    QSizeF target = QSizeF(m_image.size()).scaled(width(), height(), Qt::KeepAspectRatio);
+    if (m_frame.isNull() || width() <= 0 || height() <= 0) return {};
+    QSizeF target = QSizeF(frameSize()).scaled(width(), height(), Qt::KeepAspectRatio);
     return {(width() - target.width()) / 2, (height() - target.height()) / 2,
             target.width(), target.height()};
 }
@@ -83,7 +155,7 @@ QRectF DesktopView::imageRect() const
 std::optional<QPoint> DesktopView::toDesktop(QPointF position, bool clamp) const
 {
     const QRectF r = imageRect();
-    if (r.isEmpty() || (!clamp && !r.contains(position))) return std::nullopt;
+    if (m_paintFailed || r.isEmpty() || (!clamp && !r.contains(position))) return std::nullopt;
     auto axis = [](qreal offset, qreal span) {
         return qRound(65535.0 * std::clamp(offset / std::max(1.0, span - 1.0), 0.0, 1.0));
     };
@@ -92,19 +164,74 @@ std::optional<QPoint> DesktopView::toDesktop(QPointF position, bool clamp) const
 
 QSGNode *DesktopView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
-    // Scale in the scene graph instead of repainting a window-sized image
-    // into an extra CPU buffer for every received frame.
-    auto *texture = m_image.isNull() ? nullptr :
-        window()->createTextureFromImage(m_image, QQuickWindow::TextureIsOpaque);
-    if (!texture) {
+    const auto start = m_traceFrame ? m_traceReceived.nsecsElapsed() : 0;
+    // Qt blocks the GUI thread during sync. Only the capability flag, never
+    // a raw Qt device pointer, is dispatched to the media thread.
+    auto *rhi = window()->rendererInterface();
+    auto *device = m_gpuEnabled && rhi->graphicsApi() == QSGRendererInterface::Direct3D11
+        ? static_cast<ID3D11Device *>(rhi->getResource(window(), QSGRendererInterface::DeviceResource))
+        : nullptr;
+    m_gpuReady = device != nullptr;
+    if (m_frame.isNull()) {
         delete oldNode;
         return nullptr;
     }
-    auto *node = oldNode ? static_cast<QSGImageNode *>(oldNode) : window()->createImageNode();
-    node->setOwnsTexture(true);
-    node->setTexture(texture);
-    node->setFiltering(QSGTexture::Linear);
-    node->setRect(imageRect());
+    auto *node = oldNode ? static_cast<ViewNode *>(oldNode) : new ViewNode(window());
+    if (node->revision != m_revision) {
+        bool uploaded = false;
+        if (m_frame.surface && gpuDevice()) {
+            const auto result = node->upload(window(), device, *m_frame.surface);
+            uploaded = result == ViewNode::Result::Copied;
+            if (uploaded) m_gpuTimeouts = 0;
+            if (result == ViewNode::Result::Failed ||
+                (result == ViewNode::Result::Busy && ++m_gpuTimeouts >= 3)) {
+                m_gpuFailed = true;
+                qCWarning(viewVideo) << "D3D11 texture import unavailable, falling back to QImage";
+            }
+        }
+        if (!uploaded) {
+            const auto image = m_frame.toImage();
+            auto *texture = image.isNull() ? nullptr :
+                window()->createTextureFromImage(image, QQuickWindow::TextureIsOpaque);
+            if (texture) {
+                node->image->setTexture(texture);
+                node->target.Reset();
+                uploaded = true;
+            }
+        }
+        if (uploaded) node->revision = m_revision;
+    }
+    if (node->revision != m_revision) {
+        if (m_traceFrame) {
+            qCDebug(viewVideo).nospace() << "texture_failed seq=" << m_traceFrame;
+            m_traceFrame = 0;
+        }
+        // Even the fallback failed. Suppress blind input, retry a static
+        // frame once, and never clear a newer frame or a different session.
+        const bool retry = !m_paintFailed;
+        m_paintFailed = true;
+        QMetaObject::invokeMethod(this, [this, retry, revision = m_revision] {
+            if (revision != m_revision || !m_paintFailed) return;
+            resetInput();
+            if (retry) update();
+            else emit displayFailed();
+        }, Qt::QueuedConnection);
+        delete node;
+        return nullptr;
+    }
+    m_paintFailed = false;
+    node->image->setRect(imageRect());
+    if (m_traceFrame) {
+        // Scene graph submission only. No display swap or scanout is implied.
+        QElapsedTimer submitted;
+        submitted.start();
+        const auto elapsed = m_traceReceived.durationTo(submitted).count();
+        qCDebug(viewVideo).nospace() << "texture seq=" << m_traceFrame
+            << " rx_to_texture_us=" << elapsed / 1000 << " texture_us=" << (elapsed - start) / 1000
+            << " gap_us=" << (m_lastTexture.isValid() ? m_lastTexture.durationTo(submitted).count() / 1000 : -1);
+        m_lastTexture = submitted;
+        m_traceFrame = 0;
+    }
     return node;
 }
 
@@ -163,7 +290,7 @@ void DesktopView::wheelEvent(QWheelEvent *e)
 
 void DesktopView::key(QKeyEvent *e, bool down)
 {
-    if (!m_interactive || m_image.isNull()) { e->ignore(); return; }
+    if (!m_interactive || m_paintFailed || m_frame.isNull()) { e->ignore(); return; }
     e->accept();
     if (!down && e->isAutoRepeat()) return;
     const auto vk = e->nativeVirtualKey();

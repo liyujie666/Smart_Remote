@@ -17,6 +17,8 @@ const QByteArray DisplayProtocol("smartremote-display/1");
 const QByteArray TextProtocol("smartremote-text/1");
 const QByteArray MobileLockProtocol("smartremote-text/2");
 const QByteArray DesktopLockProtocol("smartremote-update/2");
+const QByteArray ControlProtocol("smartremote-control/1");
+const QByteArray VideoProtocol("smartremote-video/1");
 const QByteArray DesktopProtocol("smartremote-display/2");
 const QByteArray UpdateProtocol("smartremote-update/1");
 const QString Suite = QStringLiteral("ECDHE-PSK-CHACHA20-POLY1305");
@@ -87,7 +89,7 @@ bool initTls()
     return QSslSocket::supportsSsl() && !QSslCipher(Suite).isNull();
 }
 
-bool configure(QSslSocket *socket, const QByteArray &key, bool server)
+bool configure(QSslSocket *socket, const QByteArray &key, bool server, bool controlChannel, bool videoChannel)
 {
     const QSslCipher cipher(Suite);
     if ((key.size() != CodeLength && key.size() != 32) || cipher.isNull() || QSslSocket::activeBackend() != "openssl")
@@ -103,6 +105,13 @@ bool configure(QSslSocket *socket, const QByteArray &key, bool server)
     // if both endpoints explicitly negotiated the extension during TLS.
     // Mobile text includes video limits only, never mode switches or updates.
     QList<QByteArray> protocols{DesktopLockProtocol, UpdateProtocol, DesktopProtocol, DisplayProtocol};
+    if (controlChannel) {
+        // The desktop P2P video extension also includes the control channel.
+        // Keep its predecessor in the offer for control-only peers.
+        protocols.prepend(ControlProtocol);
+        if (videoChannel && qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_CHANNEL") != 1)
+            protocols.prepend(VideoProtocol);
+    }
     if (server) {
         protocols.prepend(TextProtocol);
         protocols.prepend(MobileLockProtocol);
@@ -132,6 +141,17 @@ bool verified(const QSslSocket &socket)
         && socket.sessionCipher().name() == Suite;
 }
 
+bool supportsVideoChannel(const QSslSocket &socket)
+{
+    return socket.sslConfiguration().nextNegotiatedProtocol() == VideoProtocol;
+}
+
+bool supportsControlChannel(const QSslSocket &socket)
+{
+    const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
+    return protocol == ControlProtocol || protocol == VideoProtocol;
+}
+
 bool supportsDisplayLimit(const QSslSocket &socket)
 {
     return socket.sslConfiguration().nextNegotiatedProtocol() == DisplayProtocol
@@ -147,7 +167,7 @@ bool supportsText(const QSslSocket &socket)
 bool supportsDesktopLock(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == MobileLockProtocol || protocol == DesktopLockProtocol;
+    return protocol == MobileLockProtocol || protocol == DesktopLockProtocol || supportsControlChannel(socket);
 }
 
 bool supportsDesktopMode(const QSslSocket &socket)
@@ -158,6 +178,6 @@ bool supportsDesktopMode(const QSslSocket &socket)
 bool supportsPeerUpdate(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == UpdateProtocol || protocol == DesktopLockProtocol;
+    return protocol == UpdateProtocol || protocol == DesktopLockProtocol || supportsControlChannel(socket);
 }
 }

@@ -13,8 +13,11 @@ QList<Endpoint> interfaces();
 QString newCode();
 QByteArray normalizeCode(const QString &text);
 bool initTls();
-bool configure(QSslSocket *socket, const QByteArray &key, bool server);
+bool configure(QSslSocket *socket, const QByteArray &key, bool server,
+               bool controlChannel = false, bool videoChannel = true);
 bool verified(const QSslSocket &socket);
+bool supportsVideoChannel(const QSslSocket &socket);
+bool supportsControlChannel(const QSslSocket &socket);
 bool supportsDisplayLimit(const QSslSocket &socket);
 bool supportsText(const QSslSocket &socket);
 bool supportsDesktopLock(const QSslSocket &socket);

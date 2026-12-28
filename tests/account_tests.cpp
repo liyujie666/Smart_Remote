@@ -429,6 +429,7 @@ private slots:
         if (!lanAvailable) expected.append("P2P 打洞直连");
         if (!udp) expected.append("服务器中继");
         QCOMPARE(stages, expected);
+        QVERIFY(!host.m_control.active() && !viewer.m_control.active());
         host.sendFrame("too soon");
         viewer.sendInput({wire::Input::Move, 0, 12, 34});
         host.approve(true);
@@ -452,6 +453,51 @@ private slots:
         viewer.sendInput({wire::Input::Move, 0, 50, 80});
         QTRY_COMPARE(inputs.size(), 1);
         QCOMPARE(inputs.first().first().value<wire::Input>().x, 50);
+        const bool split = udp && !lanAvailable;
+        QCOMPARE(host.m_control.active(), split);
+        QCOMPARE(viewer.m_control.active(), split);
+        QCOMPARE(host.m_video.active(), split);
+        QCOMPARE(viewer.m_video.active(), split);
+        if (split) {
+            QCOMPARE(host.m_video.stats().backups, 1); // oversized picture
+            QTRY_VERIFY(host.canSendFrame());
+            host.sendFrame(QByteArray(32768, 'N'));
+            QTRY_COMPARE(frames.size(), 2);
+            QCOMPARE(frames.back().first().toByteArray(), QByteArray(32768, 'N'));
+            QVERIFY(host.m_video.stats().data > 0);
+            viewer.frameDecoded();
+            QTRY_COMPARE(host.m_host.stream().pendingCount(), 0);
+            QSignalSpy releases(&host, &Session::releaseRequested);
+            viewer.sendInput({wire::Input::KeyDown, 65});
+            viewer.sendInput({wire::Input::KeyUp, 65});
+            viewer.releaseInput();
+            QTRY_COMPARE(inputs.size(), 3);
+            QTRY_COMPARE(releases.size(), 1);
+            QTRY_COMPARE(viewer.m_control.pending(), 0);
+            host.desktopState(true, false);
+            QTRY_VERIFY(viewer.remoteLocked());
+            viewer.sendInput({wire::Input::KeyDown, 66});
+            host.desktopState(false, false);
+            QTRY_VERIFY(!viewer.remoteLocked());
+            viewer.sendInput({wire::Input::Move, 0, 62, 85});
+            QTRY_COMPARE(inputs.size(), 4);
+            QCOMPARE(inputs.last().first().value<wire::Input>().x, 62);
+            QTRY_COMPARE(viewer.m_control.pending(), 0);
+
+            // Disable just the independent input receiver. The same events
+            // and their acknowledgements must now traverse actual session TLS.
+            QVERIFY(QObject::disconnect(host.controlTransport(), &Punch::controlDatagram,
+                                        &host.m_control, nullptr));
+            QSignalSpy fallback(&viewer.m_control, &ControlChannel::fallback);
+            QSignalSpy acknowledged(&host.m_control, &ControlChannel::fallback);
+            viewer.sendInput({wire::Input::KeyDown, 67});
+            viewer.sendInput({wire::Input::KeyUp, 67});
+            QTRY_COMPARE(inputs.size(), 6);
+            QTRY_COMPARE(viewer.m_control.pending(), 0);
+            QVERIFY(fallback.size() && acknowledged.size());
+            QCOMPARE(inputs.at(4).first().value<wire::Input>().action, wire::Input::KeyDown);
+            QCOMPARE(inputs.at(5).first().value<wire::Input>().action, wire::Input::KeyUp);
+        }
         viewer.account()->logout();
         QTRY_COMPARE(host.state(), Session::Idle);
         QTRY_VERIFY([&] {
@@ -647,6 +693,57 @@ private slots:
         a->logout();
         Session reopened(loop, 0, file);
         QVERIFY(!reopened.account()->allowSameAccountControl());
+    }
+
+    void punchViewOnly()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        Session host({}, 0, hub.tmp.filePath("host.dat"));
+        Session viewer(loop, 0, hub.tmp.filePath("viewer.dat"));
+        host.account()->setAllowSameAccountControl(false);
+        hub.login(host, "lab", true);
+        QTRY_VERIFY(host.account()->online());
+        hub.login(viewer, "home");
+        QTRY_COMPARE(viewer.account()->devices().size(), 2);
+        viewer.account()->call(host.account()->id());
+        QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Authorizing, 13000);
+        QTRY_COMPARE(viewer.state(), Session::Waiting);
+        QVERIFY(host.controlTransport() && viewer.controlTransport());
+        QSignalSpy inputs(&host, &Session::inputReceived);
+        host.approve(false);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(!viewer.controlAllowed() && !host.m_control.active() && !viewer.m_control.active());
+        viewer.sendInput({wire::Input::KeyDown, 65});
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        QVERIFY(host.m_video.active() && viewer.m_video.active());
+        host.sendFrame("view only");
+        QTRY_COMPARE(frames.size(), 1);
+        QVERIFY(host.m_video.stats().data > 0);
+        // Leave one normal decode outstanding. A missing second frame must
+        // be fenced by the lock without ACKing past that older decode.
+        QVERIFY(QObject::disconnect(viewer.controlTransport(), &Punch::videoDatagram, nullptr, nullptr));
+        QTRY_VERIFY(host.canSendFrame());
+        host.sendFrame("old desktop");
+        host.desktopState(true, false);
+        QTRY_VERIFY(viewer.remoteLocked());
+        QCOMPARE(frames.size(), 1);
+        QCOMPARE(host.m_host.stream().pendingCount(), 2);
+        viewer.frameDecoded();
+        QTRY_COMPARE(host.m_host.stream().pendingCount(), 0);
+        host.desktopState(false, false);
+        QTRY_VERIFY(!viewer.remoteLocked());
+        // With V datagrams still blocked this must use the reliable backup.
+        QTRY_VERIFY(host.canSendFrame());
+        host.sendFrame("new desktop");
+        QTRY_COMPARE(frames.size(), 2);
+        QCOMPARE(frames.back().first().toByteArray(), QByteArray("new desktop"));
+        QCOMPARE(host.m_video.stats().backups, 1);
+        viewer.frameDecoded();
+        QTRY_COMPARE(host.m_host.stream().pendingCount(), 0);
+        QVERIFY(inputs.isEmpty());
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
     }
 
     void assistanceRoutes_data() { routes_data(); }

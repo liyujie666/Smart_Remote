@@ -9,7 +9,7 @@ ApplicationWindow {
     height: 580
     minimumWidth: viewing ? 740 : 858
     minimumHeight: viewing ? 430 : 540
-    title: viewing ? (session.remoteLocked ? "等待电脑解锁  ·  " : "") + session.peer + "  ·  " + session.routeLabel + "  ·  Smart Remote" :
+    title: viewing ? (session.remoteLocked ? "共享已暂停  ·  " : "") + session.peer + "  ·  " + session.routeLabel + "  ·  Smart Remote" :
            session.state === Session.Sharing && session.desktopLocked ? "已暂停共享  ·  Smart Remote" :
            session.state === Session.Sharing ? (session.controlAllowed ? "远程控制中" : "屏幕共享中") +
                (session.audioAllowed ? " · 声音共享中" : "") + "  ·  Smart Remote" :
@@ -234,7 +234,7 @@ ApplicationWindow {
                 }
                 RemoteButton {
                     objectName: "pauseControl"
-                    text: session.remoteLocked ? "已锁屏" :
+                    text: session.remoteLocked ? "已暂停" :
                           !session.controlAllowed ? "仅查看" : root.paused ? "恢复控制" : "暂停控制"
                     symbol: !session.controlAllowed || root.paused ? "eye" : "pointer"
                     kind: "light"
@@ -287,7 +287,7 @@ ApplicationWindow {
             Text {
                 visible: desktop.frameSize.width < 1 && !session.peerUpdate.busy
                 anchors.centerIn: parent
-                text: session.remoteLocked ? "等待电脑解锁" : "正在等待第一帧画面…"
+                text: session.remoteLocked ? "等待电脑恢复共享" : "正在等待第一帧画面…"
                 color: "#c6d6ed"
                 font.pixelSize: 16
             }

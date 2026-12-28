@@ -6,6 +6,8 @@ $target = (New-Item -ItemType Directory -Path $root).FullName
 $setup = Join-Path $OutputDir 'SmartRemote-Setup-x64.exe'
 $patch = Join-Path $OutputDir 'SmartRemote-Update-x64.exe'
 $client = Join-Path $target 'app\SmartRemote.exe'
+$agent = Join-Path $target 'app\SmartRemoteDesktopAgent.exe'
+$agentReference = Join-Path (Split-Path -Parent $Reference) 'SmartRemoteDesktopAgent.exe'
 $id = Join-Path $target 'app\runtime.id'
 $oldEnv = @{}
 function Invoke-RemoteStage([string]$Program, [bool]$Success, [switch]$Resume) {
@@ -25,22 +27,30 @@ try {
     if (!(Test-Path -LiteralPath $client)) { throw 'The installed client is missing' }
     $expected = (Get-FileHash -LiteralPath $Reference).Hash
     if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Installer content mismatch' }
+    $expectedAgent = (Get-FileHash -LiteralPath $agentReference).Hash
+    if ((Get-FileHash -LiteralPath $agent).Hash -ne $expectedAgent) { throw 'Desktop agent content mismatch' }
     $icon = Join-Path $target 'app\SmartRemote-pair.ico'
     if ((Get-FileHash -LiteralPath $icon).Hash -ne (Get-FileHash -LiteralPath "$PSScriptRoot\..\src\remote.ico").Hash) {
         throw 'Shortcut icon differs from the application resource'
     }
     if (Get-ChildItem -LiteralPath $target -File -Recurse | Where-Object {
-        $_.Name -match 'SmartRemoteRelay|Start-Campus|\.dpapi$|\.pem$|\.dat$|accounts\.(json|sqlite3)|\.pfx$|\.ps1$|qsqlite\.dll|Qt6Sql\.dll'
+        $_.Name -match 'SmartRemoteRelay|SmartRemoteConsole|Start-Campus|\.dpapi$|\.pem$|\.dat$|accounts\.(json|sqlite3)|\.pfx$|\.ps1$|qsqlite\.dll|Qt6Sql\.dll'
     }) { throw 'Unexpected server, script or credential file in client installer' }
     $runtime = [IO.File]::ReadAllText($id)
     [IO.File]::WriteAllText($id, 'incompatible')
     Invoke-RemoteStage $patch $false
     if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Incompatible update replaced client' }
     [IO.File]::WriteAllText($id, $runtime)
+    # An EXE-only patch cannot repair an incomplete runtime.
+    $heldAgent = Rename-Item -LiteralPath $agent -NewName 'agent-test.hold' -PassThru
+    try { Invoke-RemoteStage $patch $false } finally {
+        Rename-Item -LiteralPath $heldAgent.FullName -NewName 'SmartRemoteDesktopAgent.exe'
+    }
     # Damaged staged file proves the patch really replaces it. Never modify a user's installed copy.
     [IO.File]::WriteAllText($client, 'isolated test copy')
     Invoke-RemoteStage $patch $true
     if ((Get-FileHash -LiteralPath $client).Hash -ne $expected) { throw 'Patch did not restore client' }
+    if ((Get-FileHash -LiteralPath $agent).Hash -ne $expectedAgent) { throw 'Patch altered desktop agent' }
     # Match a second tray instance. The old image must stay readable while
     # the installed name switches. A genuine rename denial must roll back.
     $marker = [System.Threading.Mutex]::new($false, 'Local\SmartRemote.StageClient.69D57CD1')

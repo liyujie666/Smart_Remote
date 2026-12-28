@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22...3.24)
-project(SmartRemote VERSION 1.0.0 LANGUAGES CXX)
+project(SmartRemote VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -131,10 +131,14 @@ foreach(component avcodec avutil swscale swresample)
 endforeach()
 add_library(remote_core STATIC
     src/protocol.cpp src/protocol.h
+    src/controlchannel.cpp src/controlchannel.h
+    src/videodatagram.cpp src/videodatagram.h
+    src/videochannel.cpp src/videochannel.h src/videofec.h
     src/lan.cpp src/lan.h
     src/session.cpp src/session.h
     src/codec.cpp src/codec.h
-    src/video.cpp src/video.h
+    src/video.cpp src/video.h src/screencontent.h
+    src/gpuvideo.cpp src/gpuvideo.h
     src/mfencoder.cpp src/mfencoder.h
     src/audio.cpp src/audio.h
     src/devices.cpp src/devices.h
@@ -172,6 +176,7 @@ target_link_libraries(remote_core PUBLIC sr_viewer_role sr_host remote_route Qt6
 
 add_library(remote_desktop STATIC
     src/capture.cpp src/capture.h
+    src/console/desktop_agent.cpp src/console/desktop_agent.h src/console/agent_ipc.h
     src/displaymode.cpp src/displaymode.h
     src/nativeinput.cpp src/nativeinput.h
     src/desktopview.cpp src/desktopview.h
@@ -194,6 +199,16 @@ if(MINGW)
     target_link_options(SmartRemoteConsole PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# Started only by the normal client in its own session. No network, remote
+# input backend, updater or service entry point is linked into this process.
+add_executable(SmartRemoteDesktopAgent src/console/agent_main.cpp src/capture.cpp)
+set_target_properties(SmartRemoteDesktopAgent PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(SmartRemoteDesktopAgent PRIVATE src)
+target_link_libraries(SmartRemoteDesktopAgent PRIVATE Qt6::Gui d3d11 dxgi gdi32 user32 wtsapi32 advapi32)
+if(MINGW)
+    target_link_options(SmartRemoteDesktopAgent PRIVATE -Wl,--no-insert-timestamp)
+endif()
+
 set(REMOTE_FILE_NAME SmartRemote)
 set(REMOTE_DESCRIPTION "Smart Remote - desktop sharing")
 configure_file(src/remote.rc.in remote.rc @ONLY)
@@ -201,6 +216,7 @@ qt_add_executable(SmartRemote WIN32 src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/re
 target_compile_definitions(SmartRemote PRIVATE SMART_REMOTE_VERSION="${PROJECT_VERSION}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/version.txt" CONTENT "${PROJECT_VERSION}\n")
 target_link_libraries(SmartRemote PRIVATE remote_desktop shell32 advapi32)
+add_dependencies(SmartRemote SmartRemoteDesktopAgent)
 file(GLOB UI_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.svg")
 list(APPEND UI_FILES src/remote.ico)
 qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
@@ -208,13 +224,38 @@ qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_subdirectory(tests/interop)
+    # Opt-in paired-frame benchmark, requires MF hardware and D3D11.
+    add_executable(detail_bench EXCLUDE_FROM_ALL tests/video/detail.cpp)
+    target_link_libraries(detail_bench PRIVATE remote_core)
+    add_executable(gpu_bench EXCLUDE_FROM_ALL tests/video/gpu.cpp)
+    target_link_libraries(gpu_bench PRIVATE remote_desktop d3d11)
+    add_executable(gpu_quality EXCLUDE_FROM_ALL tests/video/gpu_quality.cpp)
+    target_link_libraries(gpu_quality PRIVATE Qt6::Gui)
+    add_executable(loss_bench EXCLUDE_FROM_ALL tests/video/loss.cpp tests/video/loss_link.h)
+    target_link_libraries(loss_bench PRIVATE remote_core)
+    add_executable(control_bench EXCLUDE_FROM_ALL tests/video/control.cpp tests/video/loss_link.h)
+    target_link_libraries(control_bench PRIVATE remote_core)
+    add_executable(verify_clip EXCLUDE_FROM_ALL tests/video/verify_clip.cpp)
+    target_link_libraries(verify_clip PRIVATE remote_core)
+    add_executable(dxgi_bench EXCLUDE_FROM_ALL tests/video/dxgi_bench.cpp)
+    target_include_directories(dxgi_bench SYSTEM PRIVATE "${AV_INCLUDE_DIR}")
+    target_link_libraries(dxgi_bench PRIVATE Qt6::Gui d3d11 dxgi ${avutil_LIB} ${swscale_LIB})
     add_executable(console_status_tests tests/console_status_tests.cpp)
     set_target_properties(console_status_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
     target_include_directories(console_status_tests PRIVATE src)
     target_link_libraries(console_status_tests PRIVATE advapi32 wtsapi32)
     add_test(NAME console_status_tests COMMAND console_status_tests)
     add_test(NAME console_self_test COMMAND SmartRemoteConsole --self-test)
-    foreach(suite remote video audio stream filetransfer feature punch account directory update peerupdate)
+    add_test(NAME desktop_agent_self_test COMMAND SmartRemoteDesktopAgent --self-test)
+    add_executable(console_cycle_probe tests/console_cycle_probe.cpp)
+    set_target_properties(console_cycle_probe PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_include_directories(console_cycle_probe PRIVATE src)
+    target_link_libraries(console_cycle_probe PRIVATE advapi32 wtsapi32)
+    if(MINGW)
+        target_link_options(console_cycle_probe PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+    add_test(NAME console_cycle_self_test COMMAND console_cycle_probe --self-test)
+    foreach(suite remote video video_fec video_channel audio stream filetransfer feature punch control account directory update peerupdate)
         qt_add_executable(${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(${suite}_tests PRIVATE remote_core Qt6::Test)
         add_test(NAME ${suite}_tests COMMAND ${suite}_tests)
@@ -229,6 +270,7 @@ if(BUILD_TESTING)
     add_test(NAME nativeinput_tests COMMAND nativeinput_tests)
 
     qt_add_executable(lockscreen_tests tests/lockscreen_tests.cpp)
+    add_dependencies(lockscreen_tests SmartRemoteDesktopAgent)
     target_link_libraries(lockscreen_tests PRIVATE remote_desktop Qt6::Test)
     add_test(NAME lockscreen_tests COMMAND lockscreen_tests)
     set_tests_properties(lockscreen_tests PROPERTIES ENVIRONMENT

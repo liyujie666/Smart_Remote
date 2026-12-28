@@ -28,6 +28,12 @@ bool validSize(Type type, std::size_t size)
     case Type::Frame: return size > 0 && size <= MaxFrame;
     case Type::Grant:
     case Type::DesktopLock: return size == 1;
+    case Type::ControlKey:
+    case Type::VideoKey: return size == 32;
+    case Type::ControlFallback: return size >= 24 && size <= 1152;
+    case Type::VideoIndex: return size == 12;
+    case Type::VideoRepair: return size == 8;
+    case Type::VideoBackup: return size > 8 && size <= MaxVideoBackup;
     case Type::HostVersion: return size >= 6 && size <= 18; // availability + numeric version
     case Type::RequestUpdate: return size >= 5 && size <= 17;
     case Type::UpdateStatus: return size == 2;

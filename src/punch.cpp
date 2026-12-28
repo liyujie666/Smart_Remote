@@ -1,4 +1,5 @@
 #include "punch.h"
+#include "../transport/lan/punch_recovery.h"
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QHash>
@@ -15,11 +16,13 @@
 namespace {
 // Header: magic, opaque session ID, role, type, sequence. HMAC also covers
 // the header. A data packet fits in 1200 bytes before the IP/UDP headers.
-constexpr int IdSize = 16, Header = 30, Tag = 16, Payload = 1152;
+constexpr int IdSize = 16, Header = 30, Tag = 16, Payload = Punch::MaxDatagramPayload;
 constexpr int Window = 192, Buffer = 128 * 1024;
 constexpr int DiscoveryMs = 4000, IdleMs = 10000;
 enum Kind : char { Register = 'R', Endpoint = 'E', Probe = 'P', Echo = 'Q',
-                   Data = 'D', Ack = 'A', Close = 'F' };
+                   Data = 'D', Ack = 'A', Close = 'F', PrefixCapable = 'B', PrefixAck = 'C',
+                   ControlToHost = 'I', ControlToViewer = 'J',
+                   VideoToViewer = 'V', VideoToHost = 'W' };
 
 struct Address {
     QHostAddress ip;
@@ -127,12 +130,8 @@ void PunchServer::remove(QByteArray key) { d->permits.remove(idFor(key)); }
 
 struct Punch::Impl final : QObject {
     enum Stage { New, Discovering, Linking, Running, Draining, Stopped } stage = New;
-    struct Segment {
+    struct Segment : sr::lan::net::Recovery::Segment {
         QByteArray bytes;
-        qint64 first, last;
-        int timeouts = 0, laterAcks = 0;
-        bool fastRetry = false;
-        bool retried() const { return fastRetry || timeouts > 0; }
     };
     Punch &owner;
     QUdpSocket udp;
@@ -144,11 +143,12 @@ struct Punch::Impl final : QObject {
     Address server, peer;
     QByteArray key, id;
     bool host = false, localClosed = false;
-    qint64 nextProbe = 0, lastPeer = 0, lastCut = -1000;
-    quint64 nextSend = 1, nextRead = 1;
+    qint64 nextProbe = 0, lastPeer = 0;
+    quint64 nextSend = 1, nextRead = 1, cumulative = 0;
     QMap<quint64, Segment> sending;
     QHash<quint64, QByteArray> received;
-    int limit = 12, threshold = Window, credits = 0, rtt = 80;
+    sr::lan::net::Recovery recovery;
+    bool peerCumulative = false;
 
     explicit Impl(Punch &p) : owner(p)
     {
@@ -200,6 +200,16 @@ struct Punch::Impl final : QObject {
         udp.writeDatagram(packet(id, key, host, kind, seq), to.ip, to.port);
     }
 
+    bool sendDatagram(Kind kind, const QByteArray &bytes)
+    {
+        if (stage != Running || localClosed || !peer.port || bytes.size() < 8 || bytes.size() > Payload)
+            return false;
+        const auto seq = qFromBigEndian<quint64>(bytes.constData());
+        if (!seq) return false;
+        const auto datagram = packet(id, key, host, kind, seq, bytes);
+        return udp.writeDatagram(datagram, peer.ip, peer.port) == datagram.size();
+    }
+
     void tick()
     {
         const auto now = clock.elapsed();
@@ -210,27 +220,15 @@ struct Punch::Impl final : QObject {
             send(peer.port ? Probe : Register);
             nextProbe = now + (stage == Running ? 2000 : 120);
         }
-        // Selective retransmission, bounded backoff and one congestion window
-        // reduction per timeout interval, even if a whole burst was lost.
-        const int timeout = std::clamp(2 * rtt + 20, 60, 1000);
+        if (pulse.interval() != recovery.interval(now)) pulse.setInterval(recovery.interval(now));
         int budget = 16;
+        bool oldest = true;
         for (auto &segment : sending) {
             if (now - segment.first >= IdleMs) return fail();
-            // Three distinct later ACKs suggest a gap in the ordered stream.
-            // Allow brief reordering and at most one early retry per segment.
-            // Tail loss and lost retransmissions still use the normal timer.
-            const bool early = !segment.retried() && segment.laterAcks >= 3 &&
-                               now - segment.first >= std::max(10, rtt / 2);
-            if (now - segment.last >= (timeout << std::min(3, segment.timeouts))) ++segment.timeouts;
-            else if (early) segment.fastRetry = true;
-            else continue;
-            if (now - lastCut >= timeout) {
-                threshold = limit = std::max(4, limit / 2);
-                credits = 0;
-                lastCut = now;
-            }
+            const bool retry = recovery.retry(segment, now, oldest);
+            oldest = false;
+            if (!retry) continue;
             udp.writeDatagram(segment.bytes, peer.ip, peer.port);
-            segment.last = now;
             if (!--budget) break;
         }
         transmit();
@@ -256,18 +254,55 @@ struct Punch::Impl final : QObject {
                 if (!found.valid() || found == server) continue;
                 peer = found;
                 send(Probe);
+                send(PrefixCapable);
                 continue;
             }
             if (!peer.port || bool(bytes.at(20)) == host) continue;
-            lastPeer = clock.elapsed();
+            if (kind == VideoToViewer || kind == VideoToHost) {
+                // No contribution to ordered-stream progress or liveness.
+                if (stage == Running && !localClosed && seq && size >= 8 && size <= Payload
+                    && kind == (host ? VideoToHost : VideoToViewer)
+                    && seq == qFromBigEndian<quint64>(bytes.constData() + Header))
+                    emit owner.videoDatagram(bytes.mid(Header, size));
+                continue;
+            }
+            if (kind == ControlToHost || kind == ControlToViewer) {
+                // Control datagrams bypass the ordered stream, its ACKs and liveness checks.
+                if (stage == Running && !localClosed && seq && size > 0 && size <= Payload
+                    && kind == (host ? ControlToHost : ControlToViewer))
+                    emit owner.controlDatagram(bytes.mid(Header, size));
+                continue;
+            }
+            if (kind == PrefixCapable && !seq && !size) {
+                peerCumulative = true;
+                continue;
+            }
+            if (kind == Data) {
+                if (!size || !seq || seq >= nextRead + Window) continue;
+            } else if (size) continue;
+            else if (kind == Ack || kind == PrefixAck) {
+                if (!seq) continue;
+            } else if (seq || (kind != Probe && kind != Echo && kind != Close)) continue;
+            const auto now = clock.elapsed();
+            if (lastPeer && now - lastPeer >= 350) recovery.resumed(now);
+            lastPeer = now;
             if (kind == Probe) send(Echo);
-            else if (kind == Echo && stage == Discovering) openPipe();
-            else if (kind == Close) return remoteEnd();
-            else if (kind == Ack) acknowledged(seq);
-            else if (kind == Data && size && seq && seq < nextRead + Window) {
-                if (seq >= nextRead && !received.contains(seq))
+            else if (kind == Echo && stage == Discovering) {
+                // The first capability packet may precede the other side's
+                // endpoint discovery. Repeat once after bidirectional contact.
+                send(PrefixCapable);
+                openPipe();
+            } else if (kind == Close) return remoteEnd();
+            else if (kind == Ack || kind == PrefixAck) acknowledged(seq, kind == PrefixAck, now);
+            else if (kind == Data) {
+                if (seq >= nextRead && !received.contains(seq)) {
                     received.insert(seq, bytes.mid(Header, size));
-                send(Ack, seq); // Also acknowledge duplicates if an ACK was lost.
+                    while (received.contains(cumulative + 1)) ++cumulative;
+                }
+                // Never infer delivery across a gap. Peers that did not
+                // announce the extension still receive one legacy ACK.
+                if (peerCumulative && seq <= cumulative) send(PrefixAck, cumulative);
+                else send(Ack, seq);
                 deliver();
             }
         }
@@ -283,6 +318,10 @@ struct Punch::Impl final : QObject {
         pulse.stop();
         peer = {};
         udp.close();
+        // Closing a gap can confirm more bytes than the local pipe's soft
+        // limit. Flush the bounded contiguous suffix before starting FIN.
+        deliver();
+        if (stage != Draining) return;
         pipe->disconnectFromHost();
         QTimer::singleShot(250, this, &Impl::fail);
     }
@@ -334,7 +373,8 @@ struct Punch::Impl final : QObject {
 
     void deliver()
     {
-        while (stage == Running && !localClosed && pipe->bytesToWrite() < Buffer && received.contains(nextRead)) {
+        while (!localClosed && (stage == Draining || (stage == Running && pipe->bytesToWrite() < Buffer))
+               && received.contains(nextRead)) {
             const auto bytes = received.take(nextRead++);
             if (pipe->write(bytes) != bytes.size()) return fail();
         }
@@ -344,31 +384,37 @@ struct Punch::Impl final : QObject {
     {
         // Limit both unacknowledged bytes and sequence span. Otherwise a
         // missing segment could cause unbounded buffering at the receiver.
-        while (stage == Running && pipe->bytesAvailable() && sending.size() < limit
+        while (stage == Running && pipe->bytesAvailable() && sending.size() < recovery.window()
                && (sending.isEmpty() || nextSend - sending.firstKey() < Window)) {
             const auto bytes = pipe->read(Payload);
             if (bytes.isEmpty()) return;
             const auto frame = packet(id, key, host, Data, nextSend, bytes);
             const auto now = clock.elapsed();
-            sending.insert(nextSend++, {frame, now, now});
+            auto &segment = sending[nextSend++];
+            recovery.sent(segment, now, int(bytes.size()));
+            segment.bytes = frame;
             udp.writeDatagram(frame, peer.ip, peer.port);
         }
         if (localClosed && sending.isEmpty()) fail();
     }
 
-    void acknowledged(quint64 seq)
+    void acknowledged(quint64 seq, bool prefix, qint64 now)
     {
-        auto it = sending.find(seq);
-        if (it == sending.end()) return;
-        // Only count a newly acknowledged packet once. Replayed/duplicate
-        // ACKs don't trigger retries; the sequence span is bounded by Window.
-        for (auto gap = sending.begin(); gap != it; ++gap)
-            if (!gap->retried() && gap->laterAcks < 3) ++gap->laterAcks;
-        if (!it->retried()) rtt = int((7 * rtt + clock.elapsed() - it->first + 4) / 8);
-        sending.erase(it);
-        if (limit < Window && (limit < threshold || ++credits >= limit)) {
-            ++limit;
-            credits = 0;
+        if (sending.empty() || seq < sending.firstKey() || seq >= nextSend) return;
+        if (prefix) {
+            // Even when seq itself was selectively ACKed, the prefix may
+            // now retire an earlier hole. Sample only once for this ACK.
+            auto end = sending.upperBound(seq);
+            recovery.ack(*std::prev(end), now);
+            sending.erase(sending.begin(), end);
+        } else {
+            auto it = sending.find(seq);
+            if (it == sending.end()) return;
+            for (auto gap = sending.begin(); gap != it; ++gap)
+                recovery.later(*gap, *it, now);
+            recovery.ack(*it, now);
+            sending.erase(it);
+            if (pulse.interval() > recovery.interval(now)) pulse.setInterval(recovery.interval(now));
         }
         transmit();
     }
@@ -379,4 +425,19 @@ Punch::~Punch() = default;
 void Punch::start(QHostAddress server, quint16 port, QByteArray key, bool host)
 {
     d->start({server, port}, key, host);
+}
+
+bool Punch::sendControl(const QByteArray &bytes)
+{
+    return d->sendDatagram(d->host ? ControlToViewer : ControlToHost, bytes);
+}
+
+bool Punch::sendVideo(const QByteArray &bytes)
+{
+    return d->sendDatagram(d->host ? VideoToViewer : VideoToHost, bytes);
+}
+
+bool Punch::readyForVideo(bool host) const
+{
+    return d->stage == Impl::Running && !d->localClosed && d->peer.port && d->host == host;
 }

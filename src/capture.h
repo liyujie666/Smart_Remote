@@ -6,7 +6,9 @@
 // Construct, use and destroy on the same worker thread.
 class DesktopCapture final {
 public:
-    DesktopCapture();
+    // The desktop agent's shared-memory format requires tightly packed rows.
+    enum class Output { Compact, BorrowMapped };
+    explicit DesktopCapture(Output output = Output::Compact);
     ~DesktopCapture();
     enum class Backend { Unavailable, Dxgi, Gdi };
     enum class PointerAction { Keep, Overlay, Recapture };
@@ -22,9 +24,12 @@ public:
         return PointerAction::Overlay;
     }
 
+    // Borrowed pixels are valid only until the next grab or destruction.
+    // BorrowMapped callers must honor bytesPerLine() even for RGB32.
     // A null frame and an empty error indicate an unchanged desktop.
     QImage grab(QString &error, bool includePointer, bool refresh);
 private:
+    const bool borrowMapped;
     struct Impl;
     std::unique_ptr<Impl> d;
 };

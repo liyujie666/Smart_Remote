@@ -71,7 +71,7 @@ Confirm~50~50~330~155~3~[ProductName]~Cancel~Cancel~Cancel
 Dialog_~Control~Type~X~Y~Width~Height~Attributes~Property~Text~Control_Next~Help
 s72~s50~s20~i2~i2~i2~i2~I4~S50~L0~S50~L50
 Control~Dialog_~Control
-Confirm~Info~Text~14~13~302~100~3~~是否在此电脑上安装 Smart Remote Console？ 该服务将以 LocalService 身份开机启动，仅向本机客户端提供控制台锁屏和连接状态。它无法远程解锁电脑，也不接收密码。可在 Windows 的“已安装的应用”中单独卸载。~~
+Confirm~Info~Text~14~13~302~100~3~~是否安装 Smart Remote Console？服务以 LocalService 身份开机启动，仅报告本机控制台状态。新版客户端在普通模式下共享时使用独立采集代理。锁屏时停止采集，仍需在本机解锁。可在“已安装的应用”中卸载服务。~~
 Confirm~Install~PushButton~176~119~66~21~3~~安装~Cancel~
 Confirm~Cancel~PushButton~249~119~66~21~3~~取消~Install~
 

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "lan.h"
+#include "controlchannel.h"
+#include "videochannel.h"
 #include "protocol.h"
 #include "devices.h"
 #include "account.h"
@@ -13,6 +15,7 @@
 #include <QQueue>
 #include <QTcpServer>
 #include <QTimer>
+#include <array>
 #include <functional>
 
 class Listener final : public QTcpServer {
@@ -198,7 +201,7 @@ private:
     void syncAvailability() { m_account.syncAvailability(); }
     void hostConnected(bool autoApprove, bool audio = false);
     void grant(bool control, bool audio);
-    void deliverEncoded(const QByteArray &frame);
+    void deliverEncoded(const QByteArray &frame, bool refinement = false);
     void completeFrame(sr::viewer::Viewer::FrameId frame);
     void flushAudio();
     void transition(State next);
@@ -211,21 +214,32 @@ private:
     void lost();
     void dropSocket(bool graceful = false);
     bool send(wire::Type type, QByteArrayView payload = {});
+    Punch *controlTransport() const;
+    bool renewControl();
+    void sendControl(wire::Type type, QByteArrayView payload = {});
     void receive();
     bool handle(const wire::Message &msg);
     bool handleHost(const wire::Message &msg, qint64 now);
     bool handleViewer(const wire::Message &msg, qint64 now);
     void tick();
+    void resetVideoContent() { m_textDesktop = m_keepTextSize = false; }
 
     QList<lan::Endpoint> m_endpoints;
     bool m_detectInterfaces = false;
     const quint16 m_port;
     Listener m_server;
     QSslSocket *m_socket = nullptr;
+    ControlChannel m_control;
+    VideoChannel m_video;
+    QQueue<sr::viewer::Viewer::FrameId> m_retireAfter;
     QTimer m_tick;
     QElapsedTimer m_clock;
     qint64 m_since = 0, m_handshakeAt = 0;
     qint64 m_sampleAt = 0, m_videoBytes = 0;
+    // Local diagnostics only. The host bounds outstanding FIFO ACKs by MaxFrames.
+    quint64 m_sentFrame = 0;
+    std::array<qint64, sr::session::StreamControl::MaxFrames> m_traceSentUs{};
+    QElapsedTimer m_traceReceived;
     qint64 m_nextFileChunk = 0;
     qint64 m_exitDeadline = 0;
     int m_exitRemaining = 0;
@@ -236,6 +250,7 @@ private:
     QQueue<AudioPacket> m_pendingAudio;
     QTimer m_audioRetry;
     sr::host::Host m_host;
+    bool m_textDesktop = false, m_keepTextSize = false;
     sr::viewer::Viewer m_viewer;
     bool m_followDisplay = false;
     bool m_showStreamStats = true;

@@ -14,16 +14,24 @@
 #include "testhub.h"
 #include "testupdates.h"
 #include "updater.h"
+#include "video/document.h"
+#include "video/adaptive.h"
+#include "video/loop.h"
+#include "video/still.h"
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlProperty>
 #include <QQuickStyle>
+#include <QQuickRenderControl>
+#include <QQuickRenderTarget>
 #include <QQuickWindow>
 #include <QPainter>
 #include <QClipboard>
 #include <QSettings>
+#include <QSemaphore>
 #include <QTemporaryDir>
+#include <QTcpSocket>
 #include <QStandardPaths>
 #include <QtTest>
 #include <atomic>
@@ -31,6 +39,8 @@
 #include <vector>
 #include <windows.h>
 #include <hidusage.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 using wire::Input;
 class UiTests final : public QObject {
@@ -1459,7 +1469,16 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         auto *view = window->findChild<DesktopView *>("desktopView");
         QVERIFY(view);
-        Bridge bridge(viewer, *view, *window);
+        // An offscreen viewer has a synthetic screen. Its connection flow
+        // must not depend on whether the physical Windows console is locked.
+        // Native desktop boundary behavior is covered by lockscreen_tests.
+        std::unique_ptr<Bridge> bridge;
+        if (QGuiApplication::platformName() == "offscreen") {
+            bridge = std::make_unique<Bridge>(viewer, *view, *window,
+                [](QString &, bool, bool) { return QImage(); }, [](const Input &) { return false; });
+        } else {
+            bridge = std::make_unique<Bridge>(viewer, *view, *window);
+        }
         viewer.setProperty("followDisplay", true);
         QSignalSpy requested(&host, &Session::desktopModeRequested);
         QTest::qWait(100);
@@ -1969,6 +1988,346 @@ private slots:
         const auto stopped = captured.load();
         QTest::qWait(120);
         QCOMPARE(captured.load(), stopped);
+    }
+
+    void replaceExpiredGrab()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.configureVideo(720, 30, 2, 1, false);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow window;
+        DesktopView local;
+        QSemaphore delayed, resume;
+        std::atomic<int> grabs = 0;
+        std::atomic<bool> refreshed = false;
+        Bridge bridge(host, local, window, [&](QString &, bool, bool refresh) {
+            const int n = ++grabs;
+            if (n > 3) return QImage();
+            if (n == 2) {
+                delayed.release();
+                resume.tryAcquire(1, 2500);
+            }
+            if (n == 3) {
+                refreshed = refresh;
+                if (!refresh) return QImage(); // source has gone idle
+            }
+            QImage image(640, 360, QImage::Format_RGB32);
+            image.fill(n == 1 ? Qt::black : n == 2 ? Qt::red : Qt::white);
+            return image;
+        }, [](const Input &) { return true; });
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        QSignalSpy inputs(&host, &Session::inputReceived);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(frames.size(), 1);
+        viewer.frameDecoded();
+        QTRY_VERIFY(delayed.available());
+        QTest::qWait(40);
+        viewer.sendInput({Input::Move, 0, 100, 100});
+        QTRY_COMPARE(inputs.size(), 1);
+        resume.release();
+        QTRY_COMPARE(frames.size(), 2);
+        QVERIFY(refreshed.load());
+        codec::VideoDecoder decoder;
+        for (int i = 0; i < 2; ++i) {
+            const auto image = decoder.decode(frames.at(i).at(0).toByteArray(), false);
+            QVERIFY(!image.isNull());
+            const auto color = image.pixelColor(320, 180);
+            QVERIFY(i ? color.green() > 230 : color.green() < 25);
+        }
+        viewer.frameDecoded();
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void refinementWaitsForAck()
+    {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.configureVideo(720, 30, 2, 0, true);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow window;
+        DesktopView local;
+        std::atomic<bool> changed = false;
+        Bridge bridge(host, local, window, [&](QString &, bool, bool refresh) {
+            if (!refresh && !changed.exchange(false)) return QImage();
+            QImage image(1280, 720, QImage::Format_RGB32);
+            image.fill(refresh ? Qt::black : Qt::white);
+            return image;
+        }, [](const Input &) { return true; });
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        QSignalSpy inputs(&host, &Session::inputReceived);
+        QSignalSpy acks(&host, &Session::frameAcknowledged);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(frames.count(), 1);
+        QTest::qWait(480); // Enough time to refine, but no ACK yet.
+        QCOMPARE(frames.count(), 1);
+        viewer.sendInput({Input::Move, 0, 420, 200});
+        QTRY_COMPARE(inputs.count(), 1);
+        viewer.frameDecoded();
+        QTRY_COMPARE(acks.count(), 1);
+        QTest::qWait(90); // Still within the input cooldown.
+        QCOMPARE(frames.count(), 1);
+        if (qEnvironmentVariableIntValue("SR_REQUIRE_LIVE_RATE") == 1) {
+            QTRY_COMPARE(frames.count(), 2);
+            QTest::qWait(225); // Do not build up outstanding refinements.
+            QCOMPARE(frames.count(), 2);
+        }
+        // A changed picture is allowed to use the second window slot even
+        // while the optional picture's ACK is outstanding.
+        changed = true;
+        codec::VideoDecoder receiver;
+        int consumed = 0;
+        const auto whiteArrived = [&] {
+            while (consumed < frames.count()) {
+                auto image = receiver.decode(frames.at(consumed++).at(0).toByteArray(), false);
+                if (image.isNull()) return false;
+                if (image.pixelColor(400, 320).green() > 180) return true;
+            }
+            return false;
+        };
+        bool white = false;
+        QTRY_VERIFY(white || (white = whiteArrived()));
+        QCOMPARE(host.state(), Session::Sharing);
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void staticQuality()
+    {
+        if (qEnvironmentVariableIntValue("SR_STILL_BENCHMARK") != 1) return;
+        const QImage document = scrollingDocument();
+        QVERIFY(!document.isNull());
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        for (int height : {1080, 720}) for (int offset : {0, 23, 46}) {
+            const int kbps = height == 1080 ? 4000 : 2000;
+            StillTrial trial{document, offset, {}};
+            QElapsedTimer timeline;
+            Session host(loop, 0);
+            host.configureVideo(height, height == 1080 ? 45 : 30, height == 1080 ? 3 : 1, 0, false);
+            host.host("127.0.0.1");
+            VideoLink link;
+            QVERIFY(link.listen(QHostAddress::LocalHost));
+            Session viewer(loop, link.serverPort());
+            QQuickWindow a, b;
+            DesktopView local, remote;
+            Bridge sender(host, local, a, [&](QString &, bool, bool refresh) {
+                return trial.capture(int(timeline.elapsed()), refresh);
+            }, [](const Input &) { return true; });
+            Bridge receiver(viewer, remote, b, [](QString &, bool, bool) { return QImage(); },
+                            [](const Input &) { return true; });
+            viewer.join("127.0.0.1", host.code());
+            QTRY_VERIFY(link.hasPendingConnections());
+            link.forward(host.listeningPort(), timeline, kbps);
+            QTRY_COMPARE(host.state(), Session::Authorizing);
+            QEventLoop events;
+            connect(&viewer, &Session::frameReceived, &events, [&](const QByteArray &packet) {
+                trial.samples.append({timeline.elapsed(), packet});
+            });
+            timeline.start();
+            host.approve(false);
+            QTimer::singleShot(StillTrial::boundaries[6], Qt::PreciseTimer, &events, &QEventLoop::quit);
+            events.exec();
+            link.stop();
+            QCOMPARE(viewer.state(), Session::Viewing);
+            QCOMPARE(remote.frameSize().height(), height);
+            qInfo() << "still backend" << host.backend() << viewer.backend();
+            QVERIFY2(host.backend() == QStringLiteral("H.264 · MF 硬编"),
+                     "Static quality comparison requires the native hardware encoder");
+            host.stop();
+            viewer.stop();
+            trial.report(height, kbps);
+        }
+    }
+
+    void adaptiveQuality()
+    {
+        const int runs = qEnvironmentVariableIntValue("SR_ADAPTIVE_RUNS");
+        if (runs < 1) return;
+        const auto doc = scrollingDocument();
+        QVERIFY(!doc.isNull());
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        for (int n = 0; n < std::min(3, runs); ++n) {
+            AdaptiveTrial trial(doc, n * 23);
+            QElapsedTimer timeline;
+            // Optional real Qt render sink for the TLS test. Keep the
+            // windows hidden and the regular software test unchanged.
+            const bool render = qEnvironmentVariableIntValue("SR_ADAPTIVE_RENDER") == 1;
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> output;
+            QQuickRenderControl control;
+            std::unique_ptr<QQuickWindow> scene;
+            QList<int> draws;
+            Session host(loop, 0);
+            host.configureVideo(1080, 60, 12, 0, true);
+            host.host("127.0.0.1");
+            VideoLink link;
+            QVERIFY(link.listen(QHostAddress::LocalHost));
+            Session viewer(loop, link.serverPort());
+            QQuickWindow a, b;
+            DesktopView local, remote;
+            QTimer repaint;
+            if (render) {
+                scene = std::make_unique<QQuickWindow>(&control);
+                const QSize size(1920, 1080);
+                scene->setGeometry(QRect({}, size));
+                scene->contentItem()->setSize(size);
+                remote.setParentItem(scene->contentItem());
+                remote.setSize(size);
+                QVERIFY(control.initialize());
+                auto *rhi = scene->rendererInterface();
+                QCOMPARE(rhi->graphicsApi(), QSGRendererInterface::Direct3D11);
+                auto *device = static_cast<ID3D11Device *>(rhi->getResource(
+                    scene.get(), QSGRendererInterface::DeviceResource));
+                QVERIFY(device);
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width = size.width();
+                d.Height = size.height();
+                d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
+                d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                QVERIFY(SUCCEEDED(device->CreateTexture2D(&d, nullptr, &output)));
+                scene->setRenderTarget(QQuickRenderTarget::fromD3D11Texture(output.Get(), d.Format, size));
+                const auto draw = [&] {
+                    control.polishItems();
+                    control.beginFrame();
+                    control.sync();
+                    control.render();
+                    control.endFrame();
+                    if (timeline.isValid() && !remote.frameSize().isEmpty()) draws.append(int(timeline.elapsed()));
+                };
+                remote.present(doc.copy(0, 0, size.width(), size.height()));
+                draw();
+                remote.present({});
+                draw();
+                repaint.setSingleShot(true);
+                connect(&repaint, &QTimer::timeout, &remote, draw);
+                connect(&control, &QQuickRenderControl::sceneChanged, &repaint, [&] { repaint.start(0); });
+            }
+            Bridge sender(host, local, a, [&](QString &, bool, bool) {
+                return trial.grab(int(timeline.elapsed()));
+            }, [](const Input &) { return true; });
+            Bridge receiver(viewer, remote, b, [](QString &, bool, bool) { return QImage(); },
+                            [](const Input &) { return true; });
+            viewer.join("127.0.0.1", host.code());
+            QTRY_VERIFY(link.hasPendingConnections());
+            link.forward(host.listeningPort(), timeline, 0,
+                         trial.weak ? AdaptiveTrial::weakCapacity : AdaptiveTrial::capacity);
+            QTRY_COMPARE(host.state(), Session::Authorizing);
+            int previous = 12000;
+            QSet<QString> encoders, decoders;
+            QEventLoop events;
+            connect(&host, &Session::statsChanged, &events, [&] {
+                if (!timeline.isValid() || host.state() != Session::Sharing) return;
+                const auto second = timeline.elapsed() / 1000;
+                if (second >= AdaptiveTrial::seconds) return;
+                auto &p = trial.periods[second];
+                if (second >= 2) {
+                    encoders.insert(host.backend());
+                    decoders.insert(viewer.backend());
+                }
+                auto s = host.videoSettings();
+                p.changes += s.bitrateKbps != previous;
+                p.target = previous = s.bitrateKbps;
+                p.fps = s.fps;
+                p.height = s.height;
+            });
+            connect(&viewer, &Session::frameReceived, &events, [&](const QByteArray &packet) {
+                const auto at = int(timeline.elapsed());
+                if (at < AdaptiveTrial::seconds * 1000) trial.samples.append({at, packet});
+            });
+            timeline.start();
+            host.approve(false);
+            QTimer::singleShot(AdaptiveTrial::seconds * 1000, Qt::PreciseTimer, &events, &QEventLoop::quit);
+            events.exec();
+            link.stop();
+            QCOMPARE(viewer.state(), Session::Viewing);
+            QVERIFY(!remote.frameSize().isEmpty());
+            qInfo() << "adaptive backend" << encoders << decoders << "lost ms" << link.lostMs;
+            if (render) {
+                repaint.stop();
+                QVERIFY(draws.size() > 1);
+                QList<int> gaps;
+                for (int i = 1; i < draws.size(); ++i) gaps.append(draws[i] - draws[i - 1]);
+                std::sort(gaps.begin(), gaps.end());
+                qInfo() << "render submissions" << draws.size() << "received" << trial.samples.size()
+                        << "gap p95/max ms" << gaps[gaps.size() * 95 / 100] << gaps.last();
+                QCOMPARE(viewer.backend().contains("GPU"),
+                         qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_GPU_DISPLAY") != 1);
+                control.invalidate();
+            }
+            QCOMPARE(encoders.size(), 1);
+            QCOMPARE(decoders.size(), 1);
+            host.stop();
+            viewer.stop();
+            trial.report(link.forwarded);
+        }
+    }
+
+    void bandwidthStep()
+    {
+        if (qEnvironmentVariableIntValue("SR_STEP_BENCHMARK") != 1) return;
+        const QImage document = scrollingDocument(330);
+        QVERIFY(!document.isNull());
+        for (int offset : {0, 23, 46}) {
+            const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+            Session host(loop, 0);
+            host.configureVideo(1080, 60, 12, 0, true);
+            host.host("127.0.0.1");
+            VideoLink link;
+            QVERIFY(link.listen(QHostAddress::LocalHost));
+            Session viewer(loop, link.serverPort());
+            QQuickWindow a, b;
+            DesktopView local, remote;
+            QElapsedTimer timeline;
+            Bridge sender(host, local, a, [&](QString &, bool, bool) {
+                const int top = offset + int(timeline.elapsed() * 270 / 1000);
+                return document.copy(0, top, 1920, 1080);
+            }, [](const Input &) { return true; });
+            Bridge receiver(viewer, remote, b, [](QString &, bool, bool) { return QImage(); },
+                            [](const Input &) { return true; });
+
+            viewer.join("127.0.0.1", host.code());
+            QTRY_VERIFY(link.hasPendingConnections());
+            link.forward(host.listeningPort(), timeline);
+            QTRY_COMPARE(host.state(), Session::Authorizing);
+            QEventLoop events;
+            QList<qint64> gaps;
+            qint64 last = 0, bytes = 0;
+            int peak = 0, slow = 0, minKbps = 12000;
+            connect(&viewer, &Session::frameReceived, &events, [&](const QByteArray &packet) {
+                const auto now = timeline.elapsed();
+                if (now >= 3000) {
+                    gaps.append(now - last);
+                    slow += now - last > 250;
+                    peak = qMax(peak, int(packet.size()));
+                    bytes += packet.size();
+                    minKbps = qMin(minKbps, host.videoSettings().bitrateKbps);
+                }
+                last = now;
+            });
+            timeline.start();
+            host.approve(false);
+            QTimer::singleShot(18000, Qt::PreciseTimer, &events, &QEventLoop::quit);
+            events.exec();
+            link.stop();
+            const auto ms = timeline.elapsed() - 3000;
+            QCOMPARE(viewer.state(), Session::Viewing);
+            QVERIFY(!gaps.isEmpty() && !remote.frameSize().isEmpty());
+            std::sort(gaps.begin(), gaps.end());
+            qInfo() << "step offset" << offset << "fps" << 1000.0 * gaps.size() / ms
+                    << "kbps" << 8 * bytes / ms << "peak bytes" << peak
+                    << "p95/max ms" << gaps[gaps.size() * 95 / 100] << gaps.last()
+                    << "over250" << slow << "lowest target kbps" << minKbps
+                    << "final" << host.videoSettings().bitrateKbps << host.backend();
+            host.stop();
+            viewer.stop();
+        }
     }
 
     void syntheticThroughput()

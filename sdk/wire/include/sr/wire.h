@@ -10,6 +10,7 @@ namespace sr::wire {
 inline constexpr std::uint16_t Port = 45873;
 inline constexpr int HeaderSize = 8;
 inline constexpr int MaxFrame = 4 * 1024 * 1024;
+inline constexpr int MaxVideoBackup = 8 + MaxFrame; // sequence followed by one complete frame
 inline constexpr int MaxFile = 16393;
 inline constexpr int MaxTextBytes = 2048; // 1024 UTF-16 code units, big endian
 inline constexpr int AudioFrames = 480; // 10 ms at 48 kHz, stereo IMA ADPCM
@@ -23,7 +24,10 @@ enum class Type : std::uint8_t {
     Grant = 1, Deny, Frame, FrameAck, Input, Release, Ping, Pong, InputBlocked,
     Audio, File, AudioStopped, DisplayLimit, DesktopMode, DesktopResult,
     HostVersion, RequestUpdate, UpdateStatus, Restart, RestartAck, Text,
-    DesktopLock = 22 // negotiated host-to-viewer state: 0 available, 1 locked
+    DesktopLock = 22, // negotiated host-to-viewer state: 0 available, 1 locked
+    // Negotiated desktop P2P extensions only.
+    ControlKey = 23, ControlFallback = 24,
+    VideoKey = 25, VideoIndex = 26, VideoRepair = 27, VideoBackup = 28
 };
 
 enum class Result { NeedMore, Ready, Invalid };

@@ -26,8 +26,11 @@ New-Item -ItemType Directory -Path $payload | Out-Null
 Get-ChildItem -LiteralPath $ClientDir | Where-Object {
     ($_.PSIsContainer -and $_.Name -notin @('docs','sqldrivers')) -or
         ($_.Extension -eq '.dll' -and $_.Name -ne 'Qt6Sql.dll') -or
-        $_.Name -in @('SmartRemote.exe','qt.conf','THIRD_PARTY.md')
+        $_.Name -in @('SmartRemote.exe','SmartRemoteDesktopAgent.exe','qt.conf','THIRD_PARTY.md')
 } | Copy-Item -Destination $payload -Recurse
+if (!(Test-Path -LiteralPath "$payload\SmartRemoteDesktopAgent.exe" -PathType Leaf)) {
+    throw 'Missing desktop agent in client installer payload'
+}
 $nsisDir = Split-Path -Parent $MakeNsis
 if ((Split-Path $nsisDir -Leaf) -eq 'Bin') { $nsisDir = Split-Path $nsisDir -Parent }
 Copy-Item -LiteralPath "$nsisDir\COPYING" -Destination "$payload\licenses\NSIS.txt"
@@ -36,6 +39,7 @@ Copy-Item -LiteralPath "$nsisDir\COPYING" -Destination "$payload\licenses\NSIS.t
 Copy-Item -LiteralPath "$PSScriptRoot\..\src\remote.ico" -Destination "$payload\SmartRemote-pair.ico"
 
 # A patch can replace the EXE across multiple versions only when every other file matches.
+# The desktop agent is part of the runtime fingerprint and generated uninstall list.
 [string[]]$files = Get-ChildItem -LiteralPath $payload -File -Recurse |
     ForEach-Object { $_.FullName.Substring($payload.Length + 1) }
 [Array]::Sort($files, [StringComparer]::Ordinal)

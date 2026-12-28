@@ -136,6 +136,9 @@ int main(int argc, char *argv[])
         if (codec::VideoDecoder().decode(idr, false).size() != QSize(128, 128)) return 6;
         audio::PcmBlock pcm{};
         if (!audio::decode(audio::encode(pcm), pcm)) return 7;
+        // Exercise the packaged child, restricted handle list and shared
+        // frame transport without inspecting the user's desktop.
+        if (!elevated && !sr::console::DesktopAgent::testPattern()) return 9;
         return 0;
     }
     updater.markRunning();

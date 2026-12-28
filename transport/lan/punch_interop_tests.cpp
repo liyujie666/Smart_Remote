@@ -41,9 +41,9 @@ std::span<const std::uint8_t> bytes(const QByteArray &value)
 struct Network : QObject {
     QUdpSocket outside[2];
     quint16 inside[2]{};
-    int data[2]{}, acks[2]{};
+    int data[2]{}, acks[2]{}, cumulative[2]{}, offers[2]{};
     QByteArray delayed[2];
-    bool drop = false, impair = false;
+    bool drop = false, impair = false, oneWay = false;
 
     explicit Network(quint16 server)
     {
@@ -64,13 +64,20 @@ struct Network : QObject {
                             outside[1 - i].writeDatagram(bytes, Address, inside[i]);
                         };
                         if (impair) {
+                            // Drop the initial capability message on both paths.
+                            // In one-way mode the host never learns viewer support.
+                            if (frame[21] == 'B' && (++offers[i] == 1 || (oneWay && i == 0))) continue;
                             if (frame[21] == 'A' && ++acks[i] == 1) continue;
+                            if (frame[21] == 'C' && ++cumulative[i] == 1) continue;
                             if (frame[21] == 'D') {
                                 switch (++data[i]) {
                                 case 1: continue; // lost first TLS segment
                                 case 2: frame[30] ^= 1; break; // invalid tag
-                                case 10: delayed[i] = frame; continue;
-                                case 11: forward(frame); forward(delayed[i]); break; // reorder and duplicate
+                                // Create a gap during the bulk transfer. Two later
+                                // segments get selective ACKs, then a prefix covers
+                                // both, including the deliberately lost first ACK.
+                                case 410: delayed[i] = frame; continue;
+                                case 412: forward(frame); forward(delayed[i]); break; // reorder and duplicate
                                 }
                             }
                         }
@@ -85,14 +92,15 @@ struct Network : QObject {
     }
 };
 
-enum class Case { Direct, Impaired, WrongSecret, Outage };
+enum class Case { Direct, Impaired, OneWay, WrongSecret, Outage };
 
 void exchange(Case mode)
 {
     PunchServer server;
     CHECK(server.bind(Address, 0));
     Network network(server.port());
-    network.impair = mode == Case::Impaired;
+    network.oneWay = mode == Case::OneWay;
+    network.impair = mode == Case::Impaired || network.oneWay;
     const bool viaNat = network.impair || mode == Case::Outage;
     const auto viewerPort = viaNat ? network.outside[1].localPort() : server.port();
     const auto hostPort = viaNat ? network.outside[0].localPort() : server.port();
@@ -166,7 +174,12 @@ void exchange(Case mode)
     viewer.join();
     CHECK(verified == (mode != Case::WrongSecret));
     if (network.impair) {
-        for (int i = 0; i < 2; ++i) CHECK(network.data[i] > 1000 && network.acks[i] > 1000);
+        for (int i = 0; i < 2; ++i) {
+            CHECK(network.data[i] > 1000 && network.acks[i] > 0);
+            if (network.oneWay && i == 1)
+                CHECK(!network.cumulative[i] && network.acks[i] > 1000);
+            else CHECK(network.cumulative[i] > 1000);
+        }
     }
 }
 
@@ -295,6 +308,7 @@ int main(int argc, char **argv)
     CHECK(lan::initTls());
     exchange(Case::Direct);
     exchange(Case::Impaired);
+    exchange(Case::OneWay);
     exchange(Case::WrongSecret);
     exchange(Case::Outage);
     routed(SR_DENIED);

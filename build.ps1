@@ -77,6 +77,7 @@ try {
     # Always use fresh staging directories. Never archive an operator's live
     # installation, which may contain account data or TLS private keys.
     Copy-Item -LiteralPath "$build\SmartRemote.exe" -Destination $exe -Force
+    Copy-Item -LiteralPath "$build\SmartRemoteDesktopAgent.exe" -Destination $outputDir -Force
     Copy-Item -LiteralPath "$build\SmartRemoteRelay.exe" -Destination $outputDir -Force
     foreach ($dll in $mediaDlls) {
         Copy-Item -LiteralPath "$qtBin\$dll" -Destination $outputDir -Force
@@ -155,6 +156,8 @@ try {
     $env:QT_QPA_FONTDIR = $null
     & $exe --self-test | Out-Null
     Assert-RemoteExit 'Portable application self-test'
+    & "$outputDir\SmartRemoteDesktopAgent.exe" --self-test | Out-Null
+    Assert-RemoteExit 'Portable desktop agent self-test'
     & "$relayDir\SmartRemoteRelay.exe" --check --port 49574 --signal-port 49575
     Assert-RemoteExit 'Portable relay self-test'
     $relayZip = Join-Path $outRoot 'SmartRemoteRelay-Windows-x64.zip'

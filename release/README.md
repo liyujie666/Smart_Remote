@@ -72,6 +72,8 @@ $pkg = '.\dist\android-v0.3.6-m5'
 
 ```powershell
 $env:SR_TEST_PUBLIC_VERSION = (Get-Content .\build\version.txt -Raw).Trim()
+# 可选。用上一版已签名的清单验证跨运行库升级，启动自动检查并下载全量包。
+# $env:SR_TEST_PREVIOUS_MANIFEST = (Resolve-Path .\dist\v1.0.0\SmartRemote-Windows-x64.json).Path
 $env:SR_TEST_REQUIRE_PRIMARY = '1'
 .\build\update_tests.exe publicRelease
 Remove-Item Env:SR_TEST_REQUIRE_PRIMARY
@@ -79,6 +81,7 @@ $env:SR_TEST_FORCE_BACKUP = '1'
 .\build\update_tests.exe publicRelease
 Remove-Item Env:SR_TEST_FORCE_BACKUP
 Remove-Item Env:SR_TEST_PUBLIC_VERSION
+Remove-Item Env:SR_TEST_PREVIOUS_MANIFEST -ErrorAction SilentlyContinue
 ```
 
 第二次测试仅在测试进程内模拟主源超时，再从 GitHub 实际下载。发布脚本的离线回归测试为 `.\release\Test-DualPublish.ps1`，Linux 存储测试为 `python3 -B deploy/updates/test_store.py`（普通用户）。

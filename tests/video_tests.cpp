@@ -1,16 +1,130 @@
 #include "codec.h"
+#include "mfencoder.h"
 #include "protocol.h"
+#include "screencontent.h"
 #include "video.h"
 #include <QPainter>
 #include <QtTest>
 #include <algorithm>
+#include <array>
 #include <numeric>
 
 using namespace codec;
 
+namespace {
+int firstSliceType(QByteArrayView packet)
+{
+    for (qsizetype i = 0; i + 3 < packet.size(); ++i) {
+        if (packet[i] || packet[i + 1] || packet[i + 2] != 1) continue;
+        const int type = packet[i + 3] & 31;
+        if (type == 1 || type == 5) return type;
+    }
+    return 0;
+}
+}
+
 class VideoTests final : public QObject {
     Q_OBJECT
 private slots:
+    void screenContent()
+    {
+        // Two 32x16 tiles with opposite ink polarities, plus a partial
+        // tile, incomplete last row and padding not owned by the filter.
+        constexpr int width = 70, stride = 80, height = 17;
+        std::array<quint8, stride * height> input{};
+        input.fill(31);
+        for (int r = 0; r < 16; ++r) {
+            auto row = input.data() + r * stride;
+            std::fill(row + 32, row + 64, 225);
+            for (int j = 0; j < 32; j += 8) {
+                row[j] = 160;
+                row[32 + j] = 80;
+            }
+        }
+        ScreenContent scene;
+        auto check = [&](bool reduced) {
+            auto y = input;
+            scene.process(y.data(), width, height, stride, 128, 30, reduced);
+            if (!reduced) QVERIFY(y == input); // Native at ample bitrate.
+            else {
+                QVERIFY(y[0] > 160 && y[0] <= 186);
+                QVERIFY(y[32] < 80 && y[32] >= 54);
+                QCOMPARE(y[1], 31);
+                QCOMPARE(y[33], 225);
+                for (int i = 0; i < int(y.size()); ++i)
+                    if (i / stride >= 16 || i % stride >= 64) QCOMPARE(y[i], input[i]);
+            }
+        };
+        check(false);
+        for (int i = 0; i < 4; ++i) check(true);
+        QVERIFY(!scene.textDesktop());
+        check(true);
+        QVERIFY(scene.textDesktop());
+        // A flat field, a smooth ramp and a checkerboard are not text.
+        for (int n = 0; n < 12; ++n) {
+            auto y = input;
+            for (int i = 0; i < int(y.size()); ++i)
+                y[i] = n % 3 == 0 ? 128 : n % 3 == 1 ? 16 + 2 * (i % stride) : (i % 2 ? 214 : 25);
+            const auto original = y;
+            scene.process(y.data(), width, height, stride, 128, 30, true);
+            QVERIFY(y == original);
+            if (!n) QVERIFY(scene.textDesktop());
+        }
+        QVERIFY(!scene.textDesktop());
+    }
+
+    void strokeAlignment()
+    {
+        for (int shift = 0; shift < 2; ++shift) {
+            ScreenContent scene;
+            std::array<quint8, 32 * 16> y{};
+            for (int n = 0; n < 6; ++n) {
+                y.fill(31);
+                for (int j = shift; j < int(y.size()); j += 8)
+                    y[j] = y[j + 1] = 160;
+                scene.process(y.data(), 32, 16, 32, 128, 30, true);
+                QCOMPARE(y[shift], 181);
+                QCOMPARE(y[shift + 1], 181);
+                QCOMPARE(y[shift + 2], 31);
+            }
+            QVERIFY(scene.textDesktop());
+        }
+    }
+
+    void textProfileTransition()
+    {
+        VideoEncoder encoder;
+        VideoDecoder receiver;
+        QImage page(1920, 1080, QImage::Format_RGB32);
+        page.fill(QColor(28, 28, 28));
+        for (int r = 0; r < page.height(); ++r) {
+            auto p = reinterpret_cast<QRgb *>(page.scanLine(r));
+            for (int x = 0; x < page.width(); x += 8) p[x] = qRgb(180, 180, 180);
+        }
+        const auto reference = page.copy();
+        for (int i = 0; i < 8; ++i)
+            QCOMPARE(receiver.decode(encoder.encode(page), false).size(), page.size());
+        if (encoder.backend().contains("MF") && !encoder.backend().contains("FFmpeg")
+            && qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_DETAIL") != 1) {
+            QVERIFY(encoder.textDesktop());
+            VideoSettings next{1080, 30, 1800};
+            next.textProfile = true;
+            const bool limit = qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_HRD") != 1;
+            for (int i = 0; i < 12; ++i) {
+                const auto packet = encoder.encode(page, next);
+                QCOMPARE(receiver.decode(packet, false).size(), page.size());
+                if (!i && limit && encoder.textDesktop()) {
+                    QCOMPARE(firstSliceType(packet), 5);
+                    QCOMPARE(encoder.counters().starts, 2u);
+                }
+            }
+            if (limit && encoder.textDesktop()) QCOMPARE(encoder.counters().starts, 2u);
+        }
+        QVERIFY(page == reference);
+        encoder.reset();
+        QVERIFY(!encoder.textDesktop());
+    }
+
     void boundsAndInvalidPackets()
     {
         QCOMPARE(frameSize({3840, 2160}, 1440), QSize(2560, 1440));
@@ -162,14 +276,16 @@ private slots:
         VideoEncoder encoder;
         VideoDecoder decoder, software;
         QImage frame(2560, 1440, QImage::Format_RGB32);
+        QSize previous;
         for (const auto settings : {VideoSettings{1080, 60, 12000}, VideoSettings{1440, 60, 24000},
                                     VideoSettings{1440, 144, 32000}, VideoSettings{720, 30, 3000},
                                     VideoSettings{720, 30, 1000}, VideoSettings{360, 12, 400},
                                     VideoSettings{720, 30, 1000, false}}) {
-            // Reconfiguration starts an independent stream. The existing
-            // decoder and a freshly started CPU decoder must both follow it.
-            software.reset();
             const auto target = frameSize(frame.size(), settings.height);
+            // A size change must start an independently decodable stream.
+            // Rate changes can keep using the previous reference picture.
+            if (target != previous) software.reset();
+            previous = target;
             for (int i = 0; i < 4; ++i) {
                 const QColor color(30, 40 + 45 * i, 190);
                 frame.fill(color);
@@ -189,6 +305,175 @@ private slots:
         }
         encoder.reset();
         QVERIFY(encoder.backend().isEmpty());
+    }
+
+    void bitrateAndCodecChanges()
+    {
+        VideoEncoder encoder;
+        VideoDecoder decoder;
+        QImage frame(1920, 1080, QImage::Format_RGB32);
+        const VideoSettings steps[] = {
+            {1080, 60, 12000}, {1080, 60, 9000}, {1080, 60, 6000},
+            {1080, 60, 9000}, {1080, 60, 12000},
+            {1080, 60, 12000, false}, {1080, 60, 9000, false},
+            {1080, 60, 9000, false, true}, {1080, 60, 9000, false},
+            {1080, 60, 12000, false}
+        };
+        int x = 0;
+        for (const auto &settings : steps) {
+            // Keep one receiver through every transition. The marker must
+            // move on the very first packet, even after a codec restart.
+            frame.fill(Qt::black);
+            x += 128;
+            QPainter(&frame).fillRect(x, 100, 96, 96, Qt::white);
+            const auto packet = encoder.encode(frame, settings);
+            QVERIFY(!packet.isEmpty());
+            if (!settings.hardware) QVERIFY(encoder.backend().contains("CPU"));
+            if (settings.jpegOnly) QVERIFY(packet.startsWith("\xff\xd8"));
+            else if (!settings.hardware && qEnvironmentVariableIntValue("SR_REQUIRE_CPU_H264") == 1)
+                QVERIFY(!packet.startsWith("\xff\xd8"));
+            const auto image = decoder.decode(packet, false);
+            QCOMPARE(image.size(), frame.size());
+            QVERIFY(image.pixelColor(x + 48, 148).green() > 180);
+            QVERIFY(image.pixelColor(x - 80, 148).green() < 75);
+        }
+        const auto counts = encoder.counters();
+        qInfo() << "H.264 starts / live rate changes / rejected" << counts.starts
+                << counts.retunes << counts.rejectedRetunes;
+        // Opt-in for machines with both hardware and software live-rate MFTs.
+        // Switching to CPU and returning from JPEG each require a new stream.
+        if (qEnvironmentVariableIntValue("SR_REQUIRE_LIVE_RATE") == 1) {
+            QCOMPARE(counts.starts, 3u);
+            QCOMPARE(counts.retunes, 6u);
+            QCOMPARE(counts.rejectedRetunes, 0u);
+        }
+        encoder.reset();
+        QCOMPARE(encoder.counters().starts, 0u);
+        QCOMPARE(encoder.counters().retunes, 0u);
+    }
+
+    void burstBudget()
+    {
+        QCOMPARE(hrdBytes(1800, 30), 72000);
+        QCOMPARE(hrdBytes(1800, 30, 200), 45000);
+        QCOMPARE(hrdBytes(3600, 45), 144000);
+        QCOMPARE(hrdBytes(12000, 60), 150000);
+        QCOMPARE(hrdBytes(12000, 60, 320, 120000), 120000);
+        QCOMPARE(hrdBytes(1800, 30, 200, 120000), 45000);
+        // A high target at low FPS still needs two average pictures.
+        QVERIFY(hrdBytes(100000, 15) >= 2 * (100000 * 1000 / (15 * 8)));
+    }
+
+    void cadenceAndRestart()
+    {
+        // The 60->45 step can keep its H.264 references. Going to 15 fps
+        // exceeds the nominal timebase guard and must produce a fresh IDR.
+        VideoEncoder encoder;
+        VideoDecoder receiver;
+        QImage frame(1280, 720, QImage::Format_RGB32);
+        for (int fps : {60, 45, 15}) {
+            frame.fill(QColor(100, 2 * fps, 180));
+            const auto packet = encoder.encode(frame, {720, fps, 3600, false});
+            const auto image = receiver.decode(packet, false);
+            QCOMPARE(image.size(), frame.size());
+            QVERIFY(qAbs(image.pixelColor(240, 180).green() - 2 * fps) < 16);
+            if (fps == 15) {
+                VideoDecoder fresh;
+                QCOMPARE(fresh.decode(packet, false).size(), frame.size());
+            }
+        }
+        if (qEnvironmentVariableIntValue("SR_REQUIRE_LIVE_RATE") == 1) {
+            const auto counts = encoder.counters();
+            QCOMPARE(counts.starts, 2u);
+            QCOMPARE(counts.retunes, 1u);
+            QCOMPARE(counts.rejectedRetunes, 1u);
+        }
+    }
+
+    void refinementEligibility()
+    {
+        VideoEncoder encoder;
+        QImage frame(1280, 720, QImage::Format_RGB32);
+        frame.fill(Qt::darkGray);
+        QVERIFY(encoder.refine({}).isEmpty());
+        for (auto settings : {VideoSettings{720, 30, 1800, false},
+                              VideoSettings{720, 30, 1800, true, true}}) {
+            const auto packet = encoder.encode(frame, settings);
+            QVERIFY(!packet.isEmpty());
+            if (settings.jpegOnly) QVERIFY(packet.startsWith("\xff\xd8"));
+            QVERIFY(encoder.refine(settings).isEmpty());
+        }
+    }
+
+    void staticRefinement()
+    {
+        const bool strict = qEnvironmentVariableIntValue("SR_REQUIRE_LIVE_RATE") == 1;
+        const VideoSettings settings{720, 30, 1800};
+        VideoEncoder encoder;
+        VideoDecoder receiver;
+        QImage frame(1280, 720, QImage::Format_RGB32);
+        frame.fill(Qt::black);
+        QPainter(&frame).fillRect(64, 64, 96, 96, Qt::white);
+        const auto first = encoder.encode(frame, settings);
+        QCOMPARE(receiver.decode(first, false).size(), frame.size());
+        if (strict) QCOMPARE(firstSliceType(first), 5);
+
+        // Simulate the grabber reusing its BGRA storage. Refinements must
+        // keep the old marker until the next real frame is submitted.
+        frame.fill(Qt::black);
+        QPainter(&frame).fillRect(320, 64, 96, 96, Qt::white);
+        auto changed = settings;
+        ++changed.bitrateKbps;
+        QVERIFY(encoder.refine(changed).isEmpty());
+        changed = settings;
+        changed.displayLimit = {640, 360};
+        QVERIFY(encoder.refine(changed).isEmpty());
+        QCOMPARE(encoder.counters().retunes, 0u);
+
+        int extras = 0;
+        for (; extras < 12; ++extras) {
+            const auto packet = encoder.refine(settings);
+            if (packet.isEmpty()) break;
+            if (strict) QCOMPARE(firstSliceType(packet), 1);
+            const auto image = receiver.decode(packet, false);
+            QCOMPARE(image.size(), frame.size());
+            QVERIFY(image.pixelColor(112, 112).green() > 180);
+            QVERIFY(image.pixelColor(368, 112).green() < 75);
+        }
+        QVERIFY(encoder.refine(settings).isEmpty());
+        if (strict) {
+            // A simple marker leaves enough byte budget to hit the count cap.
+            QCOMPARE(extras, 4);
+            QCOMPARE(encoder.counters().retunes, 1u);
+        }
+        const auto next = encoder.encode(frame, settings);
+        const auto resumed = receiver.decode(next, false);
+        QCOMPARE(resumed.size(), frame.size());
+        QVERIFY(resumed.pixelColor(112, 112).green() < 75);
+        QVERIFY(resumed.pixelColor(368, 112).green() > 180);
+        if (strict) {
+            QCOMPARE(firstSliceType(next), 1);
+            QCOMPARE(encoder.counters().retunes, 2u); // Return to motion bitrate.
+            QCOMPARE(encoder.counters().starts, 1u);
+            QCOMPARE(encoder.counters().rejectedRetunes, 0u);
+
+            // Real captures reset the per-pause budget but not the GOP total.
+            // Confirm eligibility just before the guard and refusal inside it.
+            const int guard = settings.fps * 2 - 3;
+            for (int sent = 2 + extras; sent < guard - 1; ++sent) {
+                const auto packet = encoder.encode(frame, settings);
+                QCOMPARE(firstSliceType(packet), 1);
+                QCOMPARE(receiver.decode(packet, false).size(), frame.size());
+            }
+            const auto last = encoder.refine(settings);
+            QCOMPARE(firstSliceType(last), 1);
+            QCOMPARE(receiver.decode(last, false).size(), frame.size());
+            QVERIFY(encoder.refine(settings).isEmpty());
+            QCOMPARE(encoder.counters().starts, 1u);
+        }
+        encoder.reset();
+        QCOMPARE(encoder.counters().starts, 0u);
+        QVERIFY(encoder.refine(settings).isEmpty());
     }
 
     void motionAndTiming()

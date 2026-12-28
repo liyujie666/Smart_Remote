@@ -1,0 +1,4 @@
+"mode","offset","fps","received_kbps","peak_bytes","p95_ms","max_gap_ms","gaps_over_250","min_target_kbps","last_target_kbps"
+"refinement","0","36.4667","3336","114942","62","242","0","3600","6000"
+"refinement","23","36.4667","3372","114323","62","245","0","3600","6000"
+"refinement","46","36.4","3324","114043","59","237","0","3600","6000"

@@ -191,6 +191,7 @@ bool PeerUpdate::receive(const wire::Message &message)
             return true;
         }
         emit s.releaseRequested();
+        if (s.m_control.active() && !s.renewControl()) return false;
         m_version = target;
         m_phase = Checking;
         m_deadline = QDeadlineTimer(DownloadTimeout);

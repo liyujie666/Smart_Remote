@@ -3,6 +3,7 @@
 #include "nativeinput.h"
 #include "displaymode.h"
 #include "audio.h"
+#include "console/desktop_agent.h"
 #include <QElapsedTimer>
 #include <QAbstractNativeEventFilter>
 #include <QObject>
@@ -31,6 +32,9 @@ private:
     QTimer m_desktopCheck;
     bool m_detached = false, m_suspended = false;
     bool m_lockNotified = false;
+    bool m_physical = false;
+    sr::console::Binding m_binding;
+    bool m_confirmedLock = false; // Selects the notice only, never an input grant.
     unsigned long m_sessionId = 0;
     void watchLocalMouse(bool enable);
     void switchDesktop(QSize pixels, int retries = 3);
@@ -56,6 +60,8 @@ private:
     bool m_switching = false;
     int m_resumeAfterAcks = 0;
     qint64 m_captureGraceUntil = 0;
+    const bool m_refine = qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_REFINE") != 1;
+    qint64 m_refineAfter = 0;
     bool m_busy = false;
     bool m_waitingForSlot = false;
     bool m_hotkey = false;

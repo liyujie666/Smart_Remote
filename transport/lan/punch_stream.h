@@ -1,4 +1,5 @@
 #pragma once
+#include "punch_recovery.h"
 #include "socket_ops.h"
 #include <array>
 
@@ -27,12 +28,9 @@ private:
     using Time = std::int64_t;
     static constexpr int Header = 30, Tag = 16, Payload = 1152, Window = 192;
     using Frame = std::array<Byte, Header + Payload + Tag>;
-    struct Segment {
+    struct Segment : Recovery::Segment {
         Frame frame;
-        int size = 0, timeouts = 0, laterAcks = 0;
-        Time first = 0, last = 0;
-        bool fastRetry = false;
-        bool retried() const { return fastRetry || timeouts; }
+        int size = 0;
     };
     struct Chunk {
         std::array<Byte, Payload> bytes;
@@ -43,25 +41,25 @@ private:
     sockaddr_in hub{}, peer{};
     std::array<Byte, 32> key{};
     std::array<Byte, Tag> id{};
-    bool linked = false;
+    bool linked = false, peerCumulative = false;
     Error failure = Error::None;
 
     // Sequence numbers never span more than Window slots. Acknowledging
     // out-of-order traffic may not advance the left edge past a gap.
     std::array<Segment, Window> sending;
     std::array<Chunk, Window> received;
-    Seq oldest = 1, nextSend = 1, nextRead = 1;
+    Seq oldest = 1, nextSend = 1, nextRead = 1, cumulative = 0;
     int offset = 0, outstanding = 0;
     std::array<Byte, 128 * 1024> queued;
     int head = 0, count = 0;
-    int limit = 12, threshold = Window, credits = 0, rtt = 80;
-    Time lastPeer = 0, nextProbe = 0, nextTick = 0, lastCut = -1000;
+    Recovery recovery;
+    Time lastPeer = 0, nextProbe = 0, lastTick = 0;
 
     bool sign(const Byte *bytes, int n, Byte *tag);
     void sendFrame(const Byte *bytes, int n, const sockaddr_in &to);
     void packet(char kind, Seq seq = 0, int size = 0);
     void drain();
-    void acknowledge(Seq seq, Time now);
+    void acknowledge(Seq seq, Time now, bool prefix);
     void transmit();
     void tick();
 };

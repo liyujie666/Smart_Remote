@@ -323,6 +323,28 @@ private slots:
             qInfo() << reply->url().host() << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
                     << reply->error();
         });
+        // Exercise startup polling with an actual signed, older runtime.
+        // Verify the complete package without launching an installer.
+        QFile previous(qEnvironmentVariable("SR_TEST_PREVIOUS_MANIFEST"));
+        if (!previous.fileName().isEmpty()) {
+            QVERIFY(previous.open(QIODevice::ReadOnly));
+            const auto installed = updates::parseManifest(previous.readAll());
+            QVERIFY(installed);
+            QCoreApplication::setApplicationVersion(installed->version);
+            updater.m_runtime = installed->runtime;
+            updater.m_automatic = true;
+            updater.startAutomaticChecks();
+            QTRY_VERIFY_WITH_TIMEOUT(updater.phase() != Updater::Idle && updater.phase() != Updater::Checking, 45000);
+            QVERIFY2(updater.phase() == Updater::Available, qPrintable(updater.error()));
+            QCOMPARE(updater.version(), qEnvironmentVariable("SR_TEST_PUBLIC_VERSION"));
+            QVERIFY(!updater.patch());
+            updater.download();
+            QTRY_VERIFY_WITH_TIMEOUT(updater.phase() != Updater::Downloading, 240000);
+            QVERIFY2(updater.phase() == Updater::Ready, qPrintable(updater.error()));
+            qInfo() << "Verified automatic full update" << installed->version << updater.version()
+                    << updater.received() << "bytes";
+            updater.cancel();
+        }
         QCoreApplication::setApplicationVersion("0.0.0");
         updater.check();
         QTRY_VERIFY_WITH_TIMEOUT(updater.phase() != Updater::Checking, 30000);

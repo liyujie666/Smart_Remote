@@ -7,7 +7,6 @@
 namespace sr::lan::net {
 namespace {
 constexpr int IdleMs = 5000; // Detect outages before the host's 10 s watchdog.
-constexpr int TickMs = 20;
 
 std::int64_t milliseconds()
 {
@@ -77,10 +76,8 @@ Error PunchStream::discover(const sockaddr_in &server, std::span<const Byte> sec
 
     while (!linked && failure == Error::None) {
         if (auto error = deadline.check(); error != Error::None) return error;
-        tick();
-        if (failure != Error::None) break;
-        wait(TickMs);
         drain();
+        if (!linked && failure == Error::None) wait(recovery.interval(milliseconds()));
     }
     return failure;
 }
@@ -89,7 +86,10 @@ void PunchStream::wait(int ms)
 {
     // A full send window waits for an ACK, not kernel writability.
     if (failure != Error::None) return;
-    if (ready(fd, std::min(ms, TickMs), false) < 0 && !blocked(lastError()))
+    const auto now = milliseconds();
+    const auto remaining = lastTick + recovery.interval(now) - now;
+    if (remaining <= 0) return;
+    if (ready(fd, std::min(ms, int(remaining)), false) < 0 && !blocked(lastError()))
         failure = networkError(lastError());
 }
 
@@ -155,57 +155,82 @@ void PunchStream::drain()
             if (seq || !valid(candidate) || same(candidate, hub)) continue;
             peer = candidate; // Pin once, only from the authenticated rendezvous.
             packet('P');
+            packet('B'); // We can receive cumulative ACKs. Old peers ignore this.
             continue;
         }
         if (kind == 'D') {
             if (!size || !seq || seq >= nextRead + Window) continue;
+        } else if (size) continue;
+        else if (kind == 'A' || kind == 'C') {
+            if (!seq) continue;
+        } else if (seq) continue;
+        else if (kind == 'B') {
+            peerCumulative = true;
+            continue;
+        } else if (kind == 'F') {
+            failure = Error::Closed;
+            break;
+        } else if (kind != 'P' && kind != 'Q') continue;
+
+        const auto now = milliseconds();
+        if (lastPeer && now - lastPeer >= 350) recovery.resumed(now);
+        lastPeer = now;
+        if (kind == 'D') {
             auto &slot = received[seq % Window];
             if (seq >= nextRead && !slot.size) {
                 std::memcpy(slot.bytes.data(), frame + Header, size);
                 slot.size = size;
+                // Receipt and BIO consumption are distinct. Stop at the
+                // receive-window edge before the ring wraps into live slots.
+                while (cumulative + 1 < nextRead + Window && received[(cumulative + 1) % Window].size)
+                    ++cumulative;
             }
-            packet('A', seq); // Acknowledge duplicates, never deliver them twice.
-        } else if (size) continue;
-        else if (kind == 'A') acknowledge(seq, milliseconds());
-        else if (seq) continue;
+            if (peerCumulative && seq <= cumulative) packet('C', cumulative);
+            else packet('A', seq); // Also acknowledge duplicates.
+        } else if (kind == 'A' || kind == 'C') acknowledge(seq, now, kind == 'C');
         else if (kind == 'P') packet('Q');
-        else if (kind == 'Q') linked = true;
-        else if (kind == 'F') failure = Error::Closed;
-        else continue;
-        lastPeer = milliseconds();
+        else if (kind == 'Q' && !linked) {
+            // The first B may have preceded the peer's endpoint assignment.
+            linked = true;
+            packet('B');
+        }
     }
     tick();
     transmit();
 }
 
-void PunchStream::acknowledge(Seq seq, Time now)
+void PunchStream::acknowledge(Seq seq, Time now, bool prefix)
 {
     if (seq < oldest || seq >= nextSend) return;
-    auto &segment = sending[seq % Window];
-    if (!segment.size) return;
-    for (Seq i = oldest; i < seq; ++i) {
-        auto &gap = sending[i % Window];
-        if (gap.size && !gap.retried() && gap.laterAcks < 3) ++gap.laterAcks;
+    if (!prefix) {
+        const auto &acked = sending[seq % Window];
+        if (!acked.size) return;
+        for (Seq i = oldest; i < seq; ++i) {
+            auto &gap = sending[i % Window];
+            if (gap.size) recovery.later(gap, acked, now);
+        }
     }
-    if (!segment.retried()) rtt = int((7 * rtt + now - segment.first + 4) / 8);
-    segment.size = 0;
-    --outstanding;
+    // A prefix can end at a previously selective-ACKed segment. Retire
+    // every remaining hole it covers, sampling the newest one only once.
+    const Segment *sample = nullptr;
+    for (Seq i = prefix ? oldest : seq; i <= seq; ++i) {
+        auto &segment = sending[i % Window];
+        if (!segment.size) continue;
+        segment.size = 0;
+        --outstanding;
+        sample = &segment;
+    }
+    if (sample) recovery.ack(*sample, now);
     while (oldest < nextSend && !sending[oldest % Window].size) ++oldest;
-    if (limit < Window && (limit < threshold || ++credits >= limit)) {
-        ++limit;
-        credits = 0;
-    }
 }
 
 void PunchStream::transmit()
 {
-    while (failure == Error::None && count && outstanding < limit && nextSend - oldest < Window) {
+    while (failure == Error::None && count && outstanding < recovery.window() && nextSend - oldest < Window) {
         const int size = std::min(count, Payload);
         auto &segment = sending[nextSend % Window];
         segment.size = Header + size + Tag;
-        segment.first = segment.last = milliseconds();
-        segment.timeouts = segment.laterAcks = 0;
-        segment.fastRetry = false;
+        recovery.sent(segment, milliseconds(), size);
         packet('D', nextSend++, size);
         ++outstanding;
         head += size;
@@ -217,8 +242,8 @@ void PunchStream::transmit()
 void PunchStream::tick()
 {
     const auto now = milliseconds();
-    if (now < nextTick || failure != Error::None) return;
-    nextTick = now + TickMs;
+    if (now - lastTick < recovery.interval(now) || failure != Error::None) return;
+    lastTick = now;
     if (linked && now - lastPeer >= IdleMs) {
         failure = Error::Timeout;
         return;
@@ -227,8 +252,7 @@ void PunchStream::tick()
         packet(peer.sin_port ? 'P' : 'R');
         nextProbe = now + (linked ? 1000 : 120);
     }
-    // Mirror the desktop sender's selective retry and congestion control.
-    const int timeout = std::clamp(2 * rtt + 20, 60, 1000);
+    // The entire receive batch gets a chance to close gaps before retries.
     int budget = 16;
     for (Seq i = oldest; i < nextSend && budget && failure == Error::None; ++i) {
         auto &segment = sending[i % Window];
@@ -237,26 +261,17 @@ void PunchStream::tick()
             failure = Error::Timeout;
             return;
         }
-        const bool early = !segment.retried() && segment.laterAcks >= 3
-            && now - segment.first >= std::max(10, rtt / 2);
-        if (now - segment.last >= (timeout << std::min(3, segment.timeouts))) ++segment.timeouts;
-        else if (early) segment.fastRetry = true;
-        else continue;
-        if (now - lastCut >= timeout) {
-            threshold = limit = std::max(4, limit / 2);
-            credits = 0;
-            lastCut = now;
-        }
+        if (!recovery.retry(segment, now, i == oldest)) continue;
         sendFrame(segment.frame.data(), segment.size, peer);
-        segment.last = now;
         --budget;
     }
 }
 
 int PunchStream::read(char *out, int n)
 {
+    // Free occupied ring slots before draining more UDP packets. After a
+    // paused BIO read the next datagrams can be a whole window ahead.
     if (!received[nextRead % Window].size) drain();
-    else tick();
     int total = 0;
     while (total < n) {
         auto &slot = received[nextRead % Window];
@@ -277,8 +292,8 @@ int PunchStream::read(char *out, int n)
 
 int PunchStream::write(const char *in, int n)
 {
-    if (outstanding >= limit || count) drain();
-    else tick();
+    const auto now = milliseconds();
+    if (outstanding >= recovery.window() || count || now - lastTick >= recovery.interval(now)) drain();
     if (failure != Error::None) return -2;
     const int take = std::min(n, int(queued.size()) - count);
     if (!take) return -1;

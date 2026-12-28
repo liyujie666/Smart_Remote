@@ -26,6 +26,61 @@ class LockScreenTests : public QObject {
     }
 
 private slots:
+    void dropFramesAfterConsoleSwitch() {
+        using sr::console::Binding;
+        const Binding origin{101, 5, 3};
+        QVERIFY(origin.canDeliverTo(origin, 3));
+        // Cached observation still matches, but Windows has moved the console.
+        QVERIFY(!origin.canDeliverTo(origin, 4));
+        QVERIFY(!origin.canDeliverTo(origin, 0xffffffffu));
+        QVERIFY(!origin.canDeliverTo({101, 6, 3}, 3));
+        QVERIFY(!origin.canDeliverTo({102, 5, 3}, 3));
+        QVERIFY(!origin.canDeliverTo({}, 3));
+        QVERIFY(!Binding{}.canDeliverTo(origin, 3));
+        // A portable session without the monitor can be on an RDP desktop.
+        QVERIFY(Binding{}.canDeliverTo({}, 4));
+    }
+
+    void isolatedDesktopAgent() {
+        // Real process, anonymous IPC, synthetic pixels. No live service,
+        // operating system capture, login, or keyboard events are needed.
+        using namespace sr::console;
+        const Binding original{100, 2, 7};
+        QVERIFY(original.valid());
+        QVERIFY(!original.interruptedBy(original));
+        QVERIFY(original.interruptedBy({101, 2, 7}));
+        QVERIFY(original.interruptedBy({100, 3, 7}));
+        QVERIFY(original.interruptedBy({100, 2, 8}));
+        QVERIFY(original.interruptedBy({}));
+        QVERIFY(!Binding{}.interruptedBy({}));
+        QCOMPARE(DesktopAgent({}).grab(false, true).result, DesktopAgent::Result::Failed);
+        QVERIFY(DesktopAgent::testPattern());
+    }
+
+    void unlockDoesNotReattachAConsole() {
+        Session host({{QHostAddress::LocalHost, 8}}, 0);
+        QQuickWindow window;
+        DesktopView local;
+        Bridge bridge(host, local, window, [](QString &, bool, bool) { return QImage(); },
+                      [](const Input &) { return false; });
+        for (auto boundary : {WTS_REMOTE_CONNECT, WTS_CONSOLE_DISCONNECT,
+                              WTS_REMOTE_DISCONNECT, WTS_SESSION_LOGOFF}) {
+            host.host("127.0.0.1");
+            QCOMPARE(host.state(), Session::Listening);
+            event(bridge, boundary);
+            QCOMPARE(host.state(), Session::Idle);
+            QVERIFY(host.desktopLocked());
+            event(bridge, WTS_SESSION_UNLOCK);
+            event(bridge, WTS_CONSOLE_CONNECT, 1);
+            QVERIFY(host.desktopLocked());
+            host.host("127.0.0.1");
+            QCOMPARE(host.state(), Session::Idle);
+            event(bridge, WTS_CONSOLE_CONNECT);
+            QVERIFY(!host.desktopLocked());
+            QCOMPARE(host.state(), Session::Idle);
+        }
+    }
+
     void localRequestsWaitForUnlock() {
         Session host({{QHostAddress::LocalHost, 8}}, 0);
         QQuickWindow window;
@@ -149,6 +204,153 @@ private slots:
         QVERIFY(host.desktopLocked());
         event(bridge, WTS_CONSOLE_CONNECT);
         QVERIFY(!host.desktopLocked());
+    }
+
+    void windowsViewKeepsConnectionAndGrant_data() {
+        QTest::addColumn<bool>("control");
+        QTest::newRow("control") << true;
+        QTest::newRow("view-only") << false;
+    }
+
+    void windowsViewKeepsConnectionAndGrant() {
+        QFETCH(bool, control);
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.configureVideo(720, 30, 8, 2, false);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow hostWindow, viewerWindow;
+        DesktopView local, view(viewerWindow.contentItem());
+        QList<Input> sent;
+        QList<QSize> atBoundary;
+        int captures = 0;
+        Bridge source(host, local, hostWindow, [&](QString &, bool, bool refresh) {
+            if (!refresh) return QImage();
+            QImage image(++captures == 1 ? QSize(640, 360) : QSize(480, 270), QImage::Format_RGB32);
+            image.fill(Qt::cyan);
+            return image;
+        }, [&](const Input &in) { sent.append(in); return true; });
+        // Exercise the actual Windows decoder, view and automatic frame ACKs.
+        // Inject both adapters so neither window observes the real desktop.
+        Bridge sink(viewer, view, viewerWindow, [](QString &, bool, bool) { return QImage(); },
+                    [](const Input &) { return false; });
+        QSignalSpy acks(&host, &Session::frameAcknowledged);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(control);
+        QTRY_COMPARE(view.frameSize(), QSize(640, 360));
+        QTRY_VERIFY(!acks.isEmpty());
+        const QPointer<QSslSocket> socket = viewer.findChild<QSslSocket *>();
+        QVERIFY(socket && socket->isEncrypted() && lan::supportsDesktopLock(*socket));
+        QSignalSpy disconnects(socket.data(), &QSslSocket::disconnected);
+        QSignalSpy transitions(&viewer, &Session::stateChanged);
+        connect(&viewer, &Session::remoteLockChanged, &view, [&] {
+            atBoundary.append(view.frameSize());
+        });
+
+        event(source, WTS_SESSION_LOCK);
+        QTRY_COMPARE(view.frameSize(), QSize(960, 540));
+        QTRY_VERIFY(acks.size() >= 2);
+        QVERIFY(viewer.remoteLocked());
+        QCOMPARE(viewer.controlAllowed(), control);
+        QVERIFY(!viewer.canSwitchDisplay());
+        view.userInput({Input::Move, 0, 100, 200});
+
+        const auto beforeUnlock = acks.size();
+        event(source, WTS_SESSION_UNLOCK);
+        QTRY_COMPARE(view.frameSize(), QSize(480, 270));
+        QTRY_VERIFY(acks.size() > beforeUnlock);
+        QVERIFY(!viewer.remoteLocked());
+        QCOMPARE(viewer.controlAllowed(), control);
+        QCOMPARE(viewer.canSwitchDisplay(), control);
+        // Each notification must clear the old image synchronously.
+        QCOMPARE(atBoundary, QList<QSize>({QSize(0, 0), QSize(0, 0)}));
+        QVERIFY(sent.isEmpty());
+        view.userInput({Input::Move, 0, 300, 400});
+        // A later frame ACK fences input on the same ordered connection,
+        // including the negative assertion for the read-only grant.
+        QTRY_VERIFY(host.canSendFrame());
+        const auto prior = acks.size();
+        QImage marker(320, 180, QImage::Format_RGB32);
+        marker.fill(Qt::magenta);
+        host.sendFrame(codec::encode(marker));
+        QTRY_COMPARE(view.frameSize(), marker.size());
+        QTRY_VERIFY(acks.size() > prior);
+        QCOMPARE(sent.size(), control ? 1 : 0);
+        if (control) QCOMPARE(sent.first().x, 300);
+        QCOMPARE(view.window(), &viewerWindow);
+        QVERIFY(socket && socket->isEncrypted() && disconnects.isEmpty());
+        QVERIFY(transitions.isEmpty());
+        QCOMPARE(viewer.state(), Session::Viewing);
+        QCOMPARE(host.state(), Session::Sharing);
+    }
+
+    void unlockWaitsForCurrentDesktopAck() {
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.configureVideo(720, 30, 8, 2, false);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow window;
+        DesktopView local;
+        QList<Input> sent;
+        int captures = 0;
+        Bridge bridge(host, local, window, [&](QString &, bool, bool refresh) {
+            // One frame per desktop, independent of how long the test thread takes.
+            if (!refresh) return QImage();
+            QImage image(++captures == 1 ? QSize(640, 360) : QSize(320, 180), QImage::Format_RGB32);
+            image.fill(Qt::cyan);
+            return image;
+        }, [&](const Input &in) { sent.append(in); return true; });
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        QSignalSpy acks(&host, &Session::frameAcknowledged);
+        QSignalSpy received(&host, &Session::inputReceived);
+        const auto frameSize = [&](int i) {
+            return codec::decode(frames.at(i).at(0).toByteArray()).size();
+        };
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(frames.size(), 1);
+        QCOMPARE(frameSize(0), QSize(640, 360));
+
+        // Leave both the previous desktop and the lock notice unacknowledged.
+        event(bridge, WTS_SESSION_LOCK);
+        QTRY_COMPARE(frames.size(), 2);
+        QVERIFY(viewer.remoteLocked());
+        QCOMPARE(frameSize(1), QSize(960, 540));
+        event(bridge, WTS_SESSION_UNLOCK);
+        QTRY_VERIFY(!viewer.remoteLocked());
+        QCOMPARE(acks.size(), 0);
+
+        viewer.frameDecoded(); // previous desktop
+        QTRY_COMPARE(acks.size(), 1);
+        QTRY_COMPARE(frames.size(), 3);
+        QCOMPARE(frameSize(2), QSize(320, 180));
+        viewer.sendInput({Input::KeyDown, 65});
+        viewer.sendInput({Input::Move, 0, 100, 200});
+        QTRY_COMPARE(received.size(), 2);
+        QVERIFY(sent.isEmpty());
+
+        viewer.frameDecoded(); // lock notice
+        QTRY_COMPARE(acks.size(), 2);
+        viewer.sendInput({Input::KeyDown, 66});
+        viewer.sendInput({Input::Move, 0, 300, 400});
+        QTRY_COMPARE(received.size(), 4);
+        QVERIFY(sent.isEmpty());
+
+        viewer.frameDecoded(); // first frame of the current desktop
+        QTRY_COMPARE(acks.size(), 3);
+        QVERIFY(sent.isEmpty());
+        viewer.sendInput({Input::KeyDown, 67});
+        viewer.sendInput({Input::Move, 0, 500, 600});
+        QTRY_COMPARE(received.size(), 6);
+        QCOMPARE(sent.size(), 2);
+        QCOMPARE(sent.at(0).action, Input::KeyDown);
+        QCOMPARE(sent.at(0).code, 67);
+        QCOMPARE(sent.at(1).action, Input::Move);
+        QCOMPARE(sent.at(1).x, 500);
+        QCOMPARE(sent.at(1).y, 600);
     }
 };
 

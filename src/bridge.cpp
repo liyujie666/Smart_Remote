@@ -1,48 +1,41 @@
 #include "bridge.h"
 #include "capture.h"
+#include "console/agent_ipc.h"
 #include "console/console_status.h"
 #include "codec.h"
 #include <QPainter>
 #include "video.h"
 #include "desktopview.h"
+#include "displayqueue.h"
 #include "session.h"
 #include <QCoreApplication>
+#include <QLoggingCategory>
 #include <QQuickWindow>
+#include <algorithm>
+#include <atomic>
 #include <windows.h>
 #include <hidusage.h>
 #include <wtsapi32.h>
 
 namespace {
+Q_LOGGING_CATEGORY(bridgeVideo, "smartremote.video", QtInfoMsg)
+
+// Copy the monotonic timer with each queued job, keeping all session state on
+// the GUI thread. Disabled tracing never reads the clock on the media worker.
+struct MediaTrace {
+    QElapsedTimer timer;
+    qint64 started = 0, captured = 0, done = 0;
+    qint64 us() const { return timer.isValid() ? timer.nsecsElapsed() / 1000 : 0; }
+};
+
 constexpr int StopId = 0x5352;
 
-// Query access only. Never switch desktops or change Windows security settings.
-bool normalDesktop()
-{
-    const auto input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    if (!input) return false;
-    wchar_t name[64] = {};
-    DWORD length = 0;
-    const bool available = GetUserObjectInformationW(input, UOI_NAME, name, sizeof(name), &length)
-                           && _wcsicmp(name, L"Default") == 0;
-    CloseDesktop(input);
-    return available;
-}
-
-bool attachedSession()
-{
-    LPWSTR info = nullptr;
-    DWORD size = 0;
-    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
-                                     WTSConnectState, &info, &size)) return false;
-    const bool active = size >= sizeof(WTS_CONNECTSTATE_CLASS) &&
-                        *reinterpret_cast<WTS_CONNECTSTATE_CLASS *>(info) == WTSActive;
-    WTSFreeMemory(info);
-    return active;
-}
+using sr::console::normalDesktop;
+using sr::console::DesktopAgent;
 
 // A self-contained JPEG works with existing viewers. Never use a cached
 // screenshot of the desktop, even as a background for the lock message.
-QByteArray lockedFrame()
+QByteArray pausedFrame(bool locked)
 {
     QImage frame(960, 540, QImage::Format_RGB32);
     frame.fill(QColor("#101b31"));
@@ -63,9 +56,12 @@ QByteArray lockedFrame()
         painter.setPen(color);
         painter.drawText(QRect(16, top, frame.width() - 32, 52), Qt::AlignCenter, label);
     };
-    text(222, 34, Qt::white, QStringLiteral("Windows 桌面已锁定"), true);
-    text(291, 23, QColor("#c2d2ef"), QStringLiteral("连接已保留，电脑解锁后自动恢复画面和控制"));
-    text(350, 19, QColor("#99b0d3"), QStringLiteral("当前版本需在被控电脑上解锁，请勿在聊天或普通输入栏中填写密码"));
+    text(222, 34, Qt::white, locked ? QStringLiteral("Windows 桌面已锁定") :
+                                    QStringLiteral("桌面共享已暂停"), true);
+    text(291, 23, QColor("#c2d2ef"), locked ?
+         QStringLiteral("请在被控电脑上解锁，连接将自动恢复") :
+         QStringLiteral("连接已保留，确认普通桌面可用后自动恢复"));
+    text(350, 19, QColor("#99b0d3"), QStringLiteral("请勿在聊天或普通输入栏中填写 Windows 密码"));
     painter.end();
     return codec::encode(frame, 540, 86);
 }
@@ -74,12 +70,57 @@ QByteArray lockedFrame()
 class MediaWorker : public QObject {
 public:
     Bridge::Grab grab;
-    QByteArray protectedFrame;
+    QByteArray lockedFrame, pausedFrame;
     std::unique_ptr<DesktopCapture> source;
+    std::unique_ptr<DesktopAgent> agent;
+    void resetCapture()
+    {
+        agent.reset();
+        source.reset();
+        lastHeight = 0;
+        lastDisplayLimit = {};
+        idle.invalidate();
+        encoder.reset();
+    }
+    QElapsedTimer idle;
+    std::atomic<quint64> inputEpoch{0};
+    qint64 nextRefinement = 0;
+    int unchanged = 0;
+    QByteArray encode(const QImage &frame, const codec::VideoSettings &settings,
+                      bool verifiedUnchanged, bool mayRefine, quint64 epoch)
+    {
+        if (!frame.isNull()) {
+            const bool moving = idle.isValid() && idle.elapsed() < 220;
+            const bool initial = !idle.isValid();
+            auto bytes = encoder.encode(frame, settings);
+            unchanged = 0;
+            // Isolated tiny changes (blinking caret, clock) must not restart
+            // a new burst on each tick. A new page or motion can rearm it.
+            nextRefinement = initial || moving || bytes.size() >= 8192 ? 260 : -1;
+            idle.start();
+            return bytes;
+        }
+        if (!verifiedUnchanged) nextRefinement = -1;
+        if (!idle.isValid() || nextRefinement < 0) return {};
+        const auto ms = idle.elapsed();
+        if (ms > 4000) {
+            nextRefinement = -1;
+            return {};
+        }
+        if (++unchanged < 2 || !mayRefine || ms < nextRefinement || inputEpoch.load() != epoch) return {};
+        auto bytes = encoder.refine(settings);
+        if (bytes.isEmpty()) nextRefinement = -1;
+        else nextRefinement = ms + std::max<qint64>(85, 16 * bytes.size() / settings.bitrateKbps);
+        return bytes;
+    }
     QSize lastDisplayLimit;
     int lastHeight = 0;
     codec::VideoEncoder encoder;
     codec::VideoDecoder decoder;
+    const bool coalesce = qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_COALESCE") != 1;
+    std::atomic<quint64> latestReceived{0};
+    QElapsedTimer displayClock;
+    codec::DisplayQueue display;
 };
 
 Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window)
@@ -105,7 +146,12 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         connect(&m_precision, &QWinEventNotifier::activated, this, &Bridge::capture);
     }
     connect(&session, &Session::frameAcknowledged, this, [this] {
-        if (m_resumeAfterAcks > 0) --m_resumeAfterAcks;
+        // A separate input path may overtake a frame ACK. Discard datagrams
+        // from the old layout before accepting actions on the new desktop.
+        if (m_resumeAfterAcks > 0 && !--m_resumeAfterAcks && m_session.m_control.active()) {
+            m_input.release();
+            if (!m_session.renewControl()) return;
+        }
         if (m_waitingForSlot && m_session.canSendFrame()) {
             m_schedule.stop();
             capture();
@@ -127,11 +173,17 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     });
     connect(&session, &Session::remoteLockChanged, this, [this] {
         ++m_viewRevision;
+        // Fence queued display tickets without losing H.264 references.
+        QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->display = {}; });
         m_view.resetInput();
         m_view.present({});
     });
     connect(&session, &Session::desktopModeRequested, this, [this](QSize pixels) { switchDesktop(pixels); });
     connect(&session, &Session::frameReceived, this, &Bridge::decode);
+    connect(&m_view, &DesktopView::displayFailed, this, [this] {
+        if (m_session.state() == Session::Viewing)
+            m_session.finish(tr("无法显示远程画面，已断开。"));
+    });
     connect(&session, &Session::audioChanged, this, [this] {
         const auto mode = m_session.desktopLocked() || m_session.remoteLocked() ||
             !m_session.audioAllowed() ? AudioEngine::Off :
@@ -152,6 +204,13 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         if (inputReady() && !m_input.apply(event)) m_session.inputBlocked();
     };
     connect(&session, &Session::inputReceived, this, forwardInput);
+    const auto deferRefinement = [this] {
+        ++m_worker->inputEpoch; // Also cancel a refinement waiting for grab/IPC.
+        if (m_clock.isValid()) m_refineAfter = m_clock.elapsed() + 300;
+    };
+    connect(&session, &Session::inputReceived, this, deferRefinement);
+    connect(&session, &Session::filePanelInput, this, deferRefinement);
+    connect(&session, &Session::textReceived, this, deferRefinement);
     connect(&session, &Session::textReceived, this, [this](const QString &text) {
         if (inputReady() && !m_input.applyText(text)) m_session.inputBlocked();
     });
@@ -169,6 +228,7 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     });
     ProcessIdToSessionId(GetCurrentProcessId(), &m_sessionId);
     if (!m_worker->grab) {
+        m_physical = WTSGetActiveConsoleSessionId() == m_sessionId;
         QCoreApplication::instance()->installNativeEventFilter(this);
         m_watchLock = WTSRegisterSessionNotification(reinterpret_cast<HWND>(m_window.winId()),
                                                      NOTIFY_FOR_THIS_SESSION);
@@ -199,20 +259,29 @@ Bridge::~Bridge()
 void Bridge::refreshDesktopAccess()
 {
     using sr::console::State;
-    const State state = sr::console::readState();
-    const bool offline = m_suspended || m_detached || !attachedSession() ||
-                         state == State::Disconnected;
-    const bool waiting = state != State::Absent && state != State::Unlocked;
-    m_session.desktopState(offline || waiting || m_lockNotified || !normalDesktop(), offline);
+    using sr::console::Desktop;
+    const auto observation = sr::console::observeSession(m_sessionId);
+    const auto desktop = observation.desktop(m_lockNotified, normalDesktop(), m_physical);
+    m_physical = observation.physical;
+    const sr::console::Binding next{observation.instance, observation.boundary, m_sessionId};
+    // An old connection cannot cross a service restart or a console change.
+    const bool interrupted = m_binding.interruptedBy(next) && m_session.state() != Session::Idle;
+    m_binding = next;
+    const bool offline = m_suspended || m_detached || desktop == Desktop::Disconnected || interrupted;
+    m_confirmedLock = !offline && desktop == Desktop::Locked;
+    m_session.desktopState(desktop != Desktop::Normal, offline);
     QString message;
-    switch (state) {
-    case State::Absent: message = QStringLiteral("未安装，使用应用内锁屏检测"); break;
-    case State::Unavailable: message = QStringLiteral("服务不可用，暂停共享。请启动服务或卸载此组件"); break;
-    case State::Unknown: message = QStringLiteral("等待核实控制台状态，已暂停共享"); break;
-    case State::Disconnected: message = QStringLiteral("当前会话不在本机控制台，已暂停共享"); break;
-    case State::Locked: message = QStringLiteral("检测到锁屏"); break;
-    case State::Unlocked: message = QStringLiteral("运行中"); break;
-    }
+    if (interrupted) message = QStringLiteral("控制台会话或状态服务已变更，原连接已结束");
+    else if (offline) message = QStringLiteral("会话已断开或挂起，已停止共享");
+    else if (observation.monitor == State::Unavailable)
+        message = QStringLiteral("服务不可用，暂停共享。请启动服务或卸载此组件");
+    else if (desktop == Desktop::Unverified) message = QStringLiteral("等待核实控制台状态，已暂停共享");
+    else if (desktop == Desktop::Protected) message = QStringLiteral("普通桌面暂不可用，已暂停共享");
+    else if (m_confirmedLock) message = QStringLiteral("检测到控制台锁屏");
+    else if (observation.monitor == State::Absent) message = QStringLiteral("未安装，使用应用内锁屏检测");
+    else if (m_binding.valid() && !m_session.elevated())
+        message = QStringLiteral("运行中，普通桌面共享使用独立采集代理");
+    else message = QStringLiteral("运行中");
     if (m_window.property("consoleStatus").toString() != message)
         m_window.setProperty("consoleStatus", message);
 }
@@ -220,6 +289,7 @@ void Bridge::refreshDesktopAccess()
 bool Bridge::inputReady()
 {
     return !m_session.desktopLocked() && !m_switching && !m_resumeAfterAcks &&
+           (!m_binding.valid() || m_sessionId == WTSGetActiveConsoleSessionId()) &&
            (m_worker->grab || normalDesktop());
 }
 
@@ -260,15 +330,21 @@ bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *resul
         switch (msg->wParam) {
         case WTS_SESSION_LOCK:
             m_lockNotified = true;
+            m_confirmedLock = m_worker->grab && !m_detached && !m_suspended;
             m_session.desktopState(true, m_detached || m_suspended);
+            if (!m_worker->grab) refreshDesktopAccess();
             break;
-        case WTS_CONSOLE_DISCONNECT: case WTS_REMOTE_DISCONNECT: case WTS_SESSION_LOGOFF:
+        case WTS_CONSOLE_DISCONNECT: case WTS_REMOTE_CONNECT:
+        case WTS_REMOTE_DISCONNECT: case WTS_SESSION_LOGOFF:
             m_detached = true;
+            m_confirmedLock = false;
             m_session.desktopState(true, true);
             break;
-        case WTS_SESSION_UNLOCK: case WTS_CONSOLE_CONNECT: case WTS_REMOTE_CONNECT:
-            m_detached = m_lockNotified = false;
-            if (m_worker->grab) m_session.desktopState(false, m_suspended);
+        case WTS_SESSION_UNLOCK: case WTS_CONSOLE_CONNECT:
+            // An unlock notification cannot reattach a disconnected console.
+            if (msg->wParam == WTS_CONSOLE_CONNECT) m_detached = false;
+            m_lockNotified = m_confirmedLock = false;
+            if (m_worker->grab) m_session.desktopState(false, m_suspended || m_detached);
             else refreshDesktopAccess();
             break;
         }
@@ -290,6 +366,8 @@ void Bridge::changed()
 {
     // Work completing after disconnect must never enter a new session.
     ++m_generation;
+    m_session.resetVideoContent();
+    m_refineAfter = 0;
     m_switching = false;
     m_resumeAfterAcks = 0;
     m_captureGraceUntil = 0;
@@ -308,16 +386,16 @@ void Bridge::changed()
     m_view.present({});
     m_window.setProperty("captureBackend", QString());
     QMetaObject::invokeMethod(m_worker, [worker = m_worker] {
-        worker->source.reset();
-        worker->lastHeight = 0;
-        worker->lastDisplayLimit = {};
-        worker->encoder.reset();
+        worker->resetCapture();
+        worker->display = {};
         worker->decoder.reset();
     });
     const auto hwnd = reinterpret_cast<HWND>(m_window.winId());
     if (m_hotkey) UnregisterHotKey(hwnd, StopId);
     m_hotkey = false;
     if (m_session.state() == Session::Sharing) {
+        if (m_binding.valid() && !m_session.elevated() && !m_session.desktopLocked())
+            m_resumeAfterAcks = m_session.m_host.stream().pendingCount() + 1;
         if (!m_session.desktopLocked() && m_display && m_session.canSwitchDisplay()) {
             m_session.reportDesktopMode({}, m_display->currentPixels(), true);
             if (m_session.state() != Session::Sharing) return;
@@ -368,11 +446,10 @@ void Bridge::switchDesktop(QSize pixels, int retries)
     // Drain any in-flight encode before releasing DXGI. A late completion must
     // never change the display after disconnect or in another session.
     QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, pixels, retries] {
-        m_worker->source.reset();
-        m_worker->lastHeight = 0;
-        m_worker->encoder.reset();
+        m_worker->resetCapture();
         QMetaObject::invokeMethod(this, [this, generation, pixels, retries] {
             if (generation != m_generation) return;
+            m_session.resetVideoContent();
             QString error;
             const bool ok = m_display->apply(pixels, error);
             if (generation != m_generation) {
@@ -420,10 +497,16 @@ void Bridge::capture()
 {
     if (m_busy || m_switching || m_session.state() != Session::Sharing) return;
     if (!m_session.canSendFrame()) {
-        m_waitingForSlot = true;
         // ACKs can wake us early. Avoid polling every 8 ms through a known
         // JPEG or large H.264 frame pacing interval.
         const int wait = m_session.m_host.stream().pacingWait(m_session.m_clock.elapsed());
+        if (!m_waitingForSlot) {
+            qCDebug(bridgeVideo).nospace() << "defer seq=" << m_session.m_sentFrame + 1
+                << " pending=" << m_session.m_host.stream().pendingCount()
+                << " queued_bytes=" << m_session.queuedBytes() << " pacing_ms=" << wait
+                << " audio_pending=" << m_session.m_pendingAudio.size();
+        }
+        m_waitingForSlot = true;
         m_schedule.start(wait > 0 ? wait : 8);
         return;
     }
@@ -434,16 +517,28 @@ void Bridge::capture()
     const bool includePointer = !m_session.controlAllowed();
     const auto now = m_clock.nsecsElapsed();
     const bool locked = m_session.desktopLocked();
+    // Normal capture always takes priority. An optional picture can only
+    // start with an empty video window and no queued traffic or mode change.
+    const bool mayRefine = m_refine && !locked && !m_resumeAfterAcks &&
+        !m_session.m_displayTimer.isActive() && !m_session.m_modeTimer.isActive() &&
+        now / 1000000 >= m_refineAfter && !m_session.m_host.stream().pendingCount() &&
+        m_session.m_pendingAudio.isEmpty() && !m_session.queuedBytes();
     const auto period = locked ? 2000000000LL : 1000000000LL / settings.fps;
     // Absolute deadlines preserve fractional frame periods (e.g. 16.67 ms).
     // Never enqueue multiple grabs to catch up after a slow encode.
     if (now - m_deadline >= period) m_deadline = now;
     m_deadline += period;
     m_busy = true;
-    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, settings, includePointer, locked] {
+    const bool isolated = m_binding.valid() && !m_session.elevated();
+    MediaTrace trace;
+    if (bridgeVideo().isDebugEnabled()) trace.timer.start();
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, settings, includePointer,
+                                        locked, confirmed = m_confirmedLock, isolated, binding = m_binding,
+                                        trace, mayRefine, epoch = m_worker->inputEpoch.load()]() mutable {
         if (locked) {
-            if (m_worker->protectedFrame.isEmpty()) m_worker->protectedFrame = lockedFrame();
-            QMetaObject::invokeMethod(this, [this, generation, packet = m_worker->protectedFrame] {
+            auto &notice = confirmed ? m_worker->lockedFrame : m_worker->pausedFrame;
+            if (notice.isEmpty()) notice = pausedFrame(confirmed);
+            QMetaObject::invokeMethod(this, [this, generation, packet = notice] {
                 if (generation != m_generation || !m_session.desktopLocked()) return;
                 m_busy = false;
                 if (packet.isEmpty()) return m_session.finish(tr("无法生成锁屏提示画面。"));
@@ -452,31 +547,80 @@ void Bridge::capture()
             });
             return;
         }
+        trace.started = trace.us();
+        QElapsedTimer grabbing;
+        grabbing.start();
         QString error;
         QString backend;
+        auto result = DesktopAgent::Result::Unchanged;
+        bool captured = false;
         QImage frame;
         const bool refresh = settings.displayLimit != m_worker->lastDisplayLimit
             || settings.height != m_worker->lastHeight;
         if (m_worker->grab) {
             frame = m_worker->grab(error, includePointer, refresh);
+            captured = true;
+        } else if (isolated) {
+            if (!m_worker->agent) m_worker->agent = std::make_unique<DesktopAgent>(binding);
+            auto delivery = m_worker->agent->grab(includePointer, refresh);
+            result = delivery.result;
+            captured = result == DesktopAgent::Result::Image || result == DesktopAgent::Result::Unchanged;
+            frame = std::move(delivery.image);
+            backend = std::move(delivery.backend);
+            if (result == DesktopAgent::Result::Failed)
+                error = QStringLiteral("独立桌面采集代理不可用，请检查客户端是否完整。");
         } else if (normalDesktop()) {
-            if (!m_worker->source) m_worker->source = std::make_unique<DesktopCapture>();
+            if (!m_worker->source)
+                m_worker->source = std::make_unique<DesktopCapture>(DesktopCapture::Output::BorrowMapped);
             frame = m_worker->source->grab(error, includePointer, refresh);
+            captured = true;
             backend = m_worker->source->backend() == DesktopCapture::Backend::Dxgi ?
                 QStringLiteral("DXGI") : QStringLiteral("GDI");
         }
-        if (!frame.isNull()) {
+        // Never remove an encoded picture from a prediction chain. If a
+        // slow grab straddled an input, replace it *before* encoding. Also
+        // expire an abnormally old grab even without an input. A forced
+        // refresh bypasses DXGI's unchanged result and is never discarded,
+        // so a final static update survives and slow sources cannot starve.
+        const auto age = grabbing.elapsed();
+        const int budget = std::clamp(1000 / settings.fps, 12, 66);
+        const bool superseded = m_worker->inputEpoch.load() != epoch;
+        const bool expired = !refresh && !frame.isNull() && captured && error.isEmpty()
+            && ((superseded && age >= budget) || age >= std::max(80, 2 * budget));
+        if (expired) {
+            m_worker->lastHeight = 0;
+            m_worker->nextRefinement = -1;
+            frame = {};
+        } else if (!frame.isNull()) {
             m_worker->lastDisplayLimit = settings.displayLimit;
             m_worker->lastHeight = settings.height;
         }
-        const auto packet = m_worker->encoder.encode(frame, settings);
+        trace.captured = trace.us();
+        const auto packet = expired ? QByteArray{} :
+            m_worker->encode(frame, settings, captured && !refresh && error.isEmpty(), mayRefine, epoch);
+        const bool refinement = frame.isNull() && !packet.isEmpty();
+        trace.done = trace.us();
         const auto codec = m_worker->encoder.backend();
+        const bool text = m_worker->encoder.textDesktop();
         if (!frame.isNull() && packet.isEmpty()) error = tr("画面编码失败，请检查视频组件。");
-        QMetaObject::invokeMethod(this, [this, generation, packet, error, backend, codec] {
+        QMetaObject::invokeMethod(this, [this, generation, packet, error, backend, codec, result, binding, trace, refinement, text, expired] {
             if (generation != m_generation) return;
             m_busy = false;
-            if (!m_worker->grab && !normalDesktop()) {
+            // Encoding may finish after the console moves but before the WTS
+            // notification is dispatched. Never forward that pending frame.
+            if (result == DesktopAgent::Result::Detached ||
+                !binding.canDeliverTo(m_binding, WTSGetActiveConsoleSessionId())) {
+                m_session.desktopState(true, true);
+                return;
+            }
+            if (result == DesktopAgent::Result::Paused || (!m_worker->grab && !normalDesktop())) {
+                m_confirmedLock = false;
                 m_session.desktopState(true, m_detached || m_suspended);
+                return;
+            }
+            if (expired) {
+                m_deadline = m_clock.nsecsElapsed();
+                scheduleCapture();
                 return;
             }
             if (!backend.isEmpty() && m_window.property("captureBackend").toString() != backend)
@@ -484,10 +628,9 @@ void Bridge::capture()
             if (!error.isEmpty()) {
                 if (m_switching) return;
                 if (m_clock.elapsed() < m_captureGraceUntil) {
+                    m_session.resetVideoContent();
                     QMetaObject::invokeMethod(m_worker, [worker = m_worker] {
-                        worker->source.reset();
-                        worker->encoder.reset();
-                        worker->lastHeight = 0;
+                        worker->resetCapture();
                     });
                     m_schedule.start(150);
                     return;
@@ -497,7 +640,11 @@ void Bridge::capture()
             if (!packet.isEmpty()) {
                 m_captureGraceUntil = 0;
                 m_session.setBackend(codec);
-                m_session.deliverEncoded(packet);
+                if (!refinement) m_session.m_textDesktop = text;
+                qCDebug(bridgeVideo).nospace() << "capture seq=" << m_session.m_sentFrame + 1
+                    << " worker_wait_us=" << trace.started << " grab_us=" << trace.captured - trace.started
+                    << " encode_us=" << trace.done - trace.captured << " return_us=" << trace.us() - trace.done;
+                m_session.deliverEncoded(packet, refinement);
             }
             if (generation == m_generation) scheduleCapture();
         });
@@ -507,21 +654,46 @@ void Bridge::capture()
 void Bridge::decode(const QByteArray &packet)
 {
     const auto hardware = m_session.videoSettings().hardware;
+    const bool gpu = hardware && m_view.gpuDevice();
     const auto frame = m_session.m_viewer.latestFrame();
     const auto revision = m_viewRevision;
-    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware, frame, revision] {
-        const auto image = m_worker->decoder.decode(packet, hardware);
-        const auto codec = m_worker->decoder.backend();
-        QMetaObject::invokeMethod(this, [this, generation, image, codec, frame, revision] {
+    // Frame IDs are monotonic across sessions. This hint alone can never
+    // discard a reference picture or cross the generation/revision fences.
+    m_worker->latestReceived.store(frame, std::memory_order_relaxed);
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware, gpu, frame, revision,
+                                        trace = MediaTrace{m_session.m_traceReceived}]() mutable {
+        trace.started = trace.us();
+        auto &worker = *m_worker;
+        if (!worker.displayClock.isValid()) worker.displayClock.start();
+        const bool behind = worker.coalesce && worker.latestReceived.load(std::memory_order_relaxed) > frame;
+        const auto skip = worker.display.skipSize(behind, worker.displayClock.elapsed());
+        codec::DisplayFrame image;
+        const bool ok = worker.decoder.decodeQueued(packet, gpu, hardware, skip, image);
+        const bool converted = !image.isNull();
+        auto ticket = ok && worker.coalesce
+            ? worker.display.complete(std::move(image), worker.displayClock.elapsed())
+            : codec::DisplayQueue::Ticket{std::move(image), {}};
+        trace.done = trace.us();
+        const auto backend = worker.decoder.backend();
+        QMetaObject::invokeMethod(this, [this, generation, ticket = std::move(ticket), ok, converted,
+                                         backend, frame, revision, trace] {
             if (generation != m_generation) return;
-            if (image.isNull()) {
+            const auto image = ticket.claim();
+            qCDebug(bridgeVideo).nospace() << "decode seq=" << frame
+                << " worker_wait_us=" << trace.started << " decode_us=" << trace.done - trace.started
+                << " rx_to_decode_us=" << trace.done << " return_us=" << trace.us() - trace.done
+                << " ok=" << ok << " current=" << (revision == m_viewRevision)
+                << " converted=" << converted << " ready=" << !image.isNull();
+            if (!ok) {
                 m_session.finish(tr("收到无法解码的画面，已断开。"));
                 return;
             }
-            m_session.setBackend(codec);
+            m_session.setBackend(backend);
+            if (generation != m_generation) return;
             // A quick lock/unlock can cross two boundaries during one decode.
             // Retire that frame in order, but never put it back on the screen.
-            if (revision == m_viewRevision) m_view.present(image);
+            if (revision == m_viewRevision && !image.isNull())
+                m_view.presentFrame(image, frame, trace.timer);
             m_session.completeFrame(frame);
         });
     });

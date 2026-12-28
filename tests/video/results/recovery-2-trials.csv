@@ -1,0 +1,7 @@
+version,offset,start_kbps,first_raise_s,first_full_s,first_two_55fps_s,recovery_cuts,end_kbps,first10_fps,recovered_fps,weak_changes,weak_gaps
+before,0,2200,2,9,6,0,12000,45.5,51.94,1,0
+before,23,2200,6,12,10,0,12000,35.4,46.28,1,2
+before,46,2200,4,10,8,0,12000,40,48.89,1,2
+after,0,2100,1,6,4,0,12000,49.9,54.39,1,1
+after,23,2200,2,6,5,0,12000,49.5,54.17,1,2
+after,46,1800,1,5,4,0,12000,50.6,54.78,1,2

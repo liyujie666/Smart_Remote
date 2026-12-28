@@ -136,11 +136,20 @@ private slots:
         QCOMPARE(frames.first().first().toByteArray(), frame);
         QCOMPARE(sound.count(), 1);
         QVERIFY(!host.canSendFrame());
+        // A drained loopback socket does not mean that the viewer decoded
+        // this frame. During a prolonged lack of feedback, do not enqueue
+        // stale sound. Resume on the next valid ACK without renegotiating.
+        viewer.setMuted(false);
+        QTest::qWait(550);
+        pcm.fill(2345);
+        const auto stale = audio::encode(pcm);
+        QVERIFY(stale != packet);
+        host.sendAudio(stale);
         viewer.frameDecoded();
         QTRY_VERIFY(host.canSendFrame());
-        viewer.setMuted(false);
         host.sendAudio(packet);
         QTRY_COMPARE(sound.count(), 2);
+        QCOMPARE(sound.last().first().toByteArray(), packet);
 
         // Block the local write queue and revoke while audio is deferred.
         // The following frame acts as a barrier for the audio-stop message.
@@ -468,7 +477,7 @@ private slots:
         Session session(endpoints, 0);
         QSignalSpy changes(&session, &Session::profileChanged);
         session.configureVideo(1440, 240, 100, 0, true);
-        const codec::VideoSettings target{1440, 240, 100000, true, false};
+        const codec::VideoSettings target{1440, 240, 100000, true, false, {}, false, true};
         QVERIFY(session.videoSettings() == target);
         session.configureVideo(900, 60, 12, 1, false);
         for (const int fps : {14, 241}) session.configureVideo(720, fps, 12, 1, false);
@@ -481,8 +490,10 @@ private slots:
         QCOMPARE(session.codecMode(), 1);
         QCOMPARE(session.targetMbps(), 1);
         QVERIFY(!session.adaptive());
+        QVERIFY(!session.videoSettings().adaptive);
         session.configureVideo(1080, 120, 20, 2, true);
         QVERIFY(session.videoSettings().jpegOnly);
+        QVERIFY(session.videoSettings().adaptive);
         session.host(loop);
         QCOMPARE(session.state(), Session::Listening);
         session.configureVideo(1440, 60, 25, 0, true);

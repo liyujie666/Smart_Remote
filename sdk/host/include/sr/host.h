@@ -55,7 +55,8 @@ public:
     bool configure(session::VideoSettings settings, bool adaptive);
     bool canSendFrame(std::int64_t now, std::int64_t queued, bool audioPending) const;
     // After admission a reference frame must be sent or the session ended.
-    bool encoded(std::int64_t now, wire::Bytes frame);
+    // Refinement is local accounting metadata. The wire ACK stays unchanged.
+    bool encoded(std::int64_t now, wire::Bytes frame, bool refinement = false);
     void sample(std::int64_t now, std::int64_t queued, std::int64_t elapsed);
 
 private:

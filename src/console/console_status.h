@@ -32,20 +32,49 @@ struct Snapshot {
 // never needs a writable view (including for the atomic counter).
 struct Shared {
     volatile LONG sequence;
+    DWORD extension; // Zero-filled alignment padding in the original x64 page.
     Snapshot value;
 };
 
-inline bool load(const Shared *page, Snapshot &value)
+// The prefix stays readable by the original monitor clients. An extension
+// is only valid when read under the same sequence number as that prefix.
+inline constexpr DWORD ContinuityVersion = 1;
+struct Continuity {
+    ULONGLONG instance;
+    ULONGLONG boundary;
+};
+struct Extended {
+    Shared prefix;
+    Continuity continuity;
+};
+static_assert(offsetof(Shared, value) == 8 && sizeof(Shared) == 32);
+static_assert(offsetof(Extended, continuity) == sizeof(Shared));
+
+inline bool load(const Shared *page, Snapshot &value,
+                 Continuity &continuity, const Continuity *tail)
 {
     for (int i = 0; i < 4; ++i) {
         const LONG seq = page->sequence;
         if (seq == 0 || (seq & 1)) continue;
         MemoryBarrier();
-        value = page->value;
+        const auto version = page->extension;
+        const Snapshot sample = page->value;
+        const Continuity stamp = version && tail ? *tail : Continuity{};
         MemoryBarrier();
-        if (seq == page->sequence) return true;
+        if (seq != page->sequence) continue;
+        if (version && (version != ContinuityVersion || !stamp.instance || !stamp.boundary))
+            return false; // No downgrade for a truncated or malformed extension.
+        value = sample;
+        continuity = stamp;
+        return true;
     }
     return false;
+}
+
+inline bool load(const Shared *page, Snapshot &value)
+{
+    Continuity ignored{};
+    return load(page, value, ignored, nullptr);
 }
 
 inline std::wstring name(DWORD pid)
@@ -119,6 +148,28 @@ inline State observedState(DWORD session, DWORD eventSession, DWORD event, State
     }
 }
 
+// A disconnect can be delivered after the OS has already moved the console.
+// Track both the most recently sampled session and its current replacement.
+inline bool breaksContinuity(DWORD event, DWORD session, DWORD sampled, DWORD active)
+{
+    if (!session || session == NoConsole || (session != sampled && session != active))
+        return false;
+    switch (event) {
+    case WTS_CONSOLE_CONNECT: case WTS_CONSOLE_DISCONNECT:
+    case WTS_REMOTE_CONNECT: case WTS_REMOTE_DISCONNECT:
+    case WTS_SESSION_LOGON: case WTS_SESSION_LOGOFF:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline bool breaksPowerContinuity(DWORD event)
+{
+    // A resume is also a boundary if no suspend was delivered to this service.
+    return event == PBT_APMSUSPEND || event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND;
+}
+
 inline State validate(const Snapshot &value, DWORD pid, ULONGLONG now,
                       DWORD ownSession, DWORD activeSession)
 {
@@ -151,27 +202,33 @@ inline DWORD runningPid(SC_HANDLE service)
     return status.dwProcessId;
 }
 
-inline bool readSnapshot(DWORD pid, Snapshot &value)
+inline bool readSnapshot(DWORD pid, Snapshot &value, Continuity &stamp)
 {
     const HANDLE mapping = OpenFileMappingW(FILE_MAP_READ | READ_CONTROL, FALSE, name(pid).c_str());
     if (!mapping) return false;
     bool ok = false;
     if (ownedByLocalService(mapping)) {
-        const auto *page = static_cast<const Shared *>(MapViewOfFile(mapping, FILE_MAP_READ,
-                                                                     0, 0, sizeof(Shared)));
+        const auto *page = static_cast<const Extended *>(MapViewOfFile(mapping, FILE_MAP_READ,
+                                                                       0, 0, sizeof(Extended)));
         if (page) {
-            ok = load(page, value);
+            ok = load(&page->prefix, value, stamp, &page->continuity);
             UnmapViewOfFile(page);
+        } else {
+            const auto *legacy = static_cast<const Shared *>(MapViewOfFile(mapping, FILE_MAP_READ,
+                                                                            0, 0, sizeof(Shared)));
+            if (legacy) {
+                ok = load(legacy, value, stamp, nullptr);
+                UnmapViewOfFile(legacy);
+            }
         }
     }
     CloseHandle(mapping);
     return ok;
 }
-} // namespace detail
 
-// Intended for the periodic desktop monitor, never the input or video hot path.
-inline State readState()
+inline State readMonitor(DWORD own, Continuity &continuity)
 {
+    continuity = {};
     SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!manager) return State::Unavailable;
     SC_HANDLE service = OpenServiceW(manager, ServiceName, SERVICE_QUERY_STATUS);
@@ -179,25 +236,73 @@ inline State readState()
     CloseServiceHandle(manager);
     if (!service) return error == ERROR_SERVICE_DOES_NOT_EXIST ? State::Absent : State::Unavailable;
 
-    const DWORD pid = detail::runningPid(service);
-    detail::Snapshot value{};
-    DWORD own = 0;
+    const DWORD pid = runningPid(service);
+    Snapshot value{};
+    Continuity stamp{};
     State result = State::Unavailable;
-    if (pid && ProcessIdToSessionId(GetCurrentProcessId(), &own)) {
+    if (pid) {
         if (!own || own != WTSGetActiveConsoleSessionId()) {
             result = State::Disconnected;
-        } else {
-            // WTS may block across a console switch. Recheck session binding
-            // and freshness only after the potentially slow query completes.
-            const auto local = detail::query(own);
-            if (detail::readSnapshot(pid, value) && pid == detail::runningPid(service)) {
-                const auto observed = detail::validate(value, pid, GetTickCount64(), own,
-                                                       WTSGetActiveConsoleSessionId());
-                result = detail::combine(observed, local);
-            }
+        } else if (readSnapshot(pid, value, stamp) && pid == runningPid(service)) {
+            result = validate(value, pid, GetTickCount64(), own, WTSGetActiveConsoleSessionId());
+            if (result == State::Unknown || result == State::Locked || result == State::Unlocked)
+                continuity = stamp;
         }
     }
     CloseServiceHandle(service);
     return result;
+}
+} // namespace detail
+
+// The protocol has a single "paused" bit. A non-Default input desktop
+// (including UAC), an unavailable monitor and a WTS lock are distinct locally.
+// These observations never grant access to a Windows sign-in surface.
+enum class Desktop { Normal, Locked, Protected, Unverified, Disconnected };
+
+struct Observation {
+    State wts;
+    State monitor;
+    bool physical;
+    ULONGLONG instance = 0; // Both zero for absent, invalid or original V1 monitors.
+    ULONGLONG boundary = 0;
+
+    Desktop desktop(bool lockNotified, bool defaultDesktop, bool previouslyPhysical) const
+    {
+        // An already active RDP desktop can still use the portable client.
+        // Never carry a live connection between RDP and the physical console,
+        // even if Windows missed a notification between consecutive polls.
+        if (physical != previouslyPhysical || wts == State::Disconnected ||
+            monitor == State::Disconnected)
+            return Desktop::Disconnected;
+        if (wts != State::Locked && wts != State::Unlocked)
+            return Desktop::Unverified;
+        if (wts == State::Locked) {
+            const bool supported = monitor == State::Absent || monitor == State::Locked;
+            return physical && supported ? Desktop::Locked : Desktop::Unverified;
+        }
+        // A running LocalService may not be able to query a user's WTS flags.
+        // Preserve that fallback only for a current, validated snapshot.
+        if (monitor != State::Absent && detail::combine(monitor, wts) != State::Unlocked)
+            return Desktop::Unverified;
+        if (lockNotified) return Desktop::Unverified;
+        return defaultDesktop ? Desktop::Normal : Desktop::Protected;
+    }
+};
+
+// Intended for the periodic desktop monitor, never the input or video hot path.
+inline Observation observeSession(DWORD own)
+{
+    if (!own || own == detail::NoConsole)
+        return {State::Disconnected, State::Unknown, false};
+    const auto before = WTSGetActiveConsoleSessionId();
+    const State local = detail::query(own);
+    detail::Continuity stamp{};
+    const State monitor = detail::readMonitor(own, stamp);
+    // WTS calls can block across a switch. Do not retain a grant if the
+    // session moved on or off the physical console while we were sampling.
+    const auto after = WTSGetActiveConsoleSessionId();
+    if (after == detail::NoConsole || (before != after && (before == own || after == own)))
+        return {State::Disconnected, monitor, after == own};
+    return {local, monitor, after == own, stamp.instance, stamp.boundary};
 }
 } // namespace sr::console
