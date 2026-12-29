@@ -16,6 +16,7 @@ struct DesktopCapture::Impl {
     HBITMAP bitmap = nullptr;
     HGDIOBJ previous = nullptr;
     void *pixels = nullptr;
+    ULONGLONG lastDibUse = 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGIOutputDuplication> duplication;
@@ -29,6 +30,23 @@ struct DesktopCapture::Impl {
     Impl()
     {
         if (width < 1 || height < 1 || qint64(width) * height > 64 * 1024 * 1024) return;
+        initDxgi();
+        if (!duplication) {
+            releaseDxgi();
+            ensureDib();
+        }
+    }
+
+    ~Impl()
+    {
+        releaseDxgi();
+        releaseDib();
+    }
+
+    bool ensureDib()
+    {
+        lastDibUse = GetTickCount64();
+        if (pixels) return true;
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth = width;
@@ -37,19 +55,32 @@ struct DesktopCapture::Impl {
         info.bmiHeader.biBitCount = 32;
         info.bmiHeader.biCompression = BI_RGB;
         memory = CreateCompatibleDC(nullptr);
-        if (!memory) return;
+        if (!memory) return false;
         bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
-        if (!bitmap) return;
-        previous = SelectObject(memory, bitmap);
-        initDxgi();
+        if (bitmap && pixels) previous = SelectObject(memory, bitmap);
+        if (previous) return true;
+        releaseDib();
+        return false;
     }
 
-    ~Impl()
+    void releaseDib()
     {
-        unmap();
         if (previous) SelectObject(memory, previous);
         if (bitmap) DeleteObject(bitmap);
         if (memory) DeleteDC(memory);
+        previous = nullptr;
+        bitmap = nullptr;
+        memory = nullptr;
+        pixels = nullptr;
+    }
+
+    void releaseDxgi()
+    {
+        unmap();
+        duplication.Reset();
+        staging.Reset();
+        context.Reset();
+        device.Reset();
     }
 
     void initDxgi()
@@ -74,18 +105,7 @@ struct DesktopCapture::Impl {
                     FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                         D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                         &device, nullptr, &context))) return;
-                if (FAILED(out1->DuplicateOutput(device.Get(), &duplication))) return;
-                D3D11_TEXTURE2D_DESC texture{};
-                texture.Width = UINT(width);
-                texture.Height = UINT(height);
-                texture.MipLevels = 1;
-                texture.ArraySize = 1;
-                texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                texture.SampleDesc.Count = 1;
-                texture.Usage = D3D11_USAGE_STAGING;
-                texture.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                if (FAILED(device->CreateTexture2D(&texture, nullptr, &staging)))
-                    duplication.Reset();
+                if (FAILED(out1->DuplicateOutput(device.Get(), &duplication))) duplication.Reset();
                 return;
             }
         }
@@ -119,6 +139,20 @@ struct DesktopCapture::Impl {
         texture->GetDesc(&desc);
         if (int(desc.Width) != width || int(desc.Height) != height
             || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return E_FAIL;
+        // An embedded pointer can force GDI recapture on every frame.
+        // Allocate the readback surface only once DXGI pixels are usable.
+        if (!staging) {
+            D3D11_TEXTURE2D_DESC target{};
+            target.Width = desc.Width;
+            target.Height = desc.Height;
+            target.MipLevels = 1;
+            target.ArraySize = 1;
+            target.Format = desc.Format;
+            target.SampleDesc.Count = 1;
+            target.Usage = D3D11_USAGE_STAGING;
+            target.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(device->CreateTexture2D(&target, nullptr, &staging))) return E_FAIL;
+        }
         context->CopyResource(staging.Get(), texture.Get());
         // Release the duplicated surface before waiting on our staging copy.
         return S_OK;
@@ -144,6 +178,10 @@ struct DesktopCapture::Impl {
             frame = QImage(data, width, height, map.RowPitch, QImage::Format_RGB32);
             if (!frame.isNull()) return S_OK;
         }
+        if (!ensureDib()) {
+            unmap();
+            return E_OUTOFMEMORY;
+        }
         for (int y = 0; y < height; ++y)
             std::memcpy(static_cast<uchar *>(pixels) + y * width * 4,
                         data + size_t(y) * map.RowPitch, width * 4);
@@ -153,6 +191,7 @@ struct DesktopCapture::Impl {
 
     bool blit()
     {
+        if (!ensureDib()) return false;
         HDC screen = GetDC(nullptr);
         if (!screen) return false;
         const BOOL ok = BitBlt(memory, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
@@ -183,7 +222,7 @@ DesktopCapture::~DesktopCapture() = default;
 
 DesktopCapture::Backend DesktopCapture::backend() const
 {
-    if (!d->previous || !d->pixels) return Backend::Unavailable;
+    if (!d->duplication && !d->pixels) return Backend::Unavailable;
     if (d->haveFrame) return d->lastBackend;
     return d->duplication ? Backend::Dxgi : Backend::Gdi;
 }
@@ -192,8 +231,11 @@ QImage DesktopCapture::grab(QString &error, bool includePointer, bool refresh)
 {
     error.clear();
     d->unmap();
-    if (d->width != GetSystemMetrics(SM_CXSCREEN) || d->height != GetSystemMetrics(SM_CYSCREEN))
+    if (d->width != GetSystemMetrics(SM_CXSCREEN) || d->height != GetSystemMetrics(SM_CYSCREEN)) {
+        // Retire the previous duplication before opening the same output.
+        d.reset();
         d = std::make_unique<Impl>();
+    }
     if (backend() == Backend::Unavailable) {
         error = QStringLiteral("主屏幕不可用，已结束共享。");
         return {};
@@ -201,6 +243,9 @@ QImage DesktopCapture::grab(QString &error, bool includePointer, bool refresh)
     Backend source = Backend::Gdi;
     QImage frame;
     if (d->duplication) {
+        // Keep the DIB through short runs of alternating pointer modes.
+        // Retire it even on an idle desktop once no grab needs it.
+        if (d->pixels && GetTickCount64() - d->lastDibUse >= 2000) d->releaseDib();
         auto status = d->duplicate(includePointer, refresh);
         // DrawIconEx writes to the DIB, never to a read-only mapping.
         if (status == S_OK)
@@ -212,7 +257,7 @@ QImage DesktopCapture::grab(QString &error, bool includePointer, bool refresh)
             // A new resolution needs a frame even on an idle desktop.
             if (!refresh && d->haveFrame && includePointer == d->lastIncludePointer) return {};
         } else if (FAILED(status)) {
-            d->duplication.Reset();
+            d->releaseDxgi();
         }
     }
     if (source == Backend::Gdi && !d->blit()) {

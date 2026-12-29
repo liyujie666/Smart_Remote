@@ -28,6 +28,23 @@ QString tag(const QByteArray &jpeg)
     return jpeg.isEmpty() ? QString() :
         QString::fromLatin1(QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256).toHex());
 }
+
+// Validate the envelope and dimensions before caching. Reading pixel data is
+// deferred until a visible card needs it, with the same checks at decode time.
+bool readCover(const QByteArray &jpeg, QImage *pixels = nullptr)
+{
+    if (jpeg.size() < 4 || jpeg.size() > MaxJpeg || !jpeg.startsWith("\xff\xd8") ||
+        !jpeg.endsWith("\xff\xd9")) return false;
+    QBuffer input;
+    input.setData(jpeg);
+    if (!input.open(QIODevice::ReadOnly)) return false;
+    QImageReader reader(&input, "jpeg");
+    reader.setAutoDetectImageFormat(false);
+    if (reader.size() != CoverSize) return false;
+    if (!pixels) return true;
+    *pixels = reader.read();
+    return pixels->size() == CoverSize;
+}
 }
 
 QString Wallpapers::primaryWallpaper()
@@ -99,16 +116,8 @@ QByteArray Wallpapers::thumbnail(const QString &file)
 
 QImage Wallpapers::decode(const QByteArray &jpeg)
 {
-    if (jpeg.size() < 4 || jpeg.size() > MaxJpeg || !jpeg.startsWith("\xff\xd8") ||
-        !jpeg.endsWith("\xff\xd9")) return {};
-    QBuffer input;
-    input.setData(jpeg);
-    input.open(QIODevice::ReadOnly);
-    QImageReader reader(&input, "jpeg");
-    reader.setAutoDetectImageFormat(false);
-    if (reader.size() != CoverSize) return {};
-    const auto decoded = reader.read();
-    return decoded.size() == CoverSize ? decoded : QImage{};
+    QImage image;
+    return readCover(jpeg, &image) ? image : QImage{};
 }
 
 Wallpapers::Wallpapers()
@@ -203,7 +212,7 @@ void Wallpapers::refresh()
         if (!m_ready || data != m_local) {
             m_local = data;
             m_ready = true;
-            setImage(m_id, decode(data));
+            setImage(m_id, data);
         }
         publish();
     });
@@ -217,9 +226,9 @@ void Wallpapers::refresh()
     }));
 }
 
-void Wallpapers::setImage(const QString &id, const QImage &image)
+void Wallpapers::setImage(const QString &id, const QByteArray &jpeg)
 {
-    if (!image.isNull()) m_images[id] = image;
+    if (readCover(jpeg)) m_images[id] = jpeg;
     else if (!m_images.remove(id)) return;
     emit imagesChanged();
 }
@@ -275,7 +284,7 @@ void Wallpapers::receive(const QString &id, const QByteArray &jpeg)
     m_request.clear();
     if (m_tags.value(id) == m_requestTag) {
         m_loaded[id] = m_requestTag;
-        if (tag(jpeg) == m_requestTag) setImage(id, decode(jpeg));
+        if (tag(jpeg) == m_requestTag) setImage(id, jpeg);
     }
     m_fetch.start();
 }

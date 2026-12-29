@@ -8,13 +8,13 @@ struct AVFrame;
 namespace codec {
 class GpuSurface;
 
-// An asynchronous Qt hand-off. Keep a reference to the original picture
-// for a same-frame fallback if the scene graph changes devices in flight.
+// An asynchronous Qt hand-off. A picture alone defers conversion while
+// hidden. With a GPU surface it also provides same-frame fallback.
 struct DisplayFrame {
     QImage image;
     std::shared_ptr<GpuSurface> surface;
     std::shared_ptr<AVFrame> picture;
-    bool isNull() const { return !surface && image.isNull(); }
+    bool isNull() const { return !surface && !picture && image.isNull(); }
     QSize size() const;
     QImage toImage() const;
 };
@@ -63,6 +63,7 @@ private:
 
 class VideoDecoder final {
 public:
+    enum class Presentation { Immediate, DeferSoftware };
     VideoDecoder();
     ~VideoDecoder();
     // Probe the FFmpeg decoder and the default D3D11 device. The first
@@ -74,7 +75,8 @@ public:
     // predicted picture matching skipSize advanced the reference chain only.
     // An empty skipSize always requests a displayable frame.
     bool decodeQueued(const QByteArray &packet, bool gpu, bool hardware, QSize skipSize,
-                      DisplayFrame &out, bool hevc = false);
+                      DisplayFrame &out, bool hevc = false,
+                      Presentation presentation = Presentation::Immediate);
     QString backend() const;
     void reset();
 private:

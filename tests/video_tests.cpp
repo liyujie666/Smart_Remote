@@ -12,6 +12,14 @@
 using namespace codec;
 
 namespace {
+QByteArray redIdr()
+{
+    // One synthetic red 128x128 IDR, generated with FFmpeg's color filter.
+    return QByteArray::fromBase64(
+        "AAAAAWdkAAyssgQI2AiAAAADAIAAADxHihUkAAAAAWjrw8siwAAAAWWIhAS//ujJ"
+        "/MsrL+PUN7NGKbNJpxzCPR0w6vUco/HkPppnUBn43/tc7vePAAHUAaUkWi+B");
+}
+
 int firstSliceType(QByteArrayView packet)
 {
     for (qsizetype i = 0; i + 3 < packet.size(); ++i) {
@@ -283,11 +291,8 @@ private slots:
 
     void softwareDecode()
     {
-        // One synthetic red 128x128 IDR, generated with FFmpeg's color filter.
         // This covers H.264 even on CI machines with no hardware encoder.
-        const auto idr = QByteArray::fromBase64(
-            "AAAAAWdkAAyssgQI2AiAAAADAIAAADxHihUkAAAAAWjrw8siwAAAAWWIhAS//ujJ"
-            "/MsrL+PUN7NGKbNJpxzCPR0w6vUco/HkPppnUBn43/tc7vePAAHUAaUkWi+B");
+        const auto idr = redIdr();
         VideoDecoder decoder;
         auto decoded = decoder.decode(idr, false);
         QCOMPARE(decoded.size(), QSize(128, 128));
@@ -296,6 +301,50 @@ private slots:
         QVERIFY(decoder.backend().isEmpty());
         QVERIFY(decoded.pixelColor(50, 50).red() > 240);
         QCOMPARE(decoder.decode(idr).size(), decoded.size());
+    }
+
+    void hiddenFrameSurvivesRestore()
+    {
+        VideoDecoder decoder;
+        const auto idr = redIdr();
+        const auto expected = decoder.decode(idr, false);
+        QVERIFY(!expected.isNull());
+        std::array<DisplayFrame, 4> held;
+        for (auto &frame : held) {
+            QVERIFY(decoder.decodeQueued(idr, false, false, {}, frame, false,
+                                         VideoDecoder::Presentation::DeferSoftware));
+            QVERIFY(!frame.isNull());
+            QVERIFY(frame.picture && frame.image.isNull());
+            QCOMPARE(frame.size(), expected.size());
+        }
+        QCOMPARE(decoder.decode(idr, false), expected);
+        decoder.reset();
+        for (const auto &frame : held) QCOMPARE(frame.toImage(), expected);
+    }
+
+    void softwareDecodeBacklog()
+    {
+        VideoDecoder decoder;
+        const auto idr = redIdr();
+        std::array<QImage, 6> pending;
+        for (int i = 0; i < int(pending.size()); ++i) {
+            auto &image = pending[i];
+            image = decoder.decode(idr, false);
+            QCOMPARE(image.size(), QSize(128, 128));
+            for (int j = 0; j < i; ++j) QVERIFY(image.constBits() != pending[j].constBits());
+            image.setPixel(0, 0, qRgb(i, 50, 100));
+        }
+        // Keep one pooled and one temporary frame alive. Returning other
+        // temporary frames must leave only the first cached slot available.
+        const auto *firstSlot = pending[0].constBits();
+        pending[0] = {};
+        for (int i = 2; i < 5; ++i) pending[i] = {};
+        auto reused = decoder.decode(idr, false);
+        QVERIFY(reused.constBits() == firstSlot);
+        decoder.reset();
+        QVERIFY(reused.pixelColor(0, 0).red() > 240);
+        QCOMPARE(pending[1].pixel(0, 0), qRgb(1, 50, 100));
+        QCOMPARE(pending[5].pixel(0, 0), qRgb(5, 50, 100));
     }
 
     void streamAndReconfigure()

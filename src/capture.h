@@ -6,7 +6,7 @@
 // Construct, use and destroy on the same worker thread.
 class DesktopCapture final {
 public:
-    // The desktop agent's shared-memory format requires tightly packed rows.
+    // Compact guarantees tightly packed rows. BorrowMapped can skip the DIB.
     enum class Output { Compact, BorrowMapped };
     explicit DesktopCapture(Output output = Output::Compact);
     ~DesktopCapture();

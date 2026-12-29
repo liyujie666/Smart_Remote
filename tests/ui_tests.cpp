@@ -84,6 +84,12 @@ private:
         click(window, name);
     }
 
+    static bool popupOpen(QQuickWindow *window, const char *name)
+    {
+        auto *popup = window->findChild<QObject *>(name);
+        return popup && popup->property("opened").toBool();
+    }
+
     static void accountMenu(QQuickWindow *window, const char *name)
     {
         click(window, "accountButton");
@@ -537,6 +543,22 @@ private slots:
         QCOMPARE(session.exitRemaining(), 0);
     }
 
+    void idleTrayReleasesGraphics()
+    {
+        Session session({{QHostAddress::LocalHost, 8}}, 0);
+        QQuickWindow window;
+        DesktopView view(window.contentItem());
+        Bridge bridge(session, view, window, [](QString &, bool, bool) { return QImage(); },
+                      [](const Input &) { return false; });
+        window.show();
+        QTRY_VERIFY(window.isExposed());
+        window.hide();
+        QVERIFY(window.isPersistentGraphics() && window.isPersistentSceneGraph());
+        QTRY_VERIFY(!window.isPersistentGraphics() && !window.isPersistentSceneGraph());
+        window.show();
+        QTRY_VERIFY(window.isExposed() && window.isPersistentGraphics() && window.isPersistentSceneGraph());
+    }
+
     void pointerPolicy()
     {
         using Source = DesktopCapture::Backend;
@@ -586,6 +608,9 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
         QVERIFY(window->findChild<DesktopView *>("desktopView"));
+        for (const auto *name : {"adminPanel", "preferences", "streamSettings", "deviceBook",
+                                 "updatePanel", "deviceDialog", "trustedDevices", "fileTransferDialog"})
+            QVERIFY2(!window->findChild<QObject *>(name), name);
         QTest::qWait(200);
         QVERIFY(!window->findChild<QQuickItem *>("lanMode")->isVisible());
         QVERIFY(!window->findChild<QQuickItem *>("accountPin")->isVisible());
@@ -600,7 +625,7 @@ private slots:
         QTRY_VERIFY(window->findChild<QObject *>("preferences")->property("opened").toBool());
         waitForLayout(window);
         click(window, "closePreferences");
-        QTRY_VERIFY(!window->findChild<QObject *>("preferences")->property("visible").toBool());
+        QTRY_VERIFY(!window->findChild<QObject *>("preferences"));
         settings(window, "generalButton");
         QTRY_VERIFY(window->findChild<QObject *>("preferences")->property("opened").toBool());
         const bool statsBefore = session.showStreamStats();
@@ -623,7 +648,7 @@ private slots:
         waitForLayout(window);
         preview(window, "update-error.png");
         click(window, "closeUpdate");
-        QTRY_VERIFY(!window->findChild<QObject *>("updatePanel")->property("visible").toBool());
+        QTRY_VERIFY(!window->findChild<QObject *>("updatePanel"));
         settings(window, "advancedButton");
         QTRY_VERIFY(window->findChild<QQuickItem *>("hostButton")->isVisible());
         preview(window, "lan.png");
@@ -723,25 +748,25 @@ private slots:
         window->resize(window->minimumSize());
         QTRY_VERIFY(window->isExposed());
         QSignalSpy requests(&session, &Session::adminRestartRequested); // No OS launcher in tests.
-        auto *panel = window->findChild<QObject *>("adminPanel");
-        QVERIFY(panel);
+        QVERIFY(!window->findChild<QObject *>("adminPanel"));
         settings(window, "generalButton");
         QTRY_VERIFY(window->findChild<QObject *>("preferences")->property("opened").toBool());
         click(window, "adminButton");
-        QTRY_VERIFY(panel->property("opened").toBool());
+        QTRY_VERIFY(popupOpen(window, "adminPanel"));
         preview(window, "admin-mode.png");
         click(window, "cancelAdmin");
+        QTRY_VERIFY(!window->findChild<QObject *>("adminPanel"));
         QCOMPARE(requests.size(), 0);
         settings(window, "generalButton");
         QTRY_VERIFY(window->findChild<QObject *>("preferences")->property("opened").toBool());
         click(window, "adminButton");
-        QTRY_VERIFY(panel->property("opened").toBool());
+        QTRY_VERIFY(popupOpen(window, "adminPanel"));
         click(window, "confirmAdmin");
         QCOMPARE(requests.size(), 1);
         session.setElevated(true);
         session.requestAdminRestart();
         QCOMPARE(requests.size(), 1);
-        QVERIFY(!window->findChild<QQuickItem *>("adminBadge")->isVisible());
+        QTRY_VERIFY(!window->findChild<QQuickItem *>("adminBadge"));
         settings(window, "generalButton");
         waitForLayout(window);
         QVERIFY(window->findChild<QQuickItem *>("adminBadge")->isVisible());
@@ -1268,8 +1293,23 @@ private slots:
         QTRY_VERIFY(deviceAction(remote->contentItem(), call));
         QTRY_COMPARE(viewer.account()->wallpapers()->images().size(), 2);
         QTRY_COMPARE(host.account()->wallpapers()->images().size(), 2);
-        QTRY_VERIFY(deviceAction(remote->contentItem(), "wallpaper_" + host.account()->id()) &&
-            !deviceAction(remote->contentItem(), "wallpaper_" + host.account()->id())->property("image").value<QImage>().isNull());
+        const auto coverName = "wallpaper_" + host.account()->id();
+        const auto visibleCover = [&] {
+            auto *cover = deviceAction(remote->contentItem(), coverName);
+            return cover && !cover->property("image").value<QImage>().isNull();
+        };
+        QTRY_VERIFY(visibleCover());
+        QPointer<QQuickItem> photo = deviceAction(remote->contentItem(), coverName);
+        click(remote, "deviceViewToggle");
+        QTRY_VERIFY(!photo || photo->property("image").value<QImage>().isNull());
+        click(remote, "deviceViewToggle");
+        QTRY_VERIFY(visibleCover());
+        photo = deviceAction(remote->contentItem(), coverName);
+        remote->setProperty("trayAvailable", true);
+        QVERIFY(QMetaObject::invokeMethod(remote, "hideToTray"));
+        QTRY_VERIFY(!photo || photo->property("image").value<QImage>().isNull());
+        QVERIFY(QMetaObject::invokeMethod(remote, "showFromTray"));
+        QTRY_VERIFY(visibleCover());
         const auto ownNumber = viewer.account()->deviceNumber();
         QVERIFY(!deviceAction(remote->contentItem(), "deviceDetails_" + viewer.account()->id()));
         auto changeName = [&](const QString &id, const QString &name) {
@@ -1281,7 +1321,7 @@ private slots:
             QVERIFY(edit && edit->isVisible() && edit->setProperty("text", name));
             if (id == host.account()->id()) preview(remote, "device-details.png");
             click(remote, "saveDeviceName");
-            QTRY_VERIFY(!remote->findChild<QObject *>("deviceDialog")->property("visible").toBool());
+            QTRY_VERIFY(!remote->findChild<QObject *>("deviceDialog"));
             viewer.clearNotice();
         };
         changeName(host.account()->id(), "工位电脑");
@@ -1486,6 +1526,7 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         auto *view = window->findChild<DesktopView *>("desktopView");
         QVERIFY(view);
+        viewer.configureVideo(1080, 60, 12, 1, false);
         // An offscreen viewer has a synthetic screen. Its connection flow
         // must not depend on whether the physical Windows console is locked.
         // Native desktop boundary behavior is covered by lockscreen_tests.
@@ -1515,6 +1556,26 @@ private slots:
         QCOMPARE(requested.first().first().toSize(), window->screen()->size() * window->screen()->devicePixelRatio());
         QVERIFY(host.videoSettings().displayLimit.isEmpty());
         QTRY_VERIFY(host.canSendFrame());
+        window->setProperty("trayAvailable", true);
+        QVERIFY(QMetaObject::invokeMethod(window, "hideToTray"));
+        QTRY_VERIFY(!window->isExposed());
+        // The last frame arrives while hidden. No later refresh can hide a
+        // stale texture, broken decoder reference or failed redraw.
+        const auto idr = QByteArray::fromBase64(
+            "AAAAAWdkAAyssgQI2AiAAAADAIAAADxHihUkAAAAAWjrw8siwAAAAWWIhAS//ujJ"
+            "/MsrL+PUN7NGKbNJpxzCPR0w6vUco/HkPppnUBn43/tc7vePAAHUAaUkWi+B");
+        host.sendFrame(idr);
+        QTRY_COMPARE(view->frameSize(), QSize(128, 128));
+        QTRY_VERIFY(host.canSendFrame());
+        QVERIFY(QMetaObject::invokeMethod(window, "showFromTray"));
+        QTRY_VERIFY(window->isExposed());
+        waitForLayout(window);
+        const auto rendered = window->grabWindow();
+        QVERIFY(!rendered.isNull());
+        const auto color = rendered.pixelColor(rendered.width() / 2, rendered.height() / 2);
+        QVERIFY(color.red() > 220 && color.blue() < 50);
+        host.sendFrame(codec::encode(frame));
+        QTRY_COMPARE(view->frameSize(), frame.size());
         QVERIFY(view->interactive());
         preview(window, "viewer.png");
         click(window, "viewerFiles");

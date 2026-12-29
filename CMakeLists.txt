@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22...3.24)
-project(SmartRemote VERSION 1.2.0 LANGUAGES CXX)
+project(SmartRemote VERSION 1.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -224,6 +224,10 @@ qt_add_resources(SmartRemote "ui" PREFIX "/" FILES ${UI_FILES})
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_subdirectory(tests/interop)
+    # Opt-in process counters with synthetic desktops and loopback sessions.
+    add_executable(memory_bench EXCLUDE_FROM_ALL tests/video/memory.cpp)
+    target_link_libraries(memory_bench PRIVATE remote_desktop Qt6::Test psapi dxgi)
+    qt_add_resources(memory_bench "ui" PREFIX "/" FILES ${UI_FILES})
     # Opt-in paired-frame benchmark, requires MF hardware and D3D11.
     add_executable(detail_bench EXCLUDE_FROM_ALL tests/video/detail.cpp)
     target_link_libraries(detail_bench PRIVATE remote_core)

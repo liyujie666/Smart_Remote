@@ -61,12 +61,6 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName("Smart Remote");
     QCoreApplication::setApplicationVersion(SMART_REMOTE_VERSION);
-    QGuiApplication::setWindowIcon(QIcon(":/src/remote.ico"));
-    QQuickStyle::setStyle("Basic");
-    qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
-    qmlRegisterType<DeviceCover>("SmartRemote", 1, 0, "DeviceCover");
-    qmlRegisterUncreatableType<Session>("SmartRemote", 1, 0, "Session", "Application session");
-    qmlRegisterUncreatableType<Updater>("SmartRemote", 1, 0, "Updater", "Application updater");
     const bool check = app.arguments().contains("--self-test");
     TOKEN_ELEVATION token{};
     DWORD returned = 0;
@@ -104,6 +98,14 @@ int main(int argc, char *argv[])
             else return 0;
         } else declined = true;
     }
+    // The unelevated update launcher can wait for the whole session without
+    // needing the icon, Quick Controls or any application QML registrations.
+    QGuiApplication::setWindowIcon(QIcon(":/src/remote.ico"));
+    QQuickStyle::setStyle("Basic");
+    qmlRegisterType<DesktopView>("SmartRemote", 1, 0, "DesktopView");
+    qmlRegisterType<DeviceCover>("SmartRemote", 1, 0, "DeviceCover");
+    qmlRegisterUncreatableType<Session>("SmartRemote", 1, 0, "Session", "Application session");
+    qmlRegisterUncreatableType<Updater>("SmartRemote", 1, 0, "Updater", "Application updater");
     Session session;
     session.setElevated(elevated);
     Updater updater(session);

@@ -390,14 +390,21 @@ void verify(const QImage &doc)
                 check(picture.size() == size && decoder.backend().contains("D3D11"), "worker decode");
                 return picture;
             };
-            check(!next(0, false).image.isNull(), "cold scene graph");
-            auto first = next(1, true), second = next(2, true), third = next(3, true);
+            const auto cold = next(0, false).image;
+            check(!cold.isNull(), "cold scene graph");
+            const auto snapshot = cold.copy();
+            // Keep a GUI reference across readback cache retirement. A busy
+            // shared pool must still allow a fresh CPU conversion afterwards.
+            for (int i = 1; i <= 8; ++i)
+                check(bool(next(i, true).surface), "sustained GPU conversion");
+            auto first = next(9, true), second = next(10, true), third = next(11, true);
             check(first.surface && second.surface && third.surface, "GPU pool");
-            check(!next(4, true).image.isNull(), "busy pool fallback");
+            check(!next(12, true).image.isNull(), "busy pool fallback");
             second = {};
-            auto latest = next(5, true);
+            auto latest = next(13, true);
             check(bool(latest.surface), "slot reuse");
             decoder.reset();
+            check(cold == snapshot, "retired CPU image lifetime");
             return latest;
         }).get();
         // Outlive the decoder, render twice on distinct Qt devices, exercise

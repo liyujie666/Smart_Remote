@@ -14,6 +14,9 @@
 #include <algorithm>
 #include <atomic>
 #include <windows.h>
+#include <dxgi1_3.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 #include <hidusage.h>
 #include <wtsapi32.h>
 
@@ -134,10 +137,18 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     : m_session(session), m_view(view), m_window(window), m_input(std::move(send)),
       m_display(std::move(display)), m_worker(new MediaWorker)
 {
+    // Rebuilding a graphics device on every quick hide/show can leave more
+    // driver allocations than keeping the window alive. Trim only on idle.
+    m_idleTray.setSingleShot(true);
+    m_idleTray.setInterval(2000);
+    connect(&window, &QWindow::visibilityChanged, this, &Bridge::updateWindowCache);
+    connect(&m_idleTray, &QTimer::timeout, this, [this] {
+        if (m_session.state() != Session::Idle || m_window.isVisible()) return;
+        m_window.setPersistentSceneGraph(false);
+        m_window.setPersistentGraphics(false);
+        m_window.releaseResources();
+    });
     m_worker->grab = std::move(grab);
-    m_worker->moveToThread(&m_thread);
-    connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
-    m_thread.start();
     m_schedule.setSingleShot(true);
     m_schedule.setTimerType(Qt::PreciseTimer);
     connect(&m_schedule, &QTimer::timeout, this, &Bridge::capture);
@@ -243,8 +254,38 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     }
 }
 
+void Bridge::updateWindowCache()
+{
+    if (!m_window.isVisible()) disconnect(m_trimConnection);
+    if (!m_window.isVisible() && m_session.state() == Session::Idle) {
+        m_idleTray.start();
+    } else {
+        m_idleTray.stop();
+        m_window.setPersistentGraphics(true);
+        m_window.setPersistentSceneGraph(true);
+    }
+}
+
+void Bridge::trimIdleGraphics()
+{
+    if (!m_window.isExposed() ||
+        m_window.rendererInterface()->graphicsApi() != QSGRendererInterface::Direct3D11) return;
+    // Trim only the driver's unused allocations, after the last UI swap.
+    // Keep Qt's pipeline bindings and live scene graph intact. A state
+    // change cancels the pending callback before playback can start.
+    disconnect(m_trimConnection);
+    m_trimConnection = connect(&m_window, &QQuickWindow::afterFrameEnd, this, [window = &m_window] {
+        auto *rhi = window->rendererInterface();
+        auto *device = static_cast<ID3D11Device *>(rhi->getResource(window, QSGRendererInterface::DeviceResource));
+        Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi;
+        if (device && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi)))) dxgi->Trim();
+    }, Qt::ConnectionType(Qt::DirectConnection | Qt::SingleShotConnection));
+    m_window.update();
+}
+
 Bridge::~Bridge()
 {
+    disconnect(m_trimConnection);
     watchLocalMouse(false);
     if (auto timer = m_precision.handle()) {
         m_precision.setEnabled(false);
@@ -257,8 +298,12 @@ Bridge::~Bridge()
     if (m_watchLock) WTSUnRegisterSessionNotification(hwnd);
     m_input.release();
     m_audio.setMode(AudioEngine::Off);
-    m_thread.quit();
-    m_thread.wait();
+    if (m_worker->thread() == &m_thread) {
+        m_thread.quit();
+        m_thread.wait();
+    } else {
+        delete m_worker;
+    }
 }
 
 void Bridge::refreshDesktopAccess()
@@ -369,6 +414,8 @@ bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *resul
 
 void Bridge::changed()
 {
+    disconnect(m_trimConnection);
+    updateWindowCache();
     // Work completing after disconnect must never enter a new session.
     ++m_generation;
     m_session.resetVideoContent();
@@ -390,11 +437,28 @@ void Bridge::changed()
     restoreDesktop(3);
     m_view.present({});
     m_window.setProperty("captureBackend", QString());
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker] {
+    // Until consent, the empty worker lives on the GUI thread. No video
+    // events are queued and no media thread or event loop is needed yet.
+    if (m_worker->thread() != &m_thread &&
+        (m_session.state() == Session::Sharing || m_session.state() == Session::Viewing)) {
+        m_worker->moveToThread(&m_thread);
+        connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+        m_thread.start();
+    }
+    if (m_session.state() == Session::Waiting) trimIdleGraphics();
+    const bool retiring = m_session.state() == Session::Idle && m_thread.isRunning();
+    QMetaObject::invokeMethod(m_worker, [this, worker = m_worker, retiring, generation = m_generation] {
         worker->resetCapture();
         worker->display = {};
         worker->decoder.reset();
         worker->rejectHevc = false;
+        worker->lockedFrame.clear();
+        worker->pausedFrame.clear();
+        // Wait for media teardown and the transition back to the home
+        // screen. A rapid reconnect invalidates this request.
+        if (retiring) QTimer::singleShot(180, this, [this, generation] {
+            if (generation == m_generation && m_session.state() == Session::Idle) trimIdleGraphics();
+        });
     });
     const auto hwnd = reinterpret_cast<HWND>(m_window.winId());
     if (m_hotkey) UnregisterHotKey(hwnd, StopId);
@@ -690,12 +754,16 @@ void Bridge::decode(const QByteArray &packet, bool hevc)
 {
     const auto hardware = m_session.videoSettings().hardware;
     const bool gpu = hardware && m_view.gpuDevice();
+    using Presentation = codec::VideoDecoder::Presentation;
+    const auto presentation = m_view.window() == &m_window &&
+        (!m_window.isVisible() || m_window.visibility() == QWindow::Minimized)
+        ? Presentation::DeferSoftware : Presentation::Immediate;
     const auto frame = m_session.m_viewer.latestFrame();
     const auto revision = m_viewRevision;
     // Frame IDs are monotonic across sessions. This hint alone can never
     // discard a reference picture or cross the generation/revision fences.
     m_worker->latestReceived.store(frame, std::memory_order_relaxed);
-    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware, gpu, frame, revision, hevc,
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware, gpu, frame, revision, hevc, presentation,
                                         trace = MediaTrace{m_session.m_traceReceived}]() mutable {
         trace.started = trace.us();
         auto &worker = *m_worker;
@@ -704,13 +772,13 @@ void Bridge::decode(const QByteArray &packet, bool hevc)
         const auto skip = worker.display.skipSize(behind, worker.displayClock.elapsed());
         codec::DisplayFrame image;
         const bool ok = !(hevc && worker.rejectHevc) &&
-            worker.decoder.decodeQueued(packet, gpu, hardware, skip, image, hevc);
+            worker.decoder.decodeQueued(packet, gpu, hardware, skip, image, hevc, presentation);
         if (!ok && hevc && !worker.rejectHevc) {
             worker.rejectHevc = true;
             worker.decoder.reset();
             worker.display = {};
         }
-        const bool converted = !image.isNull();
+        const bool converted = image.surface || !image.image.isNull();
         auto ticket = ok && worker.coalesce
             ? worker.display.complete(std::move(image), worker.displayClock.elapsed())
             : codec::DisplayQueue::Ticket{std::move(image), {}};

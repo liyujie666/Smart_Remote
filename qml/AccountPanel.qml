@@ -67,8 +67,8 @@ Item {
     component Heading: Label {
         color: "#172541"; font.pixelSize: 20; font.weight: Font.DemiBold
     }
-    TrustedDevices { id: trusted }
-    DeviceDetails { id: details }
+    PopupLoader { id: trusted; sourceComponent: TrustedDevices {} }
+    PopupLoader { id: details; sourceComponent: DeviceDetails {} }
     Column {
         anchors.centerIn: parent
         visible: !panel.online && !panel.loginVisible

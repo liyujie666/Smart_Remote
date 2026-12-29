@@ -3,8 +3,8 @@
 <p align="center">Windows 10 / 11 x64 远程协助 · Android 主控 · C++20 · Qt 6 / QML · Kotlin / Compose</p>
 
 <p align="center">
-  <a href="https://47.93.200.196/smartremote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.2.0 正式版（x64）</strong></a> ·
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
+  <a href="https://47.93.200.196/smartremote/releases/download/v1.2.1/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.2.1 正式版（x64）</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.2.1/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
   <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk"><strong>下载 Android APK（预发布版）</strong></a> ·
   <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk">GitHub 备用下载</a>
 </p>
@@ -21,7 +21,7 @@
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.2.0 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.9-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.2.1 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.9-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
@@ -59,17 +59,17 @@
 
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [阿里云 v1.2.0](https://47.93.200.196/smartremote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe) | [v1.2.0 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.2.0) |
+| Windows 10 / 11 x64 | [阿里云 v1.2.1](https://47.93.200.196/smartremote/releases/download/v1.2.1/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.2.1/SmartRemote-Setup-x64.exe) | [v1.2.1 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.2.1) |
 | Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.9-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) | [0.3.9-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.9-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt) |
 
 **从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。
 
 支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
-**Windows v1.2.0 正式版**
+**Windows v1.2.1 正式版**
 
-- 修复原尺寸视频中相邻列像素混合造成的文字模糊，改善代码、表格和细线的显示。原尺寸画面居中时对齐物理像素。默认仍为 1080p、60 fps、12 Mbps。见[同帧对照](tests/video/Clarity.md)。
-- 新增 H.265 硬件编解码。两端 Windows 客户端均升级且硬件支持时默认优先尝试 H.265，旧版或不支持的设备继续使用 H.264。
+- 减少硬件解码时的显存占用。远控结束后，即使窗口留在前台，也会回收闲置的图形缓存。默认仍为 1080p、60 fps、12 Mbps。见[硬解与断开后内存复测](tests/video/ForegroundMemory.md)。
+- 空闲收进托盘后释放图形资源，按需加载设置窗口和设备封面。软件解码时减少后台画面转换和积压后的内存占用。见[分阶段内存对照](tests/video/Memory.md)。
 - 建议先更新被控端，再更新主控端。通过「设置 → 检查更新」升级时，客户端按运行库版本选择补丁或完整安装包。手动安装请先退出所有客户端及托盘实例，再运行 SmartRemote-Setup-x64.exe。
 
 **Android 0.3.9-m5 预发布版**
@@ -78,7 +78,7 @@
 
 0.3.9-m5 已同步至阿里云和 GitHub。使用原发行签名的 0.3.6-m5 及以上版本可在登录页底部或「我的 → 检查更新」中点「下载更新」，验证完成后点「安装更新」。如果系统提示允许 Smart Remote 安装应用，允许后返回，再点一次「安装更新」。
 
-安装包的 SHA-256 见 [Windows v1.2.0 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.2.0)和 [Android 0.3.9-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt)。
+安装包的 SHA-256 见 [Windows v1.2.1 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.2.1)和 [Android 0.3.9-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt)。
 
 ### 安卓安装与使用
 

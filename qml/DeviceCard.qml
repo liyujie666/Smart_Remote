@@ -26,10 +26,11 @@ Rectangle {
         id: photo; objectName: "wallpaper_" + card.device.id
         visible: !card.listMode
         width: parent.width; height: card.listMode ? 0 : Math.max(0, card.height - (card.compact ? 66 : 86))
-        image: card.image
+        source: visible && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+                ? card.image : null
         opacity: card.device.online ? 1 : 0.55
         Glyph {
-            visible: !card.image; anchors.centerIn: parent
+            visible: !photo.hasImage; anchors.centerIn: parent
             name: card.icon; width: card.compact ? 40 : 54; weight: 1.3; ink: "#7588aa"
         }
     }

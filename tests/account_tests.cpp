@@ -6,6 +6,8 @@
 #include "relayprotocol.h"
 #include "testhub.h"
 #include <QtTest>
+#include <QBuffer>
+#include <QCryptographicHash>
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QUuid>
@@ -59,6 +61,39 @@ private slots:
         const auto data = Wallpapers::thumbnail(Wallpapers::primaryWallpaper());
         QVERIFY(!data.isEmpty() && data.size() <= 40960);
         QCOMPARE(Wallpapers::decode(data).size(), QSize(640, 360));
+    }
+
+    void compressedWallpaperCache()
+    {
+        const auto jpeg = [](QSize size, Qt::GlobalColor color) {
+            QImage image(size, QImage::Format_RGB32);
+            image.fill(color);
+            QBuffer buffer;
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG")) return QByteArray{};
+            return buffer.data();
+        };
+        const auto valid = jpeg({640, 360}, Qt::green);
+        const auto other = jpeg({640, 360}, Qt::blue);
+        const auto wrongSize = jpeg({320, 180}, Qt::green);
+        QVERIFY(!valid.isEmpty() && !other.isEmpty() && !wrongSize.isEmpty());
+        const QString id(64, 'b');
+        const auto cached = [&](const QByteArray &advertised, const QByteArray &received) {
+            Wallpapers covers;
+            covers.start(QString(64, 'a'), true);
+            const auto hash = QCryptographicHash::hash(advertised, QCryptographicHash::Sha256).toHex();
+            covers.observe({QVariantMap{{"id", id}, {"cover", QString::fromLatin1(hash)}}});
+            covers.receive(id, received);
+            return covers.images().value(id);
+        };
+        const auto entry = cached(valid, valid);
+        QCOMPARE(entry.typeId(), QMetaType::QByteArray);
+        QCOMPARE(entry.toByteArray(), valid);
+        QVERIFY(!cached(valid, other).isValid());
+        QVERIFY(!cached(wrongSize, wrongSize).isValid());
+        const auto truncated = valid.chopped(2);
+        QVERIFY(!cached(truncated, truncated).isValid());
+        const auto oversized = valid + QByteArray(40960, 'x') + "\xff\xd9";
+        QVERIFY(!cached(oversized, oversized).isValid());
     }
 
     void windowsReinstall()
@@ -148,7 +183,7 @@ private slots:
         QVERIFY(desktop["system"].toString().startsWith("Windows"));
         QVERIFY(!desktop.contains("deviceKey"));
         auto image = [](Account *who, const QString &key) {
-            return who->wallpapers()->images().value(key).value<QImage>();
+            return Wallpapers::decode(who->wallpapers()->images().value(key).toByteArray());
         };
         QVERIFY(image(a, b->id()).pixelColor(10, 10).blue() > 240);
         QVERIFY(image(b, id).pixelColor(10, 10).red() > 240);

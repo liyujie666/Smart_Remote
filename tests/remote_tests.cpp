@@ -115,6 +115,26 @@ private slots:
         }
     }
 
+    void largeFrameReleasesBuffer()
+    {
+        for (const auto &tail : {QByteArray{}, pack(Type::Ping), pack(Type::Frame, "next").left(5)}) {
+            const QByteArray payload(1024 * 1024, 'F');
+            auto buffer = pack(Type::Frame, payload);
+            buffer.append(tail);
+            Message message{};
+            QCOMPARE(take(buffer, message), Result::Ready);
+            QCOMPARE(message.type, Type::Frame);
+            QCOMPARE(message.payload, payload);
+            QCOMPARE(buffer, tail);
+            QVERIFY(buffer.capacity() < payload.size());
+            if (tail.size() == 5) {
+                buffer.append(pack(Type::Frame, "next").mid(5));
+                QCOMPARE(take(buffer, message), Result::Ready);
+                QCOMPARE(message.payload, "next");
+            }
+        }
+    }
+
     void inputs()
     {
         const Input cases[] = {{Input::Move, 0, 0, 65535}, {Input::Down, 2, 237, 921},

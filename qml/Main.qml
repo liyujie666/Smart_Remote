@@ -144,9 +144,9 @@ ApplicationWindow {
         onHelpRequested: help.open()
         onFilesRequested: files.open()
     }
-    UpdatePanel {
+    PopupLoader {
         id: updatePanel
-        updater: root.updater
+        sourceComponent: UpdatePanel { updater: root.updater }
     }
     Rectangle {
         anchors.fill: parent
@@ -487,9 +487,16 @@ ApplicationWindow {
             }
         }
     }
-    FileTransferPanel {
+    Loader {
         id: files
-        onOpenedChanged: if (!opened) Qt.callLater(root.focusDesktop)
+        anchors.fill: parent
+        z: 20
+        active: session.transfer.active
+        function open() { if (item) item.open() }
+        function close() { if (item) item.close() }
+        sourceComponent: FileTransferPanel {
+            onOpenedChanged: if (!opened) Qt.callLater(root.focusDesktop)
+        }
     }
     PeerUpdatePanel {
         viewing: root.viewing
@@ -549,7 +556,7 @@ ApplicationWindow {
             }
             Rectangle { width: parent.width; height: 1; color: "#e1e8f4" }
             Repeater {
-                model: session.state === Session.Idle && homePage.advanced ? [
+                model: !help.visible ? [] : session.state === Session.Idle && homePage.advanced ? [
                     ["怎么在局域网连接？", "共享方选择「局域网直连」，点「开启共享」。另一台电脑输入共享方的地址和连接码。"],
                     ["怎么用自建中继？", "共享方选择「公网中继」，填写中继地址和接入密钥。只把中继地址和连接码发给对方。"],
                     ["怎么更换账号服务器？", "先退出登录，在「自定义服务器」中填写地址和管理员提供的证书指纹。"]

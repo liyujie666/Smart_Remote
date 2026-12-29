@@ -107,24 +107,28 @@ Item {
             }
         }
     }
-    AdminPanel { id: admin }
-    Preferences {
-        consoleStatus: page.consoleStatus
+    PopupLoader { id: admin; sourceComponent: AdminPanel {} }
+    PopupLoader {
         id: preferences
-        updater: page.updater
-        onAdminRequested: admin.open()
-        onTrustRequested: { page.home(true); accountPanel.showTrust() }
+        sourceComponent: Preferences {
+            consoleStatus: page.consoleStatus
+            updater: page.updater
+            onAdminRequested: admin.open()
+            onTrustRequested: { page.home(true); accountPanel.showTrust() }
+        }
     }
-    StreamSettings { id: media }
-    DeviceBook {
+    PopupLoader { id: media; sourceComponent: StreamSettings {} }
+    PopupLoader {
         id: devices
-        currentAddress: remoteIp.text
-        currentRelay: page.relayMode
-        onPicked: function(address, viaRelay) {
-            page.changeMode(viaRelay)
-            remoteIp.text = address
-            codeInput.clear()
-            codeInput.forceActiveFocus()
+        sourceComponent: DeviceBook {
+            currentAddress: remoteIp.text
+            currentRelay: page.relayMode
+            onPicked: function(address, viaRelay) {
+                page.changeMode(viaRelay)
+                remoteIp.text = address
+                codeInput.clear()
+                codeInput.forceActiveFocus()
+            }
         }
     }
     Rectangle {

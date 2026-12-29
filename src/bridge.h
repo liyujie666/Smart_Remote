@@ -27,9 +27,13 @@ public:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
 private:
     void changed();
+    void updateWindowCache();
+    void trimIdleGraphics();
+    QMetaObject::Connection m_trimConnection;
     void refreshDesktopAccess();
     bool inputReady();
     QTimer m_desktopCheck;
+    QTimer m_idleTray;
     bool m_detached = false, m_suspended = false;
     bool m_lockNotified = false;
     bool m_physical = false;

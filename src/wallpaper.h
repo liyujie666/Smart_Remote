@@ -37,12 +37,12 @@ signals:
 private:
     void fetchNext();
     void publish();
-    void setImage(const QString &id, const QImage &image);
+    void setImage(const QString &id, const QByteArray &jpeg);
     Source m_source;
     QTimer m_scan, m_fetch;
     QString m_preferences, m_id, m_request, m_requestTag, m_stamp;
     QByteArray m_local;
-    QVariantMap m_images;
+    QVariantMap m_images; // Device id -> bounded JPEG. Only visible cards own decoded pixels.
     QMap<QString, QString> m_tags, m_loaded;
     bool m_enabled = true, m_supported = false, m_ready = false, m_reading = false;
     bool m_observed = false, m_pending = false;

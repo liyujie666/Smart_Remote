@@ -15,6 +15,24 @@ bool parse(const char *s, uintptr_t &out)
     return result.ec == std::errc{} && result.ptr == end && out;
 }
 
+// The IPC slot is tightly packed. A borrowed DXGI mapping can have padding
+// on every row, which must never be sent to the parent.
+bool copyPixels(void *dst, DWORD capacity, const QImage &image)
+{
+    const DWORD bytes = imageBytes(image.width(), image.height());
+    if (!bytes || bytes > capacity || image.format() != QImage::Format_RGB32 ||
+        image.sizeInBytes() < bytes) return false;
+    const int row = image.width() * 4;
+    if (image.bytesPerLine() < row) return false;
+    if (image.bytesPerLine() == row) {
+        std::memcpy(dst, image.constBits(), bytes);
+    } else {
+        for (int y = 0; y < image.height(); ++y)
+            std::memcpy(static_cast<uchar *>(dst) + y * row, image.constScanLine(y), row);
+    }
+    return true;
+}
+
 struct LocalDesktop {
     DWORD session;
     ULONGLONG instance, boundary;
@@ -42,18 +60,15 @@ struct LocalDesktop {
     Status capture(Page &page, DWORD capacity, bool pointer, bool refresh)
     {
         if (const auto state = check(); state != Status::Pending) return state;
-        if (!source) source = std::make_unique<DesktopCapture>();
+        if (!source) source = std::make_unique<DesktopCapture>(DesktopCapture::Output::BorrowMapped);
         QString error;
         const auto image = source->grab(error, pointer, refresh);
         if (const auto state = check(); state != Status::Pending) return state;
         if (!error.isEmpty()) return Status::Failed;
         if (image.isNull()) return Status::Unchanged;
-        const DWORD bytes = imageBytes(image.width(), image.height());
-        if (!bytes || bytes > capacity || image.sizeInBytes() != bytes ||
-            image.format() != QImage::Format_RGB32) return Status::Failed;
+        if (!copyPixels(&page + 1, capacity, image)) return Status::Failed;
         page.width = image.width();
         page.height = image.height();
-        std::memcpy(&page + 1, image.constBits(), bytes);
         return source->backend() == DesktopCapture::Backend::Dxgi ? Status::Dxgi : Status::Gdi;
     }
 };
@@ -116,6 +131,19 @@ int run(char **args, bool pattern)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !std::strcmp(argv[1], "--self-test")) {
+        const DWORD padded[]{1, 2, 99, 3, 4, 88};
+        const DWORD packed[]{1, 2, 3, 4};
+        const QImage mapped(reinterpret_cast<const uchar *>(padded), 2, 2, 12, QImage::Format_RGB32);
+        const QImage compact(reinterpret_cast<const uchar *>(packed), 2, 2, 8, QImage::Format_RGB32);
+        DWORD rejected[4]{};
+        if (copyPixels(rejected, sizeof(rejected), {}) ||
+            copyPixels(rejected, sizeof(rejected), QImage(2, 2, QImage::Format_ARGB32))) return 1;
+        for (const auto &image : {mapped, compact}) {
+            DWORD dst[]{0, 0, 0, 0, 77, 66};
+            if (copyPixels(dst, sizeof(packed) - 1, image) || dst[0] ||
+                !copyPixels(dst, sizeof(packed), image) || std::memcmp(dst, packed, sizeof(packed)) ||
+                dst[4] != 77 || dst[5] != 66) return 1;
+        }
         Page p{};
         p.version = Version;
         p.status = Status::Gdi;

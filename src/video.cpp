@@ -541,11 +541,45 @@ struct VideoDecoder::Impl : Stream {
     QSize surfaceSize;
     AVBufferPool *rgbPool = nullptr;
     QSize rgbSize;
+    int pooledImages = 0, gpuFrames = 0;
 
     ~Impl()
     {
         av_frame_free(&download);
         av_buffer_pool_uninit(&rgbPool);
+    }
+
+    AVBufferRef *rgbBuffer(QSize size, size_t bytes)
+    {
+        if (!rgbPool || rgbSize != size) {
+            av_buffer_pool_uninit(&rgbPool);
+            rgbSize = size;
+            pooledImages = 0;
+            // Only this worker requests buffers. The allocator runs on a
+            // cache miss, never when a QImage returns to a retired pool.
+            rgbPool = av_buffer_pool_init2(bytes, &pooledImages, [](void *opaque, size_t length) -> AVBufferRef * {
+                auto &count = *static_cast<int *>(opaque);
+                if (count >= 2) return nullptr; // One displayed, one being converted.
+                auto *buffer = av_buffer_alloc(length);
+                if (buffer) ++count;
+                return buffer;
+            }, nullptr);
+        }
+        if (rgbPool) {
+            if (auto *buffer = av_buffer_pool_get(rgbPool)) return buffer;
+        }
+        // A delayed GUI may still hold both slots. Keep the extra frame
+        // valid for its entire lifetime without caching the burst peak.
+        return av_buffer_alloc(bytes);
+    }
+
+    void releaseReadbackCache()
+    {
+        if (!scale) return;
+        av_buffer_pool_uninit(&rgbPool);
+        av_frame_unref(download);
+        sws_freeContext(scale);
+        scale = nullptr;
     }
 
     bool open(bool hardware, bool hevc = false)
@@ -561,9 +595,10 @@ struct VideoDecoder::Impl : Stream {
         context->err_recognition = AV_EF_EXPLODE;
         context->get_format = chooseFormat;
         if (hardware) {
-            // The scene graph may only become available after the first
-            // decoded picture. Reserve one reference per display slot now.
-            context->extra_hw_frames = GpuConverter::Capacity;
+            // FFmpeg's automatic D3D11 pool already reserves four work
+            // surfaces beyond the codec references. Three can be leased by
+            // the display while the next picture is decoded or read back.
+            static_assert(GpuConverter::Capacity <= 3);
             av_hwdevice_ctx_create(&context->hw_device_ctx, AV_HWDEVICE_TYPE_D3D11VA,
                                    nullptr, nullptr, 0);
         }
@@ -571,14 +606,19 @@ struct VideoDecoder::Impl : Stream {
         return avcodec_open2(context, context->codec, nullptr) >= 0;
     }
 
-    bool decompress(const QByteArray &bytes, bool useGpu, QSize skipSize, DisplayFrame &out)
+    bool decompress(const QByteArray &bytes, bool useGpu, QSize skipSize, DisplayFrame &out,
+                    Presentation presentation)
     {
         if (!useGpu) gpu.reset();
-        av_packet_unref(packet);
         if (av_new_packet(packet, int(bytes.size())) < 0) return false;
         // av_new_packet supplies FFmpeg's required zero padding at the end.
         std::memcpy(packet->data, bytes.constData(), bytes.size());
-        if (avcodec_send_packet(context, packet) < 0 || avcodec_receive_frame(context, frame) < 0
+        const int sent = avcodec_send_packet(context, packet);
+        av_packet_unref(packet);
+        // The decoder retains its own references. A static desktop may
+        // never send another packet to retire our temporary output frame.
+        const auto release = qScopeGuard([this] { av_frame_unref(frame); });
+        if (sent < 0 || avcodec_receive_frame(context, frame) < 0
             || frame->flags & AV_FRAME_FLAG_CORRUPT || frame->decode_error_flags
             || !validDimensions(frame->width, frame->height)) return false;
         if (context->codec_id == AV_CODEC_ID_HEVC &&
@@ -592,12 +632,26 @@ struct VideoDecoder::Impl : Stream {
             skipSize == QSize(frame->width, frame->height) &&
             (frame->format == AV_PIX_FMT_D3D11 || frame->format == AV_PIX_FMT_NV12 ||
              frame->format == AV_PIX_FMT_YUV420P)) return true;
+        // A hidden window only needs the last YUV picture. Keep the D3D11
+        // path intact: restoring a GPU picture via toImage() forces readback
+        // and reallocates the shared textures when normal playback resumes.
+        if (presentation == Presentation::DeferSoftware &&
+            (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_NV12)) {
+            if (auto *ref = av_frame_clone(frame)) {
+                releaseReadbackCache();
+                out.picture = {ref, [](AVFrame *p) { av_frame_free(&p); }};
+                name = QStringLiteral("H.264 · CPU");
+                return true;
+            }
+        }
         if (useGpu && frame->format == AV_PIX_FMT_D3D11) {
             if (auto surface = gpu.convert(frame)) {
                 if (auto *ref = av_frame_clone(frame)) {
                     name = context->codec_id == AV_CODEC_ID_HEVC ? QStringLiteral("H.265 · D3D11 GPU")
                                                                 : QStringLiteral("H.264 · D3D11 GPU");
                     out = {{}, std::move(surface), {ref, [](AVFrame *p) { av_frame_free(&p); }}};
+                    // Avoid thrashing after a transient CPU fallback.
+                    if (scale && ++gpuFrames >= 8) releaseReadbackCache();
                     return true;
                 }
             }
@@ -608,6 +662,7 @@ struct VideoDecoder::Impl : Stream {
 
     QImage toImage(const AVFrame *decoded)
     {
+        gpuFrames = 0;
         const int w = decoded->width, h = decoded->height;
         const AVFrame *pixels = decoded;
         if (decoded->format == AV_PIX_FMT_D3D11) {
@@ -625,21 +680,13 @@ struct VideoDecoder::Impl : Stream {
             pixels = download;
         }
         if (pixels->format != AV_PIX_FMT_NV12 && pixels->format != AV_PIX_FMT_YUV420P) return {};
-        // Pool large RGB allocations across frames. The last QImage reference
-        // returns its storage, even after the decoder is reset on disconnect.
         const int stride = (w * 4 + 63) & ~63;
-        if (!rgbPool || rgbSize != QSize(w, h)) {
-            av_buffer_pool_uninit(&rgbPool);
-            rgbSize = QSize(w, h);
-            rgbPool = av_buffer_pool_init(stride * h + 64, nullptr);
-            if (!rgbPool) return {};
-        }
         auto *rgb = av_frame_alloc();
         if (!rgb) return {};
         rgb->width = w;
         rgb->height = h;
         rgb->format = AV_PIX_FMT_BGRA;
-        rgb->buf[0] = av_buffer_pool_get(rgbPool);
+        rgb->buf[0] = rgbBuffer(QSize(w, h), stride * h + 64);
         rgb->linesize[0] = stride;
         rgb->data[0] = rgb->buf[0] ? rgb->buf[0]->data : nullptr;
         if (!rgb->data[0] || !convert(pixels, rgb)) {
@@ -656,7 +703,11 @@ struct VideoDecoder::Impl : Stream {
     }
 };
 
-QSize DisplayFrame::size() const { return surface ? surface->size() : image.size(); }
+QSize DisplayFrame::size() const
+{
+    if (surface) return surface->size();
+    return picture ? QSize(picture->width, picture->height) : image.size();
+}
 
 QImage DisplayFrame::toImage() const
 {
@@ -706,7 +757,7 @@ DisplayFrame VideoDecoder::decodeForDisplay(const QByteArray &packet, bool gpu, 
 }
 
 bool VideoDecoder::decodeQueued(const QByteArray &packet, bool gpu, bool hardware, QSize skipSize,
-                                DisplayFrame &out, bool hevc)
+                                DisplayFrame &out, bool hevc, Presentation presentation)
 {
     out = {};
     if (packet.isEmpty() || packet.size() > wire::MaxJpeg) {
@@ -719,7 +770,7 @@ bool VideoDecoder::decodeQueued(const QByteArray &packet, bool gpu, bool hardwar
         HevcPicture picture;
         if (hardware && hevcPicture(packet, picture) &&
             (d->context || (!picture.parameterSets.isEmpty() && d->open(true, true))) &&
-            d->decompress(packet, gpu, skipSize, out)) return true;
+            d->decompress(packet, gpu, skipSize, out, presentation)) return true;
         reset();
         return false;
     }
@@ -730,13 +781,13 @@ bool VideoDecoder::decodeQueued(const QByteArray &packet, bool gpu, bool hardwar
         return !out.image.isNull();
     }
     if (!annexB(packet) || (!d->context && !hasParameterSets(packet))) return false;
-    if ((d->context || d->open(hardware)) && d->decompress(packet, gpu && hardware, skipSize, out))
+    if ((d->context || d->open(hardware)) && d->decompress(packet, gpu && hardware, skipSize, out, presentation))
         return true;
     // D3D may fail even after opening the device. Restart in software only
     // from an independently decodable packet, never from a predicted frame.
     const bool retry = hardware && hasParameterSets(packet);
     d = std::make_unique<Impl>();
-    if (retry && d->open(false) && d->decompress(packet, false, {}, out)) return true;
+    if (retry && d->open(false) && d->decompress(packet, false, {}, out, presentation)) return true;
     reset();
     return false;
 }

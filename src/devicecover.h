@@ -1,4 +1,5 @@
 #pragma once
+#include "wallpaper.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QQuickPaintedItem>
@@ -7,15 +8,21 @@
 // edge together so the software renderer and the GPU have the same result.
 class DeviceCover : public QQuickPaintedItem {
     Q_OBJECT
-    Q_PROPERTY(QVariant image READ image WRITE setImage NOTIFY imageChanged)
+    Q_PROPERTY(QVariant source READ source WRITE setSource NOTIFY imageChanged)
+    Q_PROPERTY(QImage image READ image NOTIFY imageChanged)
+    Q_PROPERTY(bool hasImage READ hasImage NOTIFY imageChanged)
 public:
     using QQuickPaintedItem::QQuickPaintedItem;
-    QVariant image() const { return m_image; }
-    void setImage(const QVariant &data)
+    QVariant source() const { return m_jpeg; }
+    QImage image() const { return m_image; }
+    bool hasImage() const { return !m_image.isNull(); }
+    void setSource(const QVariant &data)
     {
-        const auto value = data.value<QImage>();
-        if (value.cacheKey() == m_image.cacheKey()) return;
-        m_image = value;
+        // QML reevaluates every card's binding when any cover arrives.
+        const auto jpeg = data.toByteArray();
+        if (jpeg == m_jpeg) return;
+        m_jpeg = jpeg;
+        m_image = Wallpapers::decode(m_jpeg);
         update();
         emit imageChanged();
     }
@@ -41,5 +48,6 @@ public:
 signals:
     void imageChanged();
 private:
+    QByteArray m_jpeg;
     QImage m_image;
 };

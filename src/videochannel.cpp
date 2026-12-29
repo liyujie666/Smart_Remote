@@ -179,12 +179,13 @@ void VideoChannel::backup(quint64 id)
 {
     auto it = m_out.find(id);
     if (it == m_out.end() || it->second.backed) return;
-    auto &out = it->second;
-    out.backed = true;
-    out.next = out.total;
-    out.urgent.clear();
+    // Once TLS owns the complete picture there can be no more UDP repairs.
+    // Keep only the ordered ACK slot. The signal may synchronously stop us.
+    const auto payload = number(id) + it->second.bytes;
+    it->second = {};
+    it->second.backed = true;
     ++m_stats.backups;
-    emit reliable(Type::VideoBackup, number(id) + out.bytes);
+    emit reliable(Type::VideoBackup, payload);
 }
 
 void VideoChannel::datagram(const QByteArray &bytes)
@@ -285,6 +286,7 @@ bool VideoChannel::receive(Type type, const QByteArray &bytes)
         if (id > m_index) return false;
         auto &f = m_in.at(id);
         if (bytes.size() - 8 != (f.format & SizeMask) || !f.backup.isEmpty()) return false;
+        f.assembly = {};
         f.backup = bytes.mid(8);
     } else return false;
     drain();

@@ -1,4 +1,5 @@
 #include "hevc.h"
+#include "gpuvideo.h"
 #include "video.h"
 #include <QtTest>
 
@@ -82,7 +83,10 @@ private slots:
             if (i == 2) settings.bitrateKbps = 2800;
             image.fill(i % 2 ? Qt::green : Qt::blue);
             const auto next = encoder.encode(image, settings);
-            QVERIFY(decoder.decodeQueued(next, true, true, {}, out, true));
+            const bool hidden = i >= 1 && i <= 3;
+            QVERIFY(decoder.decodeQueued(next, true, true, {}, out, true, hidden ?
+                VideoDecoder::Presentation::DeferSoftware : VideoDecoder::Presentation::Immediate));
+            QVERIFY(out.surface || !out.image.isNull()); // Never force GPU readback on restore.
             QCOMPARE(out.size(), image.size());
             const auto pixel = out.toImage().pixelColor(500, 300);
             QVERIFY((i % 2 ? pixel.green() : pixel.blue()) > 205);
@@ -97,6 +101,43 @@ private slots:
         settings.hevc = true;
         QVERIFY(decoder.decodeQueued(encoder.encode(image, settings), false, true, {}, out, true));
         QCOMPARE(out.size(), image.size());
+    }
+
+    void retainedGpuSurfaces()
+    {
+        if (qEnvironmentVariableIntValue("SR_TEST_REQUIRE_HEVC") != 1)
+            QSKIP("Set SR_TEST_REQUIRE_HEVC=1 to test a full D3D11 display pool");
+        VideoEncoder encoder;
+        VideoDecoder decoder, reference;
+        VideoSettings settings{1080, 60, 12000};
+        settings.hevc = true;
+        QImage image(1920, 1080, QImage::Format_RGB32);
+        QList<DisplayFrame> held;
+        QImage first;
+        for (int i = 0; i < 2 * settings.fps + 2; ++i) {
+            image.fill(qRgb(15 + i, 67, 180 - i));
+            const auto bytes = encoder.encode(image, settings);
+            DisplayFrame out, cpu;
+            QVERIFY(reference.decodeQueued(bytes, false, true, {}, cpu, true));
+            QVERIFY(decoder.decodeQueued(bytes, true, true, {}, out, true));
+            QVERIFY(!cpu.image.isNull());
+            if (i < GpuConverter::Capacity) {
+                QVERIFY(out.surface && out.picture);
+                if (!i) first = cpu.image;
+                held.append(out);
+            } else if (i == 2 * settings.fps + 1) {
+                QVERIFY(out.surface && out.picture);
+                QCOMPARE(out.toImage(), cpu.image);
+            } else {
+                // All three display slots are still in use. The next frame
+                // must decode and fall back without restarting the stream.
+                QVERIFY(!out.surface);
+                QCOMPARE(out.image, cpu.image);
+                if (i == 2 * settings.fps) held.removeLast();
+            }
+        }
+        decoder.reset();
+        QCOMPARE(held.first().toImage(), first);
     }
 
     void longGopAndResize()

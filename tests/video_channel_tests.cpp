@@ -173,6 +173,27 @@ private slots:
         QVERIFY(p.ok);
     }
 
+    void reliablePayloadReleasedBeforeAck()
+    {
+        Pair p;
+        QVERIFY(p.open());
+        QTRY_COMPARE(p.ready, 2);
+        QVERIFY(p.start());
+        p.autoAck = false;
+        QByteArray large(1024 * 1024, 'J');
+        QVERIFY(p.sender.sendFrame(large, Rate));
+        QVERIFY(large.isDetached());
+        QCOMPARE(p.sender.queuedBytes(), 0);
+        QTRY_COMPARE(p.delivered.size(), 1);
+        QCOMPARE(p.delivered.first(), large);
+        QCOMPARE(p.backups, 1);
+        QSignalSpy acks(&p.sender, &VideoChannel::acknowledged);
+        QVERIFY(p.sender.receive(Type::FrameAck, {}));
+        QCOMPARE(acks.count(), 1);
+        QVERIFY(!p.sender.receive(Type::FrameAck, {}));
+        QVERIFY(p.ok);
+    }
+
     void reliableBackupAndContinue()
     {
         Pair p;
