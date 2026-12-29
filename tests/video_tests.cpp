@@ -91,6 +91,33 @@ private slots:
         }
     }
 
+    void nativeStrokeContrast()
+    {
+        // At 1:1 a one-pixel stem must stay on its own column. A constant
+        // background would hide any horizontal drift in the YUV conversion.
+        for (const int width : {1920, 1366}) {
+            QImage page(width, 128, QImage::Format_RGB32);
+            page.fill(Qt::black);
+            QPainter painter(&page);
+            for (int x = 8; x < width; x += 16)
+                painter.fillRect(x, 0, 1, page.height(), Qt::white);
+            painter.end();
+            VideoEncoder encoder;
+            VideoDecoder decoder;
+            const auto packet = encoder.encode(page, {1080, 30, 12000, false});
+            QVERIFY(!packet.isEmpty());
+            if (packet.startsWith("\xff\xd8")) QSKIP("No H.264 software encoder");
+            const auto image = decoder.decode(packet, false);
+            QCOMPARE(image.size(), page.size());
+            for (int x = 8; x < width - 1; x += 16) {
+                const int stem = qGreen(image.pixel(x, 64));
+                const int side = std::max(qGreen(image.pixel(x - 1, 64)), qGreen(image.pixel(x + 1, 64)));
+                QVERIFY2(stem - side > 180, qPrintable(QString("width %1, x %2, contrast %3")
+                    .arg(width).arg(x).arg(stem - side)));
+            }
+        }
+    }
+
     void textProfileTransition()
     {
         VideoEncoder encoder;

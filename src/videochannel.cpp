@@ -132,10 +132,13 @@ void VideoChannel::ack()
 
 // Send a cumulative decode watermark alongside the reliable ACK. It
 // may overtake a missing TLS packet, never a decoder or desktop barrier.
-void VideoChannel::decoded()
+void VideoChannel::decoded(bool sendWatermark)
 {
     if (!active() || m_host || m_decoded >= m_next - 1) return;
-    m_path.send(number(++m_decoded) + 'A');
+    ++m_decoded;
+    // A failed HEVC picture is retired on TLS after VideoFallback. A
+    // datagram could overtake that request and reopen input prematurely.
+    if (sendWatermark) m_path.send(number(m_decoded) + 'A');
 }
 
 void VideoChannel::confirm(quint64 through)

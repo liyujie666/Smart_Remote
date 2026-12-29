@@ -271,7 +271,8 @@ void Session::transition(State next)
     } else if (next == Waiting) {
         if (!m_socket || !m_viewer.connected(now, {lan::supportsDisplayLimit(*m_socket),
                 lan::supportsDesktopMode(*m_socket), lan::supportsPeerUpdate(*m_socket),
-                m_peerUpdate.reconnecting(), lan::supportsText(*m_socket), lan::supportsDesktopLock(*m_socket)}))
+                m_peerUpdate.reconnecting(), lan::supportsText(*m_socket), lan::supportsDesktopLock(*m_socket),
+                lan::supportsHevc(*m_socket)}))
             return finish(tr("连接状态异常，已断开。"));
     } else if (next != Viewing) {
         m_viewer.stop();
@@ -283,7 +284,8 @@ void Session::transition(State next)
     m_sampleAt = m_since;
     m_frames = m_fps = 0;
     m_videoBytes = m_throughput = 0;
-    m_sentFrame = 0;
+    m_sentFrame = m_lastHevcFrame = 0;
+    m_hevcFailed = false;
     resetVideoContent();
     m_traceSentUs.fill(-1);
     m_traceReceived.invalidate();
@@ -338,7 +340,7 @@ void Session::connectRelay(const QString &address, const QString &code, const QB
     }
     auto *socket = new QSslSocket(this);
     const bool host = !key.isEmpty();
-    if (!lan::initTls() || !lan::configure(socket, secret, host)) {
+    if (!lan::initTls() || !lan::configure(socket, secret, host, false, true, offerHevc(host))) {
         socket->deleteLater();
         inform(tr("加密组件初始化失败。"));
         return;
@@ -434,7 +436,7 @@ void Session::join(const QString &ip, const QString &code)
         return;
     }
     auto *socket = new QSslSocket(this);
-    if (!lan::configure(socket, key, false)) {
+    if (!lan::configure(socket, key, false, false, true, offerHevc(false))) {
         socket->deleteLater();
         inform(tr("加密组件初始化失败。"));
         return;
@@ -453,7 +455,8 @@ void Session::incoming(qintptr fd)
     if (!socket->setSocketDescriptor(fd) || m_state != Listening || m_socket
         || (m_peerUpdate.restoring() ? socket->peerAddress().toString() != m_peerUpdate.m_expectedPeer
                                      : !m_local.accepts(socket->peerAddress()))
-        || !lan::configure(socket, m_peerUpdate.restoring() ? m_peerUpdate.m_key : lan::normalizeCode(m_code), true)) {
+        || !lan::configure(socket, m_peerUpdate.restoring() ? m_peerUpdate.m_key : lan::normalizeCode(m_code),
+                           true, false, true, offerHevc(true))) {
         socket->abort();
         socket->deleteLater();
         return;
@@ -511,7 +514,7 @@ void Session::hostConnected(bool autoApprove, bool audio)
         return finish(tr("连接状态异常，已断开。"));
     m_host.begin(m_clock.elapsed(), {lan::supportsDisplayLimit(*m_socket),
         lan::supportsDesktopMode(*m_socket), lan::supportsPeerUpdate(*m_socket),
-        lan::supportsText(*m_socket)});
+        lan::supportsText(*m_socket), lan::supportsHevc(*m_socket)});
     if (autoApprove) grant(true, audio);
     else transition(Authorizing);
 }
@@ -787,22 +790,30 @@ bool Session::handleHost(const wire::Message &msg, qint64 now)
     switch (event.action) {
     case Action::Invalid: return false;
     case Action::Ignore: return true;
+    case Action::VideoFallback:
+        // Host has disabled HEVC. The capture worker forces a new picture
+        // on a codec transition, even when DXGI reports a static desktop.
+        qCDebug(sessionVideo) << "Viewer requested H.264";
+        return true;
     case Action::File: return m_transfer.receive(msg.payload, m_locked);
     case Action::PeerUpdate: return m_peerUpdate.receive(msg);
     case Action::Pong: return send(Type::Pong);
-    case Action::FrameAcknowledged:
+    case Action::FrameAcknowledged: {
+        // Only frames in the rejected chain are retired without display.
+        // A local encode failure may have already put an AVC IDR in flight.
+        const auto pending = m_host.stream().pendingCount();
+        const auto seq = m_sentFrame - pending;
+        const bool rejectedHevc = !m_host.hevcNegotiated() && seq <= m_lastHevcFrame;
         if (sessionVideo().isDebugEnabled()) {
-            // The host has already retired the oldest frame.
-            const auto pending = m_host.stream().pendingCount();
-            const auto seq = m_sentFrame - pending;
             const auto sent = m_traceSentUs[seq % m_traceSentUs.size()];
             qCDebug(sessionVideo).nospace() << "ack seq=" << seq
                 << " send_to_ack_us=" << (sent < 0 ? -1 : m_clock.nsecsElapsed() / 1000 - sent)
                 << " pending=" << pending << " queued_bytes=" << queuedBytes();
         }
-        ++m_frames;
-        emit frameAcknowledged();
+        if (!rejectedHevc) ++m_frames;
+        emit frameAcknowledged(rejectedHevc);
         return true;
+    }
     case Action::DisplayLimit:
         m_pendingDisplay = pixels(event.size);
         if (!m_displayTimer.isActive()) m_displayTimer.start();
@@ -864,7 +875,7 @@ bool Session::handleViewer(const wire::Message &msg, qint64 now)
         // Retire them behind any older in-progress decode, preserving ACK order.
         for (int i = m_video.fence(); i > 0; --i) {
             if (!m_viewer.oldestFrame()) {
-                m_video.decoded();
+                m_video.decoded(!m_hevcFailed);
                 if (!send(Type::FrameAck)) return true;
             } else {
                 if (m_retireAfter.size() >= sr::session::StreamControl::MaxFrames) return false;
@@ -913,7 +924,10 @@ bool Session::handleViewer(const wire::Message &msg, qint64 now)
         qCDebug(sessionVideo).nospace() << "rx seq=" << m_viewer.latestFrame()
             << " time_us=" << m_clock.nsecsElapsed() / 1000 << " bytes=" << msg.payload.size()
             << " pending=" << (m_viewer.latestFrame() - m_viewer.oldestFrame() + 1);
-        emit frameReceived(msg.payload);
+        if (event.hevc)
+            emit frameReceived(msg.payload.sliced(sr::wire::HevcPrefix.size()), true);
+        else
+            emit frameReceived(msg.payload, false);
         return true;
     case Action::InputBlocked:
         inform(tr("Windows 未接受输入。请切回普通窗口。如需操作提升权限的任务管理器，请被控端在首页开启管理员模式后重新连接。"));
@@ -943,6 +957,7 @@ void Session::deliverEncoded(const QByteArray &frame, bool refinement)
     }
     m_videoBytes += frame.size();
     const auto seq = ++m_sentFrame;
+    if (sr::wire::isHevcFrame(wire::bytes(frame))) m_lastHevcFrame = seq;
     const auto sent = sessionVideo().isDebugEnabled() ? m_clock.nsecsElapsed() / 1000 : -1;
     m_traceSentUs[seq % m_traceSentUs.size()] = sent;
     const bool sentFrame = m_video.active()
@@ -962,25 +977,35 @@ void Session::frameDecoded()
     completeFrame(m_viewer.oldestFrame());
 }
 
-void Session::completeFrame(Viewer::FrameId frame)
+void Session::completeFrame(Viewer::FrameId frame, bool decoded)
 {
     if (m_state != Viewing || !m_viewer.decoded(frame, m_clock.elapsed())) return;
-    ++m_frames;
-    m_video.decoded();
+    // In-flight frames from a rejected HEVC chain still own FIFO slots.
+    // Do not count them as successful decodes or confirm a pending update.
+    if (decoded) ++m_frames;
+    m_video.decoded(decoded);
     if (!send(Type::FrameAck)) return;
     while (!m_retireAfter.isEmpty() && m_retireAfter.head() == frame) {
         m_retireAfter.dequeue();
-        m_video.decoded();
+        m_video.decoded(!m_hevcFailed);
         if (!send(Type::FrameAck)) return;
     }
-    if (!remoteLocked()) m_peerUpdate.frameDecoded();
+    if (decoded && !remoteLocked()) m_peerUpdate.frameDecoded();
+}
+
+bool Session::offerHevc(bool host) const
+{
+    // Only a viewer needs a hardware decoder. Encoders are tried lazily
+    // with the actual capture size and bitrate after consent.
+    return codecMode() == 0 && (host || codec::VideoDecoder::supportsHevc());
 }
 
 codec::VideoSettings Session::videoSettings() const
 {
     const auto s = m_host.stream().current();
     return {m_keepTextSize ? 1080 : s.height, s.fps, s.bitrateKbps, s.hardware, s.jpegOnly,
-            m_state == Sharing ? m_displayLimit : QSize{}, m_keepTextSize, m_host.stream().adaptive()};
+            m_state == Sharing ? m_displayLimit : QSize{}, m_keepTextSize, m_host.stream().adaptive(),
+            m_host.hevcNegotiated() && !m_hevcFailed};
 }
 
 void Session::requestDisplay(QSize limit)
@@ -1010,8 +1035,11 @@ void Session::reportDesktopMode(QSize requested, QSize actual, bool success)
 void Session::configureVideo(int height, int fps, int mbps, int mode, bool adaptive)
 {
     if (m_state != Idle) return;
-    const auto s = sr::session::VideoSettings::fromOptions(height, fps, mbps, mode);
+    // Keep the existing SDK hardware/software/JPEG modes. Mode 3 is a
+    // local override that uses hardware but omits HEVC from negotiation.
+    const auto s = sr::session::VideoSettings::fromOptions(height, fps, mbps, mode == 3 ? 0 : mode);
     if (!s || !m_host.configure(*s, adaptive)) return;
+    m_codecMode = mode;
     emit profileChanged();
     emit statsChanged();
 }

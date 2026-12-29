@@ -190,12 +190,82 @@ private slots:
         viewer.connectToHostEncrypted(loop, host.listeningPort());
         QTRY_COMPARE(host.state(), Session::Authorizing);
         host.approve(true);
+        QVERIFY(!host.videoSettings().hevc);
         QVERIFY(!host.displayNegotiated());
         QTRY_VERIFY(viewer.bytesAvailable() >= HeaderSize + 1);
         QCOMPARE(viewer.readAll(), pack(Type::Grant, QByteArray(1, 1)));
         // Without negotiated support the new message must still be rejected.
         QVERIFY(viewer.write(pack(Type::DisplayLimit, encodeDisplayLimit({800, 600}))) > 0);
         QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void avcOverride_data()
+    {
+        QTest::addColumn<int>("sender");
+        QTest::addColumn<int>("receiver");
+        QTest::newRow("sender-avc") << 3 << 0;
+        QTest::newRow("receiver-avc") << 0 << 3;
+        QTest::newRow("receiver-software") << 0 << 1;
+        QTest::newRow("sender-software") << 1 << 0;
+    }
+
+    void avcOverride()
+    {
+        QFETCH(int, sender);
+        QFETCH(int, receiver);
+        Session host(endpoints, 0);
+        host.configureVideo(1080, 60, 12, sender, true);
+        host.host(loop);
+        Session viewer(endpoints, host.listeningPort());
+        viewer.configureVideo(1080, 60, 12, receiver, true);
+        viewer.join(loop, host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_COMPARE(viewer.state(), Session::Viewing);
+        QVERIFY(!host.videoSettings().hevc);
+        QVERIFY(host.canSwitchDisplay() && viewer.canSwitchDisplay());
+    }
+
+    void hevcNegotiation_data()
+    {
+        QTest::addColumn<QByteArray>("protocol");
+        QTest::addColumn<bool>("hevc");
+        QTest::addColumn<bool>("mobile");
+        QTest::newRow("android-pre-hevc") << QByteArray("smartremote-text/2") << false << true;
+        QTest::newRow("android-hevc") << QByteArray("smartremote-text/3") << true << true;
+        QTest::newRow("windows-pre-hevc") << QByteArray("smartremote-update/2") << false << false;
+        QTest::newRow("windows-hevc") << QByteArray("smartremote-update/3") << true << false;
+    }
+
+    void hevcNegotiation()
+    {
+        QFETCH(QByteArray, protocol);
+        QFETCH(bool, hevc);
+        QFETCH(bool, mobile);
+        Session host(endpoints, 0);
+        host.host(loop);
+        QSslSocket viewer;
+        QVERIFY(lan::configure(&viewer, lan::normalizeCode(host.code()), false));
+        auto tls = viewer.sslConfiguration();
+        tls.setAllowedNextProtocols({protocol, "smartremote-display/1"});
+        viewer.setSslConfiguration(tls);
+        viewer.connectToHostEncrypted(loop, host.listeningPort());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_VERIFY(viewer.isEncrypted());
+        QCOMPARE(viewer.sslConfiguration().nextNegotiatedProtocol(), protocol);
+        QCOMPARE(host.videoSettings().hevc, hevc);
+        QCOMPARE(host.canSwitchDisplay(), !mobile);
+        QCOMPARE(lan::supportsPeerUpdate(viewer), !mobile);
+        QCOMPARE(lan::supportsText(viewer), mobile);
+        QVERIFY(lan::supportsDesktopLock(viewer));
+        QVERIFY(viewer.write(pack(Type::VideoFallback)) > 0);
+        if (hevc) {
+            QTRY_VERIFY(!host.videoSettings().hevc);
+            QCOMPARE(host.state(), Session::Sharing);
+        } else {
+            QTRY_COMPARE(host.state(), Session::Idle);
+        }
     }
 
     void mobileText_data()

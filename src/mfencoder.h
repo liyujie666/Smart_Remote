@@ -5,7 +5,7 @@
 #include <memory>
 
 namespace codec {
-// H.264 HRD bytes. Some drivers keep the initial buffer across bitrate cuts.
+// HRD bytes. Some drivers keep the initial buffer across bitrate cuts.
 // Limit it even at startup, allowing room for at least two average frames.
 int hrdBytes(int kbps, int fps, int durationMs = 320, int ceiling = 150000);
 
@@ -16,7 +16,7 @@ public:
     MfEncoder();
     ~MfEncoder();
     // Zero selects the legacy buffer at startup and leaves it alone on retune.
-    bool open(QSize size, int fps, int kbps, bool hardware, int bufferBytes);
+    bool open(QSize size, int fps, int kbps, bool hardware, int bufferBytes, bool hevc = false);
     // A driver can accept a write and still fail the verification read.
     // Only Rejected guarantees that no rate change was accepted.
     enum class RateChange { Rejected, Unverified, Applied };

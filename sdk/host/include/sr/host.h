@@ -16,6 +16,7 @@ public:
         bool desktopMode = false;
         bool peerUpdate = false;
         bool text = false;
+        bool hevc = false;
     };
     struct Guards {
         bool updateBusy = false;
@@ -24,7 +25,7 @@ public:
     };
     enum class Action {
         Invalid, Ignore, Pong, FrameAcknowledged, DisplayLimit, DesktopMode,
-        Release, Text, InputBlocked, Input, FilePanelInput, File, PeerUpdate
+        Release, Text, InputBlocked, Input, FilePanelInput, File, PeerUpdate, VideoFallback
     };
     struct Event {
         Action action;
@@ -42,6 +43,7 @@ public:
     bool control() const { return m_grant.control; }
     bool audio() const { return m_grant.audio; }
     bool displayNegotiated() const { return m_phase == Phase::Sharing && m_options.displayLimit; }
+    bool hevcNegotiated() const { return m_phase == Phase::Sharing && m_options.hevc; }
     bool canSwitchDisplay() const { return displayNegotiated() && control() && m_options.desktopMode; }
     bool stopAudio();
     bool allowAudio(wire::Bytes packet) const;

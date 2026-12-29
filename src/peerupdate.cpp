@@ -364,7 +364,7 @@ void PeerUpdate::retry()
         return;
     }
     auto *socket = new QSslSocket(&s);
-    if (!lan::configure(socket, m_key, false)) {
+    if (!lan::configure(socket, m_key, false, false, true, s.offerHevc(false))) {
         socket->deleteLater();
         return s.finish(tr("无法初始化更新重连。"));
     }

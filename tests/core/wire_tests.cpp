@@ -144,6 +144,11 @@ try {
     extension(Type::VideoRepair, "5352021b00000008", 8);
     extension(Type::VideoBackup, "5352021c00000009", 9);
     extension(Type::VideoBackup, "5352021c00400008", MaxFrame + 8);
+    extension(Type::VideoFallback, "5352021d00000000", 0);
+    CHECK(!encodeHeader(Type::VideoFallback, 1));
+    CHECK(!isHevcFrame({}) && !isHevcFrame(unpack("484556", 0)));
+    CHECK(!isHevcFrame(unpack("0000000167", 0)) && !isHevcFrame(unpack("ffd8ffd9", 0)));
+    CHECK(isHevcFrame(unpack("48455643000000014001", 0)));
     CHECK(!encodeHeader(Type::VideoKey, 31) && !encodeHeader(Type::VideoKey, 33));
     CHECK(!encodeHeader(Type::VideoIndex, 11) && !encodeHeader(Type::VideoIndex, 13));
     CHECK(!encodeHeader(Type::VideoRepair, 7) && !encodeHeader(Type::VideoRepair, 9));

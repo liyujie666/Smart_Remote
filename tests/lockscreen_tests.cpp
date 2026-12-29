@@ -100,6 +100,49 @@ private slots:
         QCOMPARE(host.state(), Session::Idle);
     }
 
+    void rejectedUnlockPictureKeepsInputPaused() {
+        if (!codec::VideoDecoder::supportsHevc()) QSKIP("Requires an HEVC-capable viewer");
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow a, b;
+        DesktopView local, remote;
+        std::atomic<bool> allowPicture{false};
+        QList<Input> sent;
+        Bridge sender(host, local, a, [&](QString &, bool, bool refresh) {
+            if (!refresh || !allowPicture) return QImage{};
+            QImage image(640, 360, QImage::Format_RGB32);
+            image.fill(Qt::cyan);
+            return image;
+        }, [&](const Input &input) { sent.append(input); return true; });
+        Bridge receiver(viewer, remote, b, [](QString &, bool, bool) { return QImage{}; },
+                        [](const Input &) { return true; });
+        QSignalSpy inputs(&host, &Session::inputReceived);
+        QSignalSpy acks(&host, &Session::frameAcknowledged);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QVERIFY(host.videoSettings().hevc);
+        event(sender, WTS_SESSION_LOCK);
+        event(sender, WTS_SESSION_UNLOCK);
+        host.sendFrame("HEVCinvalid");
+        QTRY_COMPARE(acks.size(), 1);
+        QVERIFY(acks.first()[0].toBool());
+        QVERIFY(!host.videoSettings().hevc);
+        viewer.sendInput({Input::KeyDown, 65});
+        QTRY_COMPARE(inputs.size(), 1);
+        QVERIFY(sent.isEmpty());
+        allowPicture = true;
+        QTRY_VERIFY(acks.size() >= 2);
+        QCOMPARE(remote.frameSize(), QSize(640, 360));
+        viewer.sendInput({Input::KeyDown, 66});
+        QTRY_COMPARE(sent.size(), 1);
+        QCOMPARE(sent.first().code, 66);
+        viewer.stop();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
     void lockRoundTrip_data() {
         QTest::addColumn<int>("mode");
         QTest::newRow("jpeg") << 2;

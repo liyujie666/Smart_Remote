@@ -1,18 +1,22 @@
 #include "video.h"
 #include "codec.h"
 #include "gpuvideo.h"
+#include "hevc.h"
 #include "mfencoder.h"
 #include "protocol.h"
 #include "screencontent.h"
 #include <QElapsedTimer>
 #include <QLoggingCategory>
+#include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
 #include <cstring>
+#include <d3d11.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 }
@@ -122,11 +126,15 @@ struct Stream {
             sws_freeContext(scale);
             scale = sws_alloc_context();
             if (!scale) return false;
-            // Use a wider kernel for moderate desktop reductions. Keep the
-            // fast path for large reductions, native size and decoder output.
+            // FAST_BILINEAR can blend adjacent columns even at 1:1. Preserve
+            // the luma grid in both directions. When packing NV12, average
+            // each 2x2 chroma cell without filtering across its boundaries.
+            const bool native = source->width == target->width && source->height == target->height;
             const bool reduce = detail && source->width > target->width &&
                 source->width <= 2 * target->width && source->height <= 2 * target->height;
-            av_opt_set_int(scale, "sws_flags", reduce ? SWS_LANCZOS : SWS_FAST_BILINEAR, 0);
+            const int flags = native ? (target->format == AV_PIX_FMT_NV12 ? SWS_AREA : SWS_BILINEAR)
+                                     : (reduce ? SWS_LANCZOS : SWS_FAST_BILINEAR);
+            av_opt_set_int(scale, "sws_flags", flags, 0);
             av_opt_set_int(scale, "srcw", source->width, 0);
             av_opt_set_int(scale, "srch", source->height, 0);
             av_opt_set_int(scale, "src_format", source->format, 0);
@@ -161,7 +169,7 @@ AVPixelFormat chooseFormat(AVCodecContext *ctx, const AVPixelFormat *formats)
         if (*formats == AV_PIX_FMT_D3D11 && ctx->hw_device_ctx) return *formats;
         if (*formats == AV_PIX_FMT_YUV420P || *formats == AV_PIX_FMT_NV12) fallback = *formats;
     }
-    return fallback;
+    return ctx->codec_id == AV_CODEC_ID_HEVC ? AV_PIX_FMT_NONE : fallback;
 }
 }
 
@@ -169,6 +177,7 @@ struct VideoEncoder::Impl : Stream {
     enum class Path { Hardware, FfmpegHardware, WindowsCpu, Software, Jpeg };
     Path path = Path::Jpeg;
     std::unique_ptr<MfEncoder> mf;
+    QByteArray hevcSets;
     VideoSettings settings;
     QSize size;
     qint64 sequence = 0;
@@ -195,7 +204,8 @@ struct VideoEncoder::Impl : Stream {
     {
         // Changing monitors or limits need not restart H.264 when both
         // requests yield the same encoded dimensions.
-        if (size != dimensions || settings.hardware != next.hardware || settings.jpegOnly != next.jpegOnly)
+        if (size != dimensions || settings.hardware != next.hardware || settings.jpegOnly != next.jpegOnly ||
+            settings.hevc != next.hevc)
             return false;
         // At the normal 1080p -> 720p transition a new stream would get a
         // much smaller HRD. Some hardware accepts a live buffer write but
@@ -240,8 +250,10 @@ struct VideoEncoder::Impl : Stream {
         direct = false;
         if (path == Path::WindowsCpu || path == Path::Hardware) {
             mf = std::make_unique<MfEncoder>();
-            name = path == Path::Hardware ? QStringLiteral("H.264 · MF 硬编") : QStringLiteral("H.264 · CPU");
-            return mf->open(size, settings.fps, settings.bitrateKbps, path == Path::Hardware, initialBuffer);
+            name = settings.hevc ? QStringLiteral("H.265 · MF 硬编") :
+                   path == Path::Hardware ? QStringLiteral("H.264 · MF 硬编") : QStringLiteral("H.264 · CPU");
+            return mf->open(size, settings.fps, settings.bitrateKbps, path == Path::Hardware,
+                            initialBuffer, settings.hevc);
         }
         setLayout();
         if (av_frame_get_buffer(frame, 32) < 0) return false;
@@ -282,7 +294,18 @@ struct VideoEncoder::Impl : Stream {
         auto bytes = direct ? mf->encodeDirect()
                             : mf->encode(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1]);
         bool idr = false;
-        if (!nativePicture(bytes, sequence == 1, idr)) return {};
+        if (settings.hevc) {
+            HevcPicture picture;
+            if (!hevcPicture(bytes, picture) || (sequence == 1 && !picture.idr)) return {};
+            idr = picture.idr;
+            if (!picture.parameterSets.isEmpty()) {
+                hevcSets = picture.parameterSets.toByteArray();
+            } else if (idr) {
+                // Some drivers only emit the parameter sets on startup.
+                if (hevcSets.isEmpty() || hevcSets.size() + bytes.size() > wire::MaxJpeg) return {};
+                bytes.insert(picture.afterAud, hevcSets);
+            }
+        } else if (!nativePicture(bytes, sequence == 1, idr)) return {};
         if (sequence == 1) qCDebug(videoLog) << "MF NV12" << (direct ? "direct" : "copy") << size;
         sinceIdr = idr ? 1 : sinceIdr + 1;
         if (idr) groupExtras = 0;
@@ -445,13 +468,19 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
     settings.bitrateKbps = std::clamp(settings.bitrateKbps, 128, 100000);
     const auto target = frameSize(frame.size(), settings.height, settings.displayLimit);
     const QSize even(target.width() & ~1, target.height() & ~1);
+    if (settings.hevc && (!settings.hardware || settings.jpegOnly ||
+                          even.width() < 64 || even.height() < 64)) {
+        d.reset();
+        return {};
+    }
     using Path = Impl::Path;
     auto first = Path::Jpeg;
     if (!d || !d->configure(settings, even, *this)) {
         // A failed native activation can cost a full timeout. For this
         // resolution keep the working fallback until a reset or mode change.
         const bool keepPath = d && d->size == even && d->settings.hardware == settings.hardware &&
-                              d->settings.jpegOnly == settings.jpegOnly && d->path != Path::Jpeg;
+                              d->settings.jpegOnly == settings.jpegOnly && d->settings.hevc == settings.hevc &&
+                              d->path != Path::Jpeg;
         if (!settings.jpegOnly && even.width() >= 64 && even.height() >= 64)
             first = keepPath ? d->path : (settings.hardware ? Path::Hardware : Path::WindowsCpu);
         const auto content = keepPath ? d->content : ScreenContent{};
@@ -462,6 +491,10 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
     } else if (d->path != Path::Jpeg) {
         auto bytes = d->compress(frame);
         if (!bytes.isEmpty()) return bytes;
+        if (settings.hevc) {
+            d.reset();
+            return {};
+        }
         // A device can stop producing packets mid-session. Start an
         // independent CPU stream before resorting to per-frame JPEG.
         if (d->path == Path::Hardware || d->path == Path::FfmpegHardware) first = Path::WindowsCpu;
@@ -471,7 +504,8 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
     }
     for (auto candidate : {Path::Hardware, Path::FfmpegHardware, Path::WindowsCpu, Path::Software}) {
         if (candidate < first) continue;
-        if (candidate == Path::Hardware && !m_liveRate) continue;
+        if (settings.hevc && candidate != Path::Hardware) break;
+        if (candidate == Path::Hardware && !m_liveRate && !settings.hevc) continue;
         if (candidate == Path::WindowsCpu && avcodec_find_encoder_by_name("libx264")) continue;
         if (d->open(candidate, m_limitBursts)) {
             auto bytes = d->compress(frame);
@@ -485,6 +519,11 @@ QByteArray VideoEncoder::encode(const QImage &frame, VideoSettings settings)
         qCDebug(videoLog) << "encoder fallback" << int(candidate);
         d->mf.reset();
         d->close();
+    }
+    // Only the session can switch a negotiated HEVC stream back to H.264.
+    if (settings.hevc) {
+        d.reset();
+        return {};
     }
     // JPEG quality tracks the per-pixel budget. This is not a hard bitrate
     // guarantee; the transport also limits the number of frames in flight.
@@ -509,9 +548,10 @@ struct VideoDecoder::Impl : Stream {
         av_buffer_pool_uninit(&rgbPool);
     }
 
-    bool open(bool hardware)
+    bool open(bool hardware, bool hevc = false)
     {
-        if (!download || !allocate(avcodec_find_decoder(AV_CODEC_ID_H264))) return false;
+        if (!download || !allocate(avcodec_find_decoder(hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264)))
+            return false;
         context->flags |= AV_CODEC_FLAG_LOW_DELAY;
         // Slice workers share one picture. Frame threading would defer the
         // last decoded frame of an idle desktop until more input arrives.
@@ -527,6 +567,7 @@ struct VideoDecoder::Impl : Stream {
             av_hwdevice_ctx_create(&context->hw_device_ctx, AV_HWDEVICE_TYPE_D3D11VA,
                                    nullptr, nullptr, 0);
         }
+        if (hevc && !context->hw_device_ctx) return false;
         return avcodec_open2(context, context->codec, nullptr) >= 0;
     }
 
@@ -540,6 +581,11 @@ struct VideoDecoder::Impl : Stream {
         if (avcodec_send_packet(context, packet) < 0 || avcodec_receive_frame(context, frame) < 0
             || frame->flags & AV_FRAME_FLAG_CORRUPT || frame->decode_error_flags
             || !validDimensions(frame->width, frame->height)) return false;
+        if (context->codec_id == AV_CODEC_ID_HEVC &&
+            (context->profile != AV_PROFILE_HEVC_MAIN || frame->format != AV_PIX_FMT_D3D11 ||
+             !frame->hw_frames_ctx ||
+             reinterpret_cast<const AVHWFramesContext *>(frame->hw_frames_ctx->data)->sw_format != AV_PIX_FMT_NV12))
+            return false;
         // Only presentation work is optional. Receive every decoded picture
         // and check it before bypassing the GPU blit or CPU readback/scaling.
         if (!name.isEmpty() && !(frame->flags & AV_FRAME_FLAG_KEY) &&
@@ -549,7 +595,8 @@ struct VideoDecoder::Impl : Stream {
         if (useGpu && frame->format == AV_PIX_FMT_D3D11) {
             if (auto surface = gpu.convert(frame)) {
                 if (auto *ref = av_frame_clone(frame)) {
-                    name = QStringLiteral("H.264 · D3D11 GPU");
+                    name = context->codec_id == AV_CODEC_ID_HEVC ? QStringLiteral("H.265 · D3D11 GPU")
+                                                                : QStringLiteral("H.264 · D3D11 GPU");
                     out = {{}, std::move(surface), {ref, [](AVFrame *p) { av_frame_free(&p); }}};
                     return true;
                 }
@@ -599,7 +646,8 @@ struct VideoDecoder::Impl : Stream {
             av_frame_free(&rgb);
             return {};
         }
-        name = pixels == download ? QStringLiteral("H.264 · D3D11") : QStringLiteral("H.264 · CPU");
+        name = context && context->codec_id == AV_CODEC_ID_HEVC ? QStringLiteral("H.265 · D3D11") :
+               pixels == download ? QStringLiteral("H.264 · D3D11") : QStringLiteral("H.264 · CPU");
         return QImage(rgb->data[0], w, h, rgb->linesize[0], QImage::Format_RGB32,
             [](void *opaque) {
                 auto *frame = static_cast<AVFrame *>(opaque);
@@ -619,6 +667,29 @@ QImage DisplayFrame::toImage() const
 
 VideoDecoder::VideoDecoder() = default;
 VideoDecoder::~VideoDecoder() = default;
+bool VideoDecoder::supportsHevc()
+{
+    static const bool supported = [] {
+        const AVCodec *decoder = avcodec_find_decoder(AV_CODEC_ID_HEVC);
+        if (!decoder) return false;
+        for (int i = 0; ; ++i) {
+            const auto *config = avcodec_get_hw_config(decoder, i);
+            if (!config) return false;
+            if (config->pix_fmt == AV_PIX_FMT_D3D11 && config->device_type == AV_HWDEVICE_TYPE_D3D11VA &&
+                (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) break;
+        }
+        AVBufferRef *device = nullptr;
+        if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) < 0)
+            return false;
+        const auto release = qScopeGuard([&] { av_buffer_unref(&device); });
+        const auto *hw = reinterpret_cast<const AVHWDeviceContext *>(device->data);
+        auto *video = static_cast<const AVD3D11VADeviceContext *>(hw->hwctx)->video_device;
+        BOOL nv12 = FALSE;
+        return video && SUCCEEDED(video->CheckVideoDecoderFormat(&D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
+                                                                 DXGI_FORMAT_NV12, &nv12)) && nv12;
+    }();
+    return supported;
+}
 void VideoDecoder::reset() { d.reset(); }
 QString VideoDecoder::backend() const { return d ? d->name : QString(); }
 
@@ -635,11 +706,23 @@ DisplayFrame VideoDecoder::decodeForDisplay(const QByteArray &packet, bool gpu, 
 }
 
 bool VideoDecoder::decodeQueued(const QByteArray &packet, bool gpu, bool hardware, QSize skipSize,
-                                DisplayFrame &out)
+                                DisplayFrame &out, bool hevc)
 {
     out = {};
-    if (packet.isEmpty() || packet.size() > wire::MaxJpeg) return false;
+    if (packet.isEmpty() || packet.size() > wire::MaxJpeg) {
+        if (hevc) reset();
+        return false;
+    }
+    if (d && d->context && (d->context->codec_id == AV_CODEC_ID_HEVC) != hevc) reset();
     if (!d) d = std::make_unique<Impl>();
+    if (hevc) {
+        HevcPicture picture;
+        if (hardware && hevcPicture(packet, picture) &&
+            (d->context || (!picture.parameterSets.isEmpty() && d->open(true, true))) &&
+            d->decompress(packet, gpu, skipSize, out)) return true;
+        reset();
+        return false;
+    }
     if (packet.startsWith("\xff\xd8")) {
         if (d->context) d = std::make_unique<Impl>();
         d->name = QStringLiteral("JPEG · CPU");

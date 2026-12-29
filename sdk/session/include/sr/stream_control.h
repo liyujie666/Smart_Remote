@@ -52,7 +52,7 @@ private:
     int flightLimit() const;
     int queueLimit() const;
     bool full() const;
-    struct Frame { std::int64_t sent; int bytes; bool feedback, h264; };
+    struct Frame { std::int64_t sent; int bytes; bool feedback, interFrameCodec; };
     struct Delivery {
         std::int64_t bytes = 0;
         std::int64_t firstAck = 0, lastAck = 0, firstSent = 0, lastSent = 0;

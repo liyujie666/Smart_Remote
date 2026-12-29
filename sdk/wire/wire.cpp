@@ -1,4 +1,5 @@
 #include <sr/wire.h>
+#include <algorithm>
 
 namespace sr::wire {
 namespace {
@@ -20,6 +21,12 @@ bool validDisplay(DisplaySize size)
     return size == DisplaySize{} || (size.width >= 64 && size.height >= 64
         && size.width <= 16384 && size.height <= 16384);
 }
+}
+
+bool isHevcFrame(Bytes frame)
+{
+    return frame.size() >= HevcPrefix.size()
+        && std::equal(HevcPrefix.begin(), HevcPrefix.end(), frame.begin());
 }
 
 bool validSize(Type type, std::size_t size)
@@ -48,6 +55,7 @@ bool validSize(Type type, std::size_t size)
     case Type::Input: return size == 8;
     case Type::Text: return size && size <= MaxTextBytes && size % 2 == 0;
     case Type::Deny:
+    case Type::VideoFallback:
     case Type::FrameAck:
     case Type::Release:
     case Type::Ping:

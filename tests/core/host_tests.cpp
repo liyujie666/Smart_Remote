@@ -145,6 +145,31 @@ void extensions()
     invalid(h, Type::DesktopLock, locked); // status is host-to-viewer only
 }
 
+void hevcFallback()
+{
+    Host h;
+    constexpr std::uint8_t hevc[]{'H', 'E', 'V', 'C', 0, 0, 1, 0x40, 1};
+    sharing(h);
+    CHECK(!h.hevcNegotiated() && !h.encoded(21, hevc));
+    sharing(h);
+    invalid(h, Type::VideoFallback);
+    sharing(h, {}, {.hevc = true});
+    CHECK(!h.encoded(21, sr::wire::HevcPrefix));
+    sharing(h, {}, {.hevc = true});
+    invalid(h, Type::VideoFallback, frame);
+    sharing(h, {}, {.hevc = true});
+    CHECK(h.hevcNegotiated() && h.encoded(21, hevc) && h.encoded(22, hevc));
+    CHECK(h.receive({Type::VideoFallback, {}}, 23, {}).action == Action::VideoFallback);
+    CHECK(!h.hevcNegotiated() && h.stream().pendingCount() == 2);
+    CHECK(h.encoded(24, frame));
+    for (int i = 0; i < 3; ++i)
+        CHECK(h.receive({Type::FrameAck, {}}, 25 + i, {}).action == Action::FrameAcknowledged);
+    CHECK(h.stream().pendingCount() == 0 && h.phase() == Phase::Sharing);
+    CHECK(!h.encoded(28, hevc));
+    sharing(h, {}, {.hevc = true});
+    CHECK(h.hevcNegotiated());
+}
+
 void timers()
 {
     Host h;
@@ -205,6 +230,7 @@ try {
     permissions();
     inputGuards();
     extensions();
+    hevcFallback();
     timers();
     video();
     return 0;

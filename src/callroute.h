@@ -13,7 +13,7 @@ class CallRoute final : public QTcpServer {
 public:
     CallRoute(QObject *parent, const QList<lan::Endpoint> &interfaces, quint16 port,
               QHostAddress server, quint16 signalPort, QByteArray secret, bool host,
-              QHostAddress observed);
+              QHostAddress observed, bool hevc = false);
     void start();
     void message(const QJsonObject &msg);
     void cancel();
@@ -40,7 +40,7 @@ private:
     QHostAddress m_server, m_observed;
     quint16 m_port, m_signalPort, m_relayPort = 0;
     QByteArray m_secret, m_room, m_ticket;
-    bool m_host, m_up = false, m_committed = false, m_advancing = false;
+    bool m_host, m_hevc, m_up = false, m_committed = false, m_advancing = false;
     QString m_stage = "lan";
     QTimer m_deadline;
     QSslSocket *m_socket = nullptr;

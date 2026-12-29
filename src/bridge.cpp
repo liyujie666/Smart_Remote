@@ -115,6 +115,8 @@ public:
     }
     QSize lastDisplayLimit;
     int lastHeight = 0;
+    bool lastHevc = false;
+    bool rejectHevc = false;
     codec::VideoEncoder encoder;
     codec::VideoDecoder decoder;
     const bool coalesce = qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_COALESCE") != 1;
@@ -145,10 +147,13 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         m_precision.setHandle(timer);
         connect(&m_precision, &QWinEventNotifier::activated, this, &Bridge::capture);
     }
-    connect(&session, &Session::frameAcknowledged, this, [this] {
+    connect(&session, &Session::frameAcknowledged, this, [this](bool rejectedHevc) {
         // A separate input path may overtake a frame ACK. Discard datagrams
         // from the old layout before accepting actions on the new desktop.
-        if (m_resumeAfterAcks > 0 && !--m_resumeAfterAcks && m_session.m_control.active()) {
+        // A rejected first picture of the new layout cannot reopen input.
+        // Consume older slots but keep the final slot until a usable picture.
+        if (m_resumeAfterAcks > 0 && (m_resumeAfterAcks > 1 || !rejectedHevc) &&
+            !--m_resumeAfterAcks && m_session.m_control.active()) {
             m_input.release();
             if (!m_session.renewControl()) return;
         }
@@ -389,6 +394,7 @@ void Bridge::changed()
         worker->resetCapture();
         worker->display = {};
         worker->decoder.reset();
+        worker->rejectHevc = false;
     });
     const auto hwnd = reinterpret_cast<HWND>(m_window.winId());
     if (m_hotkey) UnregisterHotKey(hwnd, StopId);
@@ -556,7 +562,7 @@ void Bridge::capture()
         bool captured = false;
         QImage frame;
         const bool refresh = settings.displayLimit != m_worker->lastDisplayLimit
-            || settings.height != m_worker->lastHeight;
+            || settings.height != m_worker->lastHeight || settings.hevc != m_worker->lastHevc;
         if (m_worker->grab) {
             frame = m_worker->grab(error, includePointer, refresh);
             captured = true;
@@ -594,16 +600,39 @@ void Bridge::capture()
         } else if (!frame.isNull()) {
             m_worker->lastDisplayLimit = settings.displayLimit;
             m_worker->lastHeight = settings.height;
+            m_worker->lastHevc = settings.hevc;
         }
         trace.captured = trace.us();
-        const auto packet = expired ? QByteArray{} :
+        auto packet = expired ? QByteArray{} :
             m_worker->encode(frame, settings, captured && !refresh && error.isEmpty(), mayRefine, epoch);
+        bool fallback = false;
+        if (settings.hevc) {
+            constexpr auto prefix = sr::wire::HevcPrefix;
+            if ((!frame.isNull() && packet.isEmpty()) ||
+                packet.size() > wire::MaxJpeg - qsizetype(prefix.size())) {
+                // Restart on the same picture. A static desktop might not
+                // produce another update until the user moves the mouse.
+                fallback = true;
+                m_worker->encoder.reset();
+                m_worker->lastHevc = false;
+                auto avc = settings;
+                avc.hevc = false;
+                if (!frame.isNull()) packet = m_worker->encode(frame, avc, false, false, epoch);
+                else {
+                    packet.clear();
+                    m_worker->lastHeight = 0;
+                }
+            } else if (!packet.isEmpty()) {
+                packet.prepend(reinterpret_cast<const char *>(prefix.data()), prefix.size());
+            }
+        }
         const bool refinement = frame.isNull() && !packet.isEmpty();
         trace.done = trace.us();
         const auto codec = m_worker->encoder.backend();
         const bool text = m_worker->encoder.textDesktop();
         if (!frame.isNull() && packet.isEmpty()) error = tr("画面编码失败，请检查视频组件。");
-        QMetaObject::invokeMethod(this, [this, generation, packet, error, backend, codec, result, binding, trace, refinement, text, expired] {
+        QMetaObject::invokeMethod(this, [this, generation, packet, error, backend, codec, result, binding, trace,
+                                         refinement, text, expired, fallback, hevc = settings.hevc] {
             if (generation != m_generation) return;
             m_busy = false;
             // Encoding may finish after the console moves but before the WTS
@@ -618,7 +647,13 @@ void Bridge::capture()
                 m_session.desktopState(true, m_detached || m_suspended);
                 return;
             }
-            if (expired) {
+            if (fallback) {
+                m_session.m_hevcFailed = true;
+                qCDebug(bridgeVideo) << "Hardware HEVC unavailable, using H.264";
+            }
+            // A rejection can overtake a worker job. Only the discarded
+            // HEVC chain can depend on this picture, never the new AVC IDR.
+            if (expired || (hevc && !fallback && !m_session.m_host.hevcNegotiated())) {
                 m_deadline = m_clock.nsecsElapsed();
                 scheduleCapture();
                 return;
@@ -651,7 +686,7 @@ void Bridge::capture()
     });
 }
 
-void Bridge::decode(const QByteArray &packet)
+void Bridge::decode(const QByteArray &packet, bool hevc)
 {
     const auto hardware = m_session.videoSettings().hardware;
     const bool gpu = hardware && m_view.gpuDevice();
@@ -660,7 +695,7 @@ void Bridge::decode(const QByteArray &packet)
     // Frame IDs are monotonic across sessions. This hint alone can never
     // discard a reference picture or cross the generation/revision fences.
     m_worker->latestReceived.store(frame, std::memory_order_relaxed);
-    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware, gpu, frame, revision,
+    QMetaObject::invokeMethod(m_worker, [this, generation = m_generation, packet, hardware, gpu, frame, revision, hevc,
                                         trace = MediaTrace{m_session.m_traceReceived}]() mutable {
         trace.started = trace.us();
         auto &worker = *m_worker;
@@ -668,7 +703,13 @@ void Bridge::decode(const QByteArray &packet)
         const bool behind = worker.coalesce && worker.latestReceived.load(std::memory_order_relaxed) > frame;
         const auto skip = worker.display.skipSize(behind, worker.displayClock.elapsed());
         codec::DisplayFrame image;
-        const bool ok = worker.decoder.decodeQueued(packet, gpu, hardware, skip, image);
+        const bool ok = !(hevc && worker.rejectHevc) &&
+            worker.decoder.decodeQueued(packet, gpu, hardware, skip, image, hevc);
+        if (!ok && hevc && !worker.rejectHevc) {
+            worker.rejectHevc = true;
+            worker.decoder.reset();
+            worker.display = {};
+        }
         const bool converted = !image.isNull();
         auto ticket = ok && worker.coalesce
             ? worker.display.complete(std::move(image), worker.displayClock.elapsed())
@@ -676,7 +717,7 @@ void Bridge::decode(const QByteArray &packet)
         trace.done = trace.us();
         const auto backend = worker.decoder.backend();
         QMetaObject::invokeMethod(this, [this, generation, ticket = std::move(ticket), ok, converted,
-                                         backend, frame, revision, trace] {
+                                         backend, frame, revision, trace, hevc] {
             if (generation != m_generation) return;
             const auto image = ticket.claim();
             qCDebug(bridgeVideo).nospace() << "decode seq=" << frame
@@ -684,6 +725,14 @@ void Bridge::decode(const QByteArray &packet)
                 << " rx_to_decode_us=" << trace.done << " return_us=" << trace.us() - trace.done
                 << " ok=" << ok << " current=" << (revision == m_viewRevision)
                 << " converted=" << converted << " ready=" << !image.isNull();
+            if (!ok && hevc) {
+                if (!m_session.m_hevcFailed) {
+                    m_session.m_hevcFailed = true;
+                    if (!m_session.send(wire::Type::VideoFallback)) return;
+                }
+                m_session.completeFrame(frame, false);
+                return;
+            }
             if (!ok) {
                 m_session.finish(tr("收到无法解码的画面，已断开。"));
                 return;

@@ -110,11 +110,17 @@ QSize DesktopView::physicalScreenSize(const QString &deviceName, QSize estimate)
     return estimate;
 }
 
+void DesktopView::itemChange(ItemChange change, const ItemChangeData &data)
+{
+    QQuickItem::itemChange(change, data);
+    if (change == ItemDevicePixelRatioHasChanged) update();
+}
+
 void DesktopView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
-    // A static desktop may produce no new frames after a fullscreen toggle.
-    if (newGeometry.size() != oldGeometry.size()) update();
+    // Moving the toolbar can change physical pixel alignment on a still frame.
+    if (newGeometry != oldGeometry) update();
 }
 
 void DesktopView::present(const QImage &frame, quint64 sequence, QElapsedTimer received)
@@ -147,7 +153,18 @@ void DesktopView::presentFrame(const codec::DisplayFrame &frame, quint64 sequenc
 QRectF DesktopView::imageRect() const
 {
     if (m_frame.isNull() || width() <= 0 || height() <= 0) return {};
-    QSizeF target = QSizeF(frameSize()).scaled(width(), height(), Qt::KeepAspectRatio);
+    // A centered image with an odd number of spare pixels would land
+    // halfway between texels. Snap only at native size, including at
+    // fractional Windows DPI. Input and rendering share this rectangle.
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    const QPointF origin = mapToScene(QPointF{}) * dpr;
+    const QPoint end = (origin + QPointF(width(), height()) * dpr).toPoint();
+    const QPoint spare = end - origin.toPoint() - QPoint(frameSize().width(), frameSize().height());
+    if (std::min(spare.x(), spare.y()) == 0) {
+        const QPoint start = origin.toPoint() + QPoint(spare.x() / 2, spare.y() / 2);
+        return {(QPointF(start) - origin) / dpr, QSizeF(frameSize()) / dpr};
+    }
+    const QSizeF target = QSizeF(frameSize()).scaled(width(), height(), Qt::KeepAspectRatio);
     return {(width() - target.width()) / 2, (height() - target.height()) / 2,
             target.width(), target.height()};
 }

@@ -84,7 +84,8 @@ Popup {
             ChoiceBox {
                 id: codec
                 width: parent.width; height: 42
-                model: ["优先硬件 H.264，失败时自动回退", "软件编解码，允许回退 JPEG", "共享时使用 JPEG，接收时使用软件解码"]
+                objectName: "videoCodec"
+                model: ["自动选择硬件 H.265，不支持时回退 H.264", "软件 H.264，允许回退 JPEG", "共享时使用 JPEG，接收时使用软件解码", "优先硬件 H.264，禁用 H.265"]
             }
         }
         CheckBox {

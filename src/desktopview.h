@@ -31,6 +31,7 @@ signals:
     void userInput(const wire::Input &event);
     void releaseRequested();
 protected:
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseDoubleClickEvent(QMouseEvent *e) override;

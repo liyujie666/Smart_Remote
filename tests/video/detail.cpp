@@ -1,5 +1,6 @@
 // Offscreen hardware codec comparison. No capture, pacing sleeps or network.
 #include "document.h"
+#include "hevc.h"
 #include "measure.h"
 #include "mixed.h"
 #include "video.h"
@@ -70,6 +71,41 @@ struct Quality {
     }
 };
 
+// Submit exactly one desktop, then exhaust the production encoder's
+// refinement allowance. No timing or network eligibility is simulated.
+bool still(const QImage &doc, bool mixed, int offset, bool hevc, const QString &preview)
+{
+    codec::VideoEncoder encoder;
+    codec::VideoDecoder decoder;
+    codec::VideoSettings settings;
+    settings.hevc = hevc;
+    settings.adaptive = true;
+    const auto source = doc.copy(0, offset, 1920, 1080);
+    const char *scene = mixed ? "mixed" : "code";
+    QImage last;
+    for (int i = 0; ; ++i) {
+        const auto packet = i ? encoder.refine(settings) : encoder.encode(source, settings);
+        if (packet.isEmpty()) {
+            if (i < 2) return false;
+            break;
+        }
+        codec::DisplayFrame output;
+        if (!decoder.decodeQueued(packet, false, true, {}, output, hevc) ||
+            output.image.size() != source.size() || !decoder.backend().contains("D3D11")) return false;
+        last = output.image;
+        Quality q;
+        q.measure(source, last, mixed, offset);
+        std::printf("%s,%d,%s,%d,%d", scene, offset, hevc ? "hevc_mf" : "mf", i, int(packet.size()));
+        q.print();
+        std::putchar('\n');
+    }
+    if (!preview.isEmpty() && !offset) {
+        const auto name = QDir(preview).filePath(QString::fromLatin1(scene) + "-still-");
+        if (!source.save(name + "source.png") || !last.save(name + (hevc ? "hevc.png" : "avc.png"))) return false;
+    }
+    return true;
+}
+
 bool run(const QImage &doc, bool mixed, int offset, int h, int fps, int kbps, const QString &preview)
 {
     const char *scene = mixed ? "mixed" : "code";
@@ -81,6 +117,7 @@ bool run(const QImage &doc, bool mixed, int offset, int h, int fps, int kbps, co
     int keys = 0, peak = 0, firstBytes = 0, restPeak = 0, samples = 0, textFrames = 0;
     const int frames = fps * 4;
     codec::VideoSettings settings{h, fps, kbps, true};
+    settings.hevc = QCoreApplication::arguments().contains("--hevc");
     settings.adaptive = fps == 60; // The startup probe uses the default adaptive profile.
     // Simulate entry to the retained-size rung, including its HRD budget.
     settings.textProfile = h == 1080 && fps <= 30 && qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_DETAIL") != 1;
@@ -94,8 +131,12 @@ bool run(const QImage &doc, bool mixed, int offset, int h, int fps, int kbps, co
         const auto packet = encoder.encode(source, settings);
         const double ms = timer.nsecsElapsed() / 1e6;
         textFrames += encoder.textDesktop();
-        auto image = decoder.decode(packet, true);
-        if (packet.isEmpty() || !encoder.backend().contains("MF") ||
+        codec::DisplayFrame output;
+        codec::HevcPicture picture;
+        if (!decoder.decodeQueued(packet, false, true, {}, output, settings.hevc) ||
+            (settings.hevc && !codec::hevcPicture(packet, picture))) return false;
+        auto image = output.image;
+        if (!encoder.backend().contains("MF") ||
             !decoder.backend().contains("D3D11") || image.size() != QSize(h * 16 / 9, h)) {
             std::fprintf(stderr, "Hardware codec failed: %s %dp%d %d offset %d frame %d (%s / %s)\n",
                          scene, h, fps, kbps, offset, i, encoder.backend().toUtf8().constData(),
@@ -104,7 +145,7 @@ bool run(const QImage &doc, bool mixed, int offset, int h, int fps, int kbps, co
         }
         const int size = int(packet.size());
         bytes += size;
-        keys += int(idr(packet));
+        keys += int(settings.hevc ? picture.idr : idr(packet));
         peak = std::max(peak, size);
         if (!i) firstBytes = size;
         else {
@@ -124,7 +165,8 @@ bool run(const QImage &doc, bool mixed, int offset, int h, int fps, int kbps, co
         }
         if (save) {
             const QString name = QDir(preview).filePath(QString("%1-%2p%3-%4-f45-")
-                .arg(QString::fromLatin1(scene)).arg(h).arg(fps).arg(kbps));
+                .arg(QString::fromLatin1(scene)).arg(h).arg(fps).arg(kbps))
+                + (settings.hevc ? "hevc-" : "");
             if (!source.save(name + "source.png") || !image.save(name + "decoded.png")) return false;
         }
     }
@@ -132,7 +174,7 @@ bool run(const QImage &doc, bool mixed, int offset, int h, int fps, int kbps, co
     const double mean = std::accumulate(times.begin(), times.end(), 0.) / times.size();
     const double p95 = times[(95 * times.size() + 99) / 100 - 1];
     std::printf("%s,%d,%s,%d,%d,%d,%d,%d,%d,%.3f,%d,%d,%d,%d,%.4f,%.4f",
-        scene, offset, encoder.backend().contains("FFmpeg") ? "ffmpeg_mf" : "mf",
+        scene, offset, settings.hevc ? "hevc_mf" : encoder.backend().contains("FFmpeg") ? "ffmpeg_mf" : "mf",
         h, fps, kbps, frames, samples, textFrames, .008 * bytes * fps / frames, keys, peak,
         firstBytes, restPeak, mean, p95);
     first.print();
@@ -149,6 +191,16 @@ int main(int argc, char **argv)
     const bool startup = app.arguments().contains("--startup");
     const QString preview = qEnvironmentVariable("SR_DETAIL_PREVIEW");
     if (!preview.isEmpty() && !QDir().mkpath(preview)) return 1;
+    if (app.arguments().contains("--still")) {
+        std::puts("scene,offset,backend,refinements,bytes,text_mae,edge_mae,y_psnr,color_rgb_mae,line_mae");
+        for (bool mixed : {false, true}) {
+            const auto doc = mixed ? mixedDocument() : scrollingDocument();
+            if (doc.isNull()) return 2;
+            for (int offset : {0, 23, 46})
+                if (!still(doc, mixed, offset, app.arguments().contains("--hevc"), preview)) return 3;
+        }
+        return 0;
+    }
     std::puts("scene,offset,backend,height,fps,target_kbps,frames,samples,text_frames,actual_kbps,idrs,peak_bytes,"
               "first_bytes,rest_peak_bytes,rest_mean_ms,rest_p95_ms,first_text_mae,first_edge_mae,"
               "first_y_psnr,first_color_rgb_mae,first_line_mae,text_mae,edge_mae,y_psnr,color_rgb_mae,line_mae");

@@ -160,6 +160,23 @@ private slots:
         QVERIFY(!view.toDesktop({0, 0}));
     }
 
+    void nativeDesktopAlignment()
+    {
+        DesktopView view;
+        view.present(QImage(1920, 1080, QImage::Format_RGB32));
+        view.setSize({1921, 1080});
+        QCOMPARE(view.imageRect(), QRectF(0, 0, 1920, 1080));
+        QCOMPARE(*view.toDesktop({1919, 1079}), QPoint(65535, 65535));
+        QVERIFY(!view.toDesktop({1920.5, 500}));
+        // Fractional toolbar origin. Round both physical edges, otherwise
+        // rounding the available height alone would clip the last row.
+        view.setY(101.5);
+        view.setSize({1920, 1079.75});
+        QCOMPARE(view.imageRect().height(), 1079.75);
+        view.setSize({1920, 1080.25});
+        QCOMPARE(view.imageRect(), QRectF(0, 0.5, 1920, 1080));
+    }
+
     void captureInitialization()
     {
         // Allocate the native output and buffers only. Never read screen pixels.
@@ -2043,11 +2060,67 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
+    void hevcStaticRecovery()
+    {
+        if (!codec::VideoDecoder::supportsHevc()) {
+            if (qEnvironmentVariableIntValue("SR_TEST_REQUIRE_HEVC")) QFAIL("Missing HEVC decoder");
+            QSKIP("HEVC hardware required");
+        }
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0);
+        host.host("127.0.0.1");
+        Session viewer(loop, host.listeningPort());
+        QQuickWindow a, b;
+        DesktopView local, remote;
+        std::atomic<int> refreshes{0};
+        Bridge sender(host, local, a, [&](QString &, bool, bool refresh) {
+            if (!refresh) return QImage{};
+            ++refreshes;
+            QImage image(1280, 720, QImage::Format_RGB32);
+            image.fill(Qt::cyan);
+            return image;
+        }, [](const Input &) { return true; });
+        Bridge receiver(viewer, remote, b, [](QString &, bool, bool) { return QImage{}; },
+                        [](const Input &) { return true; });
+        QSignalSpy acks(&host, &Session::frameAcknowledged);
+        QSignalSpy frames(&viewer, &Session::frameReceived);
+        viewer.join("127.0.0.1", host.code());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(false);
+        QVERIFY(host.videoSettings().hevc);
+        QTRY_VERIFY(!acks.isEmpty());
+        QCOMPARE(remote.frameSize(), QSize(1280, 720));
+        if (!host.videoSettings().hevc) {
+            if (qEnvironmentVariableIntValue("SR_TEST_REQUIRE_HEVC")) QFAIL("Missing HEVC encoder");
+            QVERIFY(!frames.first()[1].toBool());
+            QSKIP("HEVC encoder unavailable, local fallback succeeded");
+        }
+        QVERIFY(frames.first()[1].toBool());
+        QVERIFY(viewer.backend().startsWith("H.265"));
+        QTRY_VERIFY(host.canSendFrame());
+        const int before = acks.size();
+        // Two in-flight, invalid AUs. Send one rejection and retire both
+        // in FIFO order, then display the forced AVC IDR on an idle desktop.
+        host.sendFrame("HEVCinvalid-1");
+        QVERIFY(host.canSendFrame());
+        host.sendFrame("HEVCinvalid-2");
+        QTRY_VERIFY(acks.size() >= before + 3);
+        QVERIFY(acks.at(before)[0].toBool() && acks.at(before + 1)[0].toBool());
+        QVERIFY(!acks.at(before + 2)[0].toBool());
+        QVERIFY(!host.videoSettings().hevc);
+        QVERIFY(host.backend().startsWith("H.264"));
+        QVERIFY(viewer.backend().startsWith("H.264"));
+        QVERIFY(!frames.last()[1].toBool());
+        QCOMPARE(refreshes.load(), 2);
+        QCOMPARE(viewer.state(), Session::Viewing);
+        QCOMPARE(host.state(), Session::Sharing);
+    }
+
     void refinementWaitsForAck()
     {
         const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
         Session host(loop, 0);
-        host.configureVideo(720, 30, 2, 0, true);
+        host.configureVideo(720, 30, 2, 3, true); // This fixture uses an AVC-only decoder.
         host.host("127.0.0.1");
         Session viewer(loop, host.listeningPort());
         QQuickWindow window;
@@ -2110,7 +2183,7 @@ private slots:
             StillTrial trial{document, offset, {}};
             QElapsedTimer timeline;
             Session host(loop, 0);
-            host.configureVideo(height, height == 1080 ? 45 : 30, height == 1080 ? 3 : 1, 0, false);
+            host.configureVideo(height, height == 1080 ? 45 : 30, height == 1080 ? 3 : 1, 3, false);
             host.host("127.0.0.1");
             VideoLink link;
             QVERIFY(link.listen(QHostAddress::LocalHost));
@@ -2164,7 +2237,7 @@ private slots:
             std::unique_ptr<QQuickWindow> scene;
             QList<int> draws;
             Session host(loop, 0);
-            host.configureVideo(1080, 60, 12, 0, true);
+            host.configureVideo(1080, 60, 12, 3, true); // Preserve the AVC benchmark baseline.
             host.host("127.0.0.1");
             VideoLink link;
             QVERIFY(link.listen(QHostAddress::LocalHost));
@@ -2277,7 +2350,7 @@ private slots:
         for (int offset : {0, 23, 46}) {
             const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
             Session host(loop, 0);
-            host.configureVideo(1080, 60, 12, 0, true);
+            host.configureVideo(1080, 60, 12, 3, true);
             host.host("127.0.0.1");
             VideoLink link;
             QVERIFY(link.listen(QHostAddress::LocalHost));

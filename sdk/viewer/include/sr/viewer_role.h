@@ -32,6 +32,7 @@ public:
         bool requireControl = false;
         bool text = false;
         bool desktopLock = false;
+        bool hevc = false;
     };
     enum class Action {
         Invalid, Deny, Grant, Frame, Pong, InputBlocked, Audio, AudioStopped,
@@ -42,6 +43,7 @@ public:
         wire::DisplaySize requested{}, actual{};
         bool current = false; // matches the latest request
         bool success = false; // successful restore or exact mode match
+        bool hevc = false; // Frame payload begins with wire::HevcPrefix
     };
 
     void begin(std::int64_t now, bool routed);

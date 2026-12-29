@@ -22,7 +22,7 @@ public:
     bool active() const { return m_active; }
     bool sendFrame(const QByteArray &frame, int kbps);
     void ack();
-    void decoded();
+    void decoded(bool sendWatermark = true);
     bool stalled() const;
     int queuedBytes() const;
     bool receive(wire::Type type, const QByteArray &payload);

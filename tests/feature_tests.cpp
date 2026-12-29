@@ -482,10 +482,13 @@ private slots:
         session.configureVideo(900, 60, 12, 1, false);
         for (const int fps : {14, 241}) session.configureVideo(720, fps, 12, 1, false);
         for (const int mbps : {0, 101}) session.configureVideo(720, 60, mbps, 1, false);
-        for (const int mode : {-1, 3}) session.configureVideo(720, 60, 12, mode, false);
+        for (const int mode : {-1, 4}) session.configureVideo(720, 60, 12, mode, false);
         QCOMPARE(changes.count(), 1);
         QVERIFY(session.videoSettings() == target);
         QVERIFY(session.adaptive());
+        session.configureVideo(720, 15, 1, 3, false);
+        QCOMPARE(session.codecMode(), 3);
+        QVERIFY(session.videoSettings().hardware && !session.videoSettings().hevc);
         session.configureVideo(720, 15, 1, 1, false);
         QCOMPARE(session.codecMode(), 1);
         QCOMPARE(session.targetMbps(), 1);

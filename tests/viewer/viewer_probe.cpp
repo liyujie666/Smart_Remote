@@ -136,6 +136,12 @@ int main(int argc, char **argv)
     sr_callbacks cb{sizeof(sr_callbacks), SR_LAN_ABI, &e, Events::event, Events::frame};
     auto *client = sr_create(&cb);
     CHECK(client);
+    // Offer text/3 to both frozen releases. They must select the legacy
+    // display protocol and deliver only the normal JPEG/AVC callbacks.
+    sr_set_hevc_sink(client, [](void *, uint64_t, uint64_t, const uint8_t *, uint32_t) -> int32_t {
+        CHECK(false);
+        return 0;
+    });
     const auto id = sr_connect_lan(client, ip.data(), uint32_t(ip.size()), code.data(), uint32_t(code.size()));
     CHECK(id);
     e.until([&] { return e.waits == 1 && e.sid == id; });

@@ -71,15 +71,24 @@ unsigned int serverKey(SSL *, const char *identity, unsigned char *data, unsigne
     return sizeof(Key) - 1;
 }
 
-enum class Offer { Lock, Text, Display };
+enum class Offer { Hevc, Lock, Text, Display, OldHost };
 
 int negotiate(SSL *, const unsigned char **selected, unsigned char *length,
               const unsigned char *offers, unsigned int n, void *option)
 {
+    const auto choice = *static_cast<const Offer *>(option);
+    constexpr char hevc[] = "\x12smartremote-text/3";
+    if (choice == Offer::Hevc || choice == Offer::OldHost) {
+        CHECK(n > sizeof(hevc) - 1 && std::memcmp(offers, hevc, sizeof(hevc) - 1) == 0);
+        *selected = offers + 1;
+        *length = offers[0];
+        offers += sizeof(hevc) - 1;
+        n -= sizeof(hevc) - 1;
+    }
     constexpr char proto[] = "\x12smartremote-text/2\x12smartremote-text/1\x15smartremote-display/1";
     CHECK(n == sizeof(proto) - 1 && std::memcmp(offers, proto, n) == 0);
-    const auto choice = *static_cast<const Offer *>(option);
-    if (choice != Offer::Lock) offers += 1 + offers[0];
+    if (choice == Offer::Hevc) return SSL_TLSEXT_ERR_OK;
+    if (choice == Offer::Text || choice == Offer::Display) offers += 1 + offers[0];
     if (choice == Offer::Display) offers += 1 + offers[0];
     *selected = offers + 1;
     *length = offers[0];
@@ -115,10 +124,13 @@ void exchange(Stream &stream, const char *hint, bool display, std::string_view c
         closesocket(fd);
     });
     std::atomic_bool cancelled = false;
+    stream.offerHevc(choice == Offer::Hevc || choice == Offer::OldHost);
     CHECK(stream.connect(listener.address, code, cancelled) == expected);
     CHECK(stream.displayLimit() == (display && expected == Error::None));
     CHECK(stream.textInput() == (display && expected == Error::None && choice != Offer::Display));
-    CHECK(stream.desktopLock() == (display && expected == Error::None && choice == Offer::Lock));
+    CHECK(stream.desktopLock() == (display && expected == Error::None
+                                   && choice != Offer::Text && choice != Offer::Display));
+    CHECK(stream.hevc() == (display && expected == Error::None && choice == Offer::Hevc));
     if (expected == Error::None) {
         std::array<std::uint8_t, 1> byte{};
         CHECK(stream.read(byte) == 0); // Peer is waiting for our request.
@@ -136,7 +148,75 @@ void exchange(Stream &stream, const char *hint, bool display, std::string_view c
     server.join();
     stream.close();
     stream.close();
-    CHECK(!stream.displayLimit() && !stream.textInput() && !stream.desktopLock());
+    CHECK(!stream.displayLimit() && !stream.textInput() && !stream.desktopLock() && !stream.hevc());
+}
+
+// The Android JNI bridge uses these same two sinks and reports decoder
+// failures asynchronously. Keep all in-flight pictures on one TLS session.
+void hevcFallback()
+{
+    Listener listener;
+    struct State {
+        sr_client *client = nullptr;
+        std::atomic_int ended = -1;
+    } s;
+    const sr_callbacks cb{sizeof(sr_callbacks), SR_LAN_ABI, &s,
+        [](void *p, uint64_t, int32_t kind, int32_t value) {
+            if (kind == SR_ENDED) static_cast<State *>(p)->ended = value;
+            if (kind == SR_VIEWING) CHECK(value == SR_DISPLAY); // view-only
+        },
+        [](void *p, uint64_t session, uint64_t frame, const uint8_t *data, uint32_t n) -> int32_t {
+            CHECK(frame == 4 && n == 4 && !std::memcmp(data, "\0\0\1\x67", 4));
+            sr_decoded(static_cast<State *>(p)->client, session, frame, 1);
+            return 1;
+        }
+    };
+    s.client = sr_create(&cb);
+    CHECK(s.client);
+    sr_set_hevc_sink(s.client, [](void *p, uint64_t id, uint64_t frame, const uint8_t *data, uint32_t n) -> int32_t {
+        CHECK(frame >= 1 && frame <= 3 && n == 5 && !std::memcmp(data, "\0\0\1\x40\1", 5));
+        auto *client = static_cast<State *>(p)->client;
+        if (frame == 1) sr_decoded(client, id, frame, 1);
+        else sr_video_fallback(client, id, frame);
+        return 1;
+    });
+    const auto id = sr_connect_lan(s.client, listener.address.data(), listener.address.size(), Key, sizeof(Key) - 1);
+    CHECK(id);
+    Socket peer = accept(listener.fd, nullptr, nullptr);
+    CHECK(peer != BadSocket);
+    auto *ctx = SSL_CTX_new(TLS_server_method());
+    CHECK(ctx && SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION));
+    CHECK(SSL_CTX_set_cipher_list(ctx, Suite) && SSL_CTX_use_psk_identity_hint(ctx, Identity));
+    SSL_CTX_set_psk_server_callback(ctx, serverKey);
+    Offer choice = Offer::Hevc;
+    SSL_CTX_set_alpn_select_cb(ctx, negotiate, &choice);
+    auto *ssl = SSL_new(ctx);
+    CHECK(ssl && SSL_set_fd(ssl, static_cast<int>(peer)) && SSL_accept(ssl) == 1);
+    constexpr unsigned char first[] = {
+        'S','R',2,1,0,0,0,1,0,
+        'S','R',2,3,0,0,0,9,'H','E','V','C',0,0,1,0x40,1,
+        'S','R',2,3,0,0,0,9,'H','E','V','C',0,0,1,0x40,1,
+        'S','R',2,3,0,0,0,9,'H','E','V','C',0,0,1,0x40,1
+    };
+    CHECK(SSL_write(ssl, first, sizeof(first)) == int(sizeof(first)));
+    const auto expect = [&](unsigned char type) {
+        unsigned char record[16]{};
+        const unsigned char expected[]{'S','R',2,type,0,0,0,0};
+        CHECK(SSL_read(ssl, record, sizeof(record)) == 8 && !std::memcmp(record, expected, 8));
+    };
+    expect(7); // ping
+    expect(4); // displayed HEVC
+    expect(29); // downgrade before releasing the failed picture's slot
+    expect(4);
+    expect(4); // in-flight HEVC, no second request
+    constexpr unsigned char avc[]{'S','R',2,3,0,0,0,4,0,0,1,0x67};
+    CHECK(SSL_write(ssl, avc, sizeof(avc)) == int(sizeof(avc)));
+    expect(4);
+    sr_destroy(s.client);
+    CHECK(s.ended == SR_CANCELLED);
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    closesocket(peer);
 }
 
 // Include embedded zeros to catch accidental treatment as text or a 24-byte manual PSK.
@@ -335,6 +415,8 @@ int main()
     for (auto code : {"", "short", "ABCDEFGHIJKLMNOPQRSTUVWX", "ABCDEFGHJKLMNPQRSTUVWXY0",
                       "ABCDEFGHJKLMNPQRSTUVWXYZ2"})
         CHECK(stream.connect("127.0.0.1", code, cancelled) == Error::Invalid);
+    exchange(stream, Identity, true, Code, Error::None, Offer::Hevc);
+    exchange(stream, Identity, true, Code, Error::None, Offer::OldHost);
     exchange(stream, Identity, true, Code, Error::None, Offer::Lock);
     exchange(stream, Identity, true, Code, Error::None, Offer::Text);
     exchange(stream, Identity, true, Code, Error::None);
@@ -342,6 +424,7 @@ int main()
     exchange(stream, "SmartRemote/1", true, Key, Error::Tls);
     exchange(stream, nullptr, true, Key, Error::Tls);
     exchange(stream, Identity, true, "ABCDEFGHJKLMNPQRSTUVWXY2", Error::Tls);
+    hevcFallback();
     route(false, true);
     route(true, true);
     route(false, false);

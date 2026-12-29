@@ -190,15 +190,19 @@ private slots:
         QTest::addColumn<bool>("hostVideo");
         QTest::addColumn<bool>("viewerVideo");
         QTest::addColumn<bool>("disabled");
-        QTest::newRow("both") << true << true << true << true << false;
-        QTest::newRow("control-host") << true << true << false << true << false;
-        QTest::newRow("control-viewer") << true << true << true << false << false;
-        QTest::newRow("control-only") << true << true << false << false << false;
-        QTest::newRow("disabled") << true << true << true << true << true;
+        QTest::addColumn<bool>("hostHevc");
+        QTest::addColumn<bool>("viewerHevc");
+        QTest::newRow("both") << true << true << true << true << false << true << true;
+        QTest::newRow("old-video-host") << true << true << true << true << false << false << true;
+        QTest::newRow("old-video-viewer") << true << true << true << true << false << true << false;
+        QTest::newRow("control-host") << true << true << false << true << false << false << true;
+        QTest::newRow("control-viewer") << true << true << true << false << false << true << false;
+        QTest::newRow("control-only") << true << true << false << false << false << true << true;
+        QTest::newRow("disabled") << true << true << true << true << true << true << true;
         // A video preference cannot enable an extension outside desktop P2P.
-        QTest::newRow("old-host") << false << true << true << true << false;
-        QTest::newRow("old-viewer") << true << false << true << true << false;
-        QTest::newRow("legacy") << false << false << true << true << false;
+        QTest::newRow("old-host") << false << true << true << true << false << false << true;
+        QTest::newRow("old-viewer") << true << false << true << true << false << true << false;
+        QTest::newRow("legacy") << false << false << true << true << false << false << false;
     }
 
     void endToEndTls()
@@ -208,6 +212,8 @@ private slots:
         QFETCH(bool, hostVideo);
         QFETCH(bool, viewerVideo);
         QFETCH(bool, disabled);
+        QFETCH(bool, hostHevc);
+        QFETCH(bool, viewerHevc);
         const auto previous = qgetenv("SR_VIDEO_DISABLE_CHANNEL");
         const auto restore = qScopeGuard([previous] {
             if (previous.isNull()) qunsetenv("SR_VIDEO_DISABLE_CHANNEL");
@@ -224,18 +230,19 @@ private slots:
         QSslSocket *a = nullptr, *b = nullptr;
         connect(&host, &Punch::ready, this, [&](QSslSocket *s) {
             a = s;
-            QVERIFY(lan::configure(a, desktopKey, true, hostControl, hostVideo));
+            QVERIFY(lan::configure(a, desktopKey, true, hostControl, hostVideo, hostHevc));
             a->startServerEncryption();
         });
         connect(&viewer, &Punch::ready, this, [&](QSslSocket *s) {
             b = s;
-            QVERIFY(lan::configure(b, desktopKey, false, viewerControl, viewerVideo));
+            QVERIFY(lan::configure(b, desktopKey, false, viewerControl, viewerVideo, viewerHevc));
             b->startClientEncryption();
         });
         host.start(loop, server.port(), secret, true);
         viewer.start(loop, server.port(), secret, false);
         QTRY_VERIFY_WITH_TIMEOUT(a && b && lan::verified(*a) && lan::verified(*b), 5000);
         for (auto *socket : {a, b}) {
+            QCOMPARE(lan::supportsHevc(*socket), hostHevc && viewerHevc);
             QCOMPARE(lan::supportsControlChannel(*socket), hostControl && viewerControl);
             QCOMPARE(lan::supportsVideoChannel(*socket),
                      hostControl && viewerControl && hostVideo && viewerVideo && !disabled);

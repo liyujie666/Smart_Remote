@@ -16,10 +16,12 @@ namespace {
 using namespace net;
 constexpr char Suite[] = "ECDHE-PSK-CHACHA20-POLY1305";
 constexpr char Identity[] = "SmartRemote/2";
-constexpr unsigned char Protocols[] = "\x12smartremote-text/2\x12smartremote-text/1\x15smartremote-display/1";
-constexpr auto LegacyText = Protocols + 1 + Protocols[0];
+constexpr unsigned char Protocols[] = "\x12smartremote-text/3\x12smartremote-text/2"
+                                       "\x12smartremote-text/1\x15smartremote-display/1";
+constexpr auto Lock = Protocols + 1 + Protocols[0];
+constexpr auto LegacyText = Lock + 1 + Lock[0];
 constexpr auto Display = LegacyText + 1 + LegacyText[0];
-static_assert(Protocols[0] + LegacyText[0] + Display[0] + 4 == sizeof(Protocols));
+static_assert(Protocols[0] + Lock[0] + LegacyText[0] + Display[0] + 5 == sizeof(Protocols));
 
 struct Channel {
     Socket fd = Invalid;
@@ -163,6 +165,9 @@ Error joinRelay(Socket fd, std::span<const std::uint8_t> room, const Deadline &d
 }
 
 struct Stream::Connection : Channel {
+    explicit Connection(bool offer) : offerHevc(offer) {}
+    const bool offerHevc;
+    bool hevc = false;
 #ifdef _WIN32
     WSADATA data{};
     bool started = WSAStartup(MAKEWORD(2, 2), &data) == 0;
@@ -225,11 +230,13 @@ struct Stream::Connection : Channel {
 
     Error handshake(Key &key, const Deadline &deadline)
     {
+        const auto *offers = offerHevc ? Protocols : Lock;
+        const unsigned int length = (Protocols + sizeof(Protocols) - 1) - offers;
         std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
         if (!ctx || !SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION)
             || !SSL_CTX_set_max_proto_version(ctx.get(), TLS1_2_VERSION)
             || !SSL_CTX_set_cipher_list(ctx.get(), Suite)
-            || SSL_CTX_set_alpn_protos(ctx.get(), Protocols, sizeof(Protocols) - 1)) return Error::Tls;
+            || SSL_CTX_set_alpn_protos(ctx.get(), offers, length)) return Error::Tls;
         SSL_CTX_set_options(ctx.get(), SSL_OP_NO_RENEGOTIATION | SSL_OP_NO_TICKET | SSL_OP_NO_COMPRESSION);
         SSL_CTX_set_session_cache_mode(ctx.get(), SSL_SESS_CACHE_OFF);
         SSL_CTX_set_psk_client_callback(ctx.get(), psk);
@@ -255,7 +262,8 @@ struct Stream::Connection : Channel {
         const unsigned char *proto = nullptr;
         unsigned int n = 0;
         SSL_get0_alpn_selected(ssl, &proto, &n);
-        lockState = n == Protocols[0] && !std::memcmp(proto, Protocols + 1, n);
+        hevc = offerHevc && n == Protocols[0] && !std::memcmp(proto, Protocols + 1, n);
+        lockState = hevc || (n == Lock[0] && !std::memcmp(proto, Lock + 1, n));
         text = lockState || (n == LegacyText[0] && !std::memcmp(proto, LegacyText + 1, n));
         if (n && !text && (n != Display[0] || std::memcmp(proto, Display + 1, n))) return Error::Tls;
         display = n != 0;
@@ -283,7 +291,7 @@ Error Stream::connect(std::string_view ip, std::string_view code, const std::ato
 {
     close();
     if (cancelled.load()) return Error::Cancelled;
-    auto pending = std::make_unique<Connection>();
+    auto pending = std::make_unique<Connection>(m_offerHevc);
 #ifdef _WIN32
     if (!pending->started) return Error::Network;
 #endif
@@ -303,7 +311,7 @@ Error Stream::connectRoute(std::string_view ip, std::uint16_t port,
     if (cancelled.load()) return Error::Cancelled;
     if (!port || ip.find(':') != ip.npos || secret.size() != 32 ||
         (!room.empty() && room.size() != 32)) return Error::Invalid;
-    auto pending = std::make_unique<Connection>();
+    auto pending = std::make_unique<Connection>(m_offerHevc);
 #ifdef _WIN32
     if (!pending->started) return Error::Network;
 #endif
@@ -327,7 +335,7 @@ Error Stream::connectPunch(std::string_view ip, std::uint16_t port,
     if (cancelled.load()) return Error::Cancelled;
     if (!port || ip.find(':') != ip.npos || secret.size() != 32 || punchKey.size() != 32)
         return Error::Invalid;
-    auto pending = std::make_unique<Connection>();
+    auto pending = std::make_unique<Connection>(m_offerHevc);
 #ifdef _WIN32
     if (!pending->started) return Error::Network;
 #endif
@@ -349,6 +357,7 @@ Error Stream::connectPunch(std::string_view ip, std::uint16_t port,
 bool Stream::displayLimit() const { return connection && connection->display; }
 bool Stream::textInput() const { return connection && connection->text; }
 bool Stream::desktopLock() const { return connection && connection->lockState; }
+bool Stream::hevc() const { return connection && connection->hevc; }
 bool Stream::punchLost() const
 {
     return connection && connection->punch && connection->punch->lost()

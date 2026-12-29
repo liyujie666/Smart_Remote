@@ -83,6 +83,12 @@ Host::Event Host::handle(wire::Message message, std::int64_t now, Guards guards)
         return {Action::Pong};
     case Type::FrameAck:
         return {m_stream.ack(now) ? Action::FrameAcknowledged : Action::Invalid};
+    case Type::VideoFallback:
+        // View-only peers must also be able to reject an unusable decoder.
+        // In-flight pictures keep their own ordinary, ordered frame ACKs.
+        if (!hevcNegotiated()) return {Action::Invalid};
+        m_options.hevc = false;
+        return {Action::VideoFallback};
     case Type::File:
         // The host chooses each file and destination locally, even in view-only mode.
         return {Action::File};
@@ -140,7 +146,9 @@ bool Host::encoded(std::int64_t now, wire::Bytes frame, bool refinement)
 {
     if (m_phase != Phase::Sharing) return false;
     const bool jpeg = frame.size() >= 2 && frame[0] == 0xff && frame[1] == 0xd8;
-    if (wire::validSize(Type::Frame, frame.size()) && m_stream.push(now, int(frame.size()), jpeg, refinement))
+    if (wire::validSize(Type::Frame, frame.size()) &&
+        (!wire::isHevcFrame(frame) || (hevcNegotiated() && frame.size() > wire::HevcPrefix.size())) &&
+        m_stream.push(now, int(frame.size()), jpeg, refinement))
         return true;
     stop();
     return false;

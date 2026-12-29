@@ -76,12 +76,12 @@ bool StreamControl::ready(std::int64_t now, std::int64_t queued) const
 {
     if (now < m_next || queued >= queueLimit()) return false;
     if (!full()) return true;
-    // An oversized H.264 picture can consume the entire byte budget until
+    // An oversized AVC or HEVC picture can consume the entire byte budget until
     // its decode ACK. Allow a single fresh response only after the picture
     // has had time to drain at the target rate and the user has acted.
     if (queued || m_pending.size() != 1 || m_drainLimit || m_probeRate || feedbackLate(now)) return false;
     const auto &front = m_pending.front();
-    if (!front.h264 || !front.feedback || m_lastInput < front.sent || now - m_lastInput > 200)
+    if (!front.interFrameCodec || !front.feedback || m_lastInput < front.sent || now - m_lastInput > 200)
         return false;
     const int cost = front.bytes * 8 / current().bitrateKbps;
     return cost <= 300 && now - front.sent >= std::max(60, cost);
@@ -115,7 +115,7 @@ bool StreamControl::push(std::int64_t now, int bytes, bool jpeg, bool refinement
         m_next = now + std::min(1000, bytes * 8 / settings.bitrateKbps);
         m_pacedUntil = 0;
     } else if (m_adaptive && (m_base >= 40 || m_level)) {
-        // The encoder controls the average H.264 rate. Absorb two normal
+        // The encoder controls the average video rate. Absorb two normal
         // frames of burst, then briefly defer capture after large IDRs. Never
         // drop a reference frame or charge a long idle period as send credit.
         const int burst = std::max(40, 2000 / settings.fps);
@@ -288,7 +288,7 @@ void StreamControl::sample(std::int64_t now, std::int64_t queued, std::int64_t e
     const int observed = loaded ? (consistent ? (delivered + m_recent) / 2 : delivered) : 0;
     m_recent = loaded ? delivered : 0;
     if (m_bad >= (m_level < 3 || m_probeRate ? 2 : 3)) {
-        // H.264 can undershoot its per-picture target. Allow a small
+        // AVC and HEVC can undershoot the per-picture target. Allow a small
         // correction based on actual picture sizes, never on low fps alone.
         const int scale = active && !s.jpegOnly
             ? int(std::clamp<std::int64_t>(100LL * typical * count / delivery.bytes, 100, 125)) : 100;

@@ -24,11 +24,12 @@ enum sr_end {
 // Callbacks run on the session worker. value is capabilities on VIEWING,
 // milliseconds on LATENCY, and sr_end on ENDED. Copy frame bytes before
 // returning 1. Report actual completion separately with sr_decoded.
+typedef int32_t (*sr_frame_sink)(void *, uint64_t session, uint64_t frame, const uint8_t *, uint32_t size);
 typedef struct sr_callbacks {
     uint32_t size, version;
     void *context;
     void (*event)(void *, uint64_t session, int32_t event, int32_t value);
-    int32_t (*frame)(void *, uint64_t session, uint64_t frame, const uint8_t *, uint32_t size);
+    sr_frame_sink frame;
 } sr_callbacks;
 
 // One handle per attempt. connect copies both UTF-8 strings, starts the worker
@@ -40,6 +41,9 @@ sr_client *sr_create(const sr_callbacks *callbacks);
 // samples during the callback. Never block the network thread on playback.
 typedef void (*sr_audio_sink)(void *, uint64_t session, const int16_t *pcm, uint32_t samples);
 void sr_set_audio_sink(sr_client *, sr_audio_sink);
+// Optional before connecting. Only a registered sink offers HEVC to the host.
+// Receives Annex B without the wire tag. JPEG/AVC still use callbacks.frame.
+void sr_set_hevc_sink(sr_client *, sr_frame_sink);
 uint64_t sr_connect_lan(sr_client *, const char *ip, uint32_t ip_len, const char *code, uint32_t code_len);
 // A routed attempt copies a 32-byte binary PSK and optionally a 32-byte relay
 // room. SR_ROUTE_READY means TLS is up, not that this session has permission.
@@ -67,6 +71,9 @@ void sr_pause_input(sr_client *, uint64_t session, int32_t paused);
 void sr_release_input(sr_client *, uint64_t session);
 void sr_display_limit(sr_client *, uint64_t session, int32_t width, int32_t height);
 void sr_decoded(sr_client *, uint64_t session, uint64_t frame, int32_t success);
+// Instead of sr_decoded for a failed HEVC picture and each following in-flight
+// HEVC picture. Retire in order, request AVC once and keep the session open.
+void sr_video_fallback(sr_client *, uint64_t session, uint64_t frame);
 
 #ifdef __cplusplus
 }

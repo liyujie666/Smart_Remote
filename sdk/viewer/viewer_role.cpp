@@ -46,7 +46,10 @@ Viewer::Event Viewer::receive(wire::Message message, std::int64_t now)
         stop();
         return {Action::Deny};
     case Type::Grant: return {Action::Grant};
-    case Type::Frame: return {Action::Frame};
+    case Type::Frame:
+        if (!wire::isHevcFrame(message.payload)) return {Action::Frame};
+        if (!m_options.hevc || message.payload.size() == wire::HevcPrefix.size()) break;
+        return {.action = Action::Frame, .hevc = true};
     case Type::Pong: return {Action::Pong};
     case Type::InputBlocked: return {Action::InputBlocked};
     case Type::DesktopLock:

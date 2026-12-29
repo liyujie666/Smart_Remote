@@ -324,7 +324,7 @@ private slots:
                     << reply->error();
         });
         // Exercise startup polling with an actual signed, older runtime.
-        // Verify the complete package without launching an installer.
+        // A matching runtime needs only the patch. Never launch an installer.
         QFile previous(qEnvironmentVariable("SR_TEST_PREVIOUS_MANIFEST"));
         if (!previous.fileName().isEmpty()) {
             QVERIFY(previous.open(QIODevice::ReadOnly));
@@ -337,11 +337,12 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(updater.phase() != Updater::Idle && updater.phase() != Updater::Checking, 45000);
             QVERIFY2(updater.phase() == Updater::Available, qPrintable(updater.error()));
             QCOMPARE(updater.version(), qEnvironmentVariable("SR_TEST_PUBLIC_VERSION"));
-            QVERIFY(!updater.patch());
+            QCOMPARE(updater.patch(), installed->runtime == updater.m_release.runtime);
             updater.download();
             QTRY_VERIFY_WITH_TIMEOUT(updater.phase() != Updater::Downloading, 240000);
             QVERIFY2(updater.phase() == Updater::Ready, qPrintable(updater.error()));
-            qInfo() << "Verified automatic full update" << installed->version << updater.version()
+            qInfo() << (updater.patch() ? "Verified automatic patch" : "Verified automatic full update")
+                    << installed->version << updater.version()
                     << updater.received() << "bytes";
             updater.cancel();
         }

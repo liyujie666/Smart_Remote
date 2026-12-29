@@ -17,6 +17,9 @@ public:
     Stream(const Stream &) = delete;
     Stream &operator=(const Stream &) = delete;
 
+    // Only offer the extension if this viewer has a HEVC output path.
+    void offerHevc(bool enable) { m_offerHevc = enable; }
+    bool hevc() const;
     // A single deadline covers TCP and TLS. Numeric IPv4 only, no DNS or proxy.
     Error connect(std::string_view ip, std::string_view code, const std::atomic_bool &cancelled);
     // A nonempty room selects the Hub's relay endpoint. Route secrets are
@@ -43,6 +46,7 @@ public:
     void close();
 
 private:
+    bool m_offerHevc = false;
     struct Connection;
     std::unique_ptr<Connection> connection;
 };

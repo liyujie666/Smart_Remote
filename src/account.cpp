@@ -652,7 +652,8 @@ void Account::begin(const QJsonObject &msg)
         emit m_session.addressesChanged();
     }
     m_route = new CallRoute(this, m_session.m_endpoints, m_session.m_port, m_socket->peerAddress(),
-                            m_socket->peerPort(), key, host, QHostAddress(msg["observed"].toString()));
+                            m_socket->peerPort(), key, host, QHostAddress(msg["observed"].toString()),
+                            m_session.offerHevc(host));
     connect(m_route, &CallRoute::signalPeer, this, [this](QJsonObject event) {
         event["sid"] = m_sid;
         send(event);

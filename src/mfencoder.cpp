@@ -106,7 +106,7 @@ struct MfEncoder::Impl {
     ComPtr<IMFMediaBuffer> output, direct;
     DWORD alignmentMask = 0;
     bool com = false, started = false, ready = false;
-    bool refinement = false;
+    bool refinement = false, hevc = false;
     int width = 0, height = 0, fps = 0;
     LONGLONG index = 0;
 
@@ -132,7 +132,7 @@ struct MfEncoder::Impl {
         const auto enumerate = resolve<decltype(&MFTEnumEx)>("MFTEnumEx");
         if (!enumerate) return false;
         const MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, MFVideoFormat_NV12};
-        const MFT_REGISTER_TYPE_INFO out{MFMediaType_Video, MFVideoFormat_H264};
+        const MFT_REGISTER_TYPE_INFO out{MFMediaType_Video, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
         IMFActivate **devices = nullptr;
         UINT32 count = 0;
         if (FAILED(enumerate(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE |
@@ -169,16 +169,19 @@ struct MfEncoder::Impl {
     bool setType(bool compressed, int kbps)
     {
         ComPtr<IMFMediaType> type;
+        const auto subtype = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
         if (FAILED(mediaType(type.GetAddressOf())) ||
             FAILED(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
-            FAILED(type->SetGUID(MF_MT_SUBTYPE, compressed ? MFVideoFormat_H264 : MFVideoFormat_NV12)) ||
+            FAILED(type->SetGUID(MF_MT_SUBTYPE, compressed ? subtype : MFVideoFormat_NV12)) ||
             FAILED(MFSetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, width, height)) ||
             FAILED(MFSetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, fps, 1)) ||
             FAILED(MFSetAttributeRatio(type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1)) ||
             FAILED(type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive))) return false;
         if (!compressed) return SUCCEEDED(encoder->SetInputType(0, type.Get(), 0));
+        const UINT32 profile = hevc ? UINT32(eAVEncH265VProfile_Main_420_8)
+                                    : UINT32(events ? eAVEncH264VProfile_Main : eAVEncH264VProfile_Base);
         return SUCCEEDED(type->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000)) &&
-               SUCCEEDED(type->SetUINT32(MF_MT_MPEG2_PROFILE, events ? eAVEncH264VProfile_Main : eAVEncH264VProfile_Base)) &&
+               SUCCEEDED(type->SetUINT32(MF_MT_MPEG2_PROFILE, profile)) &&
                SUCCEEDED(encoder->SetOutputType(0, type.Get(), 0));
     }
 };
@@ -186,9 +189,11 @@ struct MfEncoder::Impl {
 MfEncoder::MfEncoder() = default;
 MfEncoder::~MfEncoder() = default;
 
-bool MfEncoder::open(QSize size, int fps, int kbps, bool hardware, int bufferBytes)
+bool MfEncoder::open(QSize size, int fps, int kbps, bool hardware, int bufferBytes, bool hevc)
 {
     d = std::make_unique<Impl>();
+    if (hevc && !hardware) return false;
+    d->hevc = hevc;
     if (size.isEmpty() || fps < 1 || fps > 240 || kbps < 128 || kbps > 100000) return false;
     if (!d->startup || !d->shutdown || !d->sample || !d->buffer || !d->mediaType) return false;
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);

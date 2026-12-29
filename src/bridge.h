@@ -41,7 +41,7 @@ private:
     void restoreDesktop(int attempts);
     void capture();
     void scheduleCapture();
-    void decode(const QByteArray &packet);
+    void decode(const QByteArray &packet, bool hevc);
     Session &m_session;
     DesktopView &m_view;
     QQuickWindow &m_window;

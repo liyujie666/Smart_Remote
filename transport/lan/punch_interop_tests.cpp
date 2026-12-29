@@ -102,6 +102,10 @@ void exchange(Case mode)
     network.oneWay = mode == Case::OneWay;
     network.impair = mode == Case::Impaired || network.oneWay;
     const bool viaNat = network.impair || mode == Case::Outage;
+    // Direct uses both HEVC extensions. Exercise both legacy combinations
+    // on the same SRP1 transport under packet loss and reordering.
+    const bool hostHevc = mode == Case::Direct || mode == Case::Impaired;
+    const bool viewerHevc = mode == Case::Direct || mode == Case::OneWay;
     const auto viewerPort = viaNat ? network.outside[1].localPort() : server.port();
     const auto hostPort = viaNat ? network.outside[0].localPort() : server.port();
     QByteArray key(32, 'K'), secret(32, 'S');
@@ -115,10 +119,13 @@ void exchange(Case mode)
     QByteArray received;
     bool verified = false;
     QObject::connect(&host, &Punch::ready, &host, [&](QSslSocket *socket) {
-        CHECK(lan::configure(socket, desktopKey, true));
+        CHECK(lan::configure(socket, desktopKey, true, true, true, hostHevc));
         QObject::connect(socket, &QSslSocket::encrypted, &host, [&, socket] {
             CHECK(mode != Case::WrongSecret);
             CHECK(lan::verified(*socket) && lan::supportsDisplayLimit(*socket));
+            CHECK(lan::supportsHevc(*socket) == (hostHevc && viewerHevc));
+            CHECK(lan::supportsText(*socket) && lan::supportsDesktopLock(*socket));
+            CHECK(!lan::supportsDesktopMode(*socket) && !lan::supportsControlChannel(*socket));
             verified = true;
             server.remove(key); // The session no longer depends on the server.
         });
@@ -141,11 +148,14 @@ void exchange(Case mode)
     std::thread viewer([&] {
         std::atomic_bool cancelled = false;
         Stream stream;
+        stream.offerHevc(viewerHevc);
         const auto status = stream.connectPunch(Loop, viewerPort, bytes(secret), bytes(key), cancelled);
         if (mode == Case::WrongSecret) {
             CHECK(status == Error::Tls && !stream.punchLost());
         } else {
             CHECK(status == Error::None && stream.displayLimit());
+            CHECK(stream.hevc() == (hostHevc && viewerHevc));
+            CHECK(stream.textInput() && stream.desktopLock());
             auto data = bytes(payload);
             while (!data.empty()) {
                 const int n = stream.write(data);

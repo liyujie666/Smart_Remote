@@ -297,6 +297,29 @@ private slots:
         QVERIFY(p.ok);
     }
 
+    void rejectedHevcRetiresOnTlsOnly()
+    {
+        Pair p;
+        QVERIFY(p.open());
+        QTRY_COMPARE(p.ready, 2);
+        QVERIFY(p.start());
+        p.autoAck = false;
+        QSignalSpy acks(&p.sender, &VideoChannel::acknowledged);
+        QVERIFY(p.sender.sendFrame(picture(1), Rate));
+        QTRY_COMPARE(p.delivered.size(), 1);
+        p.receiver.decoded(false);
+        QTest::qWait(60);
+        QCOMPARE(acks.size(), 0);
+        QVERIFY(p.sender.receive(Type::FrameAck, {}));
+        QCOMPARE(acks.size(), 1);
+        QVERIFY(p.sender.sendFrame(picture(2), Rate));
+        QTRY_COMPARE(p.delivered.size(), 2);
+        p.receiver.decoded();
+        QTRY_COMPARE(acks.size(), 2);
+        QVERIFY(p.sender.receive(Type::FrameAck, {}));
+        QCOMPARE(acks.size(), 2);
+    }
+
     void desktopFence()
     {
         Pair p;

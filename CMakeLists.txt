@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22...3.24)
-project(SmartRemote VERSION 1.1.0 LANGUAGES CXX)
+project(SmartRemote VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -137,7 +137,7 @@ add_library(remote_core STATIC
     src/lan.cpp src/lan.h
     src/session.cpp src/session.h
     src/codec.cpp src/codec.h
-    src/video.cpp src/video.h src/screencontent.h
+    src/video.cpp src/video.h src/hevc.h src/screencontent.h
     src/gpuvideo.cpp src/gpuvideo.h
     src/mfencoder.cpp src/mfencoder.h
     src/audio.cpp src/audio.h
@@ -227,6 +227,8 @@ if(BUILD_TESTING)
     # Opt-in paired-frame benchmark, requires MF hardware and D3D11.
     add_executable(detail_bench EXCLUDE_FROM_ALL tests/video/detail.cpp)
     target_link_libraries(detail_bench PRIVATE remote_core)
+    add_executable(codec_compare EXCLUDE_FROM_ALL tests/video/codec_compare.cpp)
+    target_link_libraries(codec_compare PRIVATE remote_core)
     add_executable(gpu_bench EXCLUDE_FROM_ALL tests/video/gpu.cpp)
     target_link_libraries(gpu_bench PRIVATE remote_desktop d3d11)
     add_executable(gpu_quality EXCLUDE_FROM_ALL tests/video/gpu_quality.cpp)
@@ -255,7 +257,7 @@ if(BUILD_TESTING)
         target_link_options(console_cycle_probe PRIVATE -static -static-libgcc -static-libstdc++)
     endif()
     add_test(NAME console_cycle_self_test COMMAND console_cycle_probe --self-test)
-    foreach(suite remote video video_fec video_channel audio stream filetransfer feature punch control account directory update peerupdate)
+    foreach(suite remote video hevc_codec video_fec video_channel audio stream filetransfer feature punch control account directory update peerupdate)
         qt_add_executable(${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(${suite}_tests PRIVATE remote_core Qt6::Test)
         add_test(NAME ${suite}_tests COMMAND ${suite}_tests)

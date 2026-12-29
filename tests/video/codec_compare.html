@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Remote · 同帧画质对比</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#14233b;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1440px;margin:auto;padding:26px clamp(14px,4vw,52px)}
+header,nav,footer,.pair{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header,.pair{justify-content:space-between}
+b{letter-spacing:1.5px;color:#2756a2;font-size:13px}
+h1{font-size:clamp(20px,3vw,30px);margin:4px 0 10px}
+p,footer{color:#51637a;font-size:14px}
+p{margin:0 0 15px}
+label{display:flex;gap:7px;align-items:center}
+select,button,a{font:inherit;border-radius:8px;border:1px solid #c4cede;background:#fff;color:#163255;padding:7px 11px;cursor:pointer}
+button[aria-pressed=true]{background:#183d79;color:white}
+a{text-decoration:none;font-size:14px}
+nav{margin-bottom:12px}
+.pair{padding:8px 2px;font-weight:600}
+#viewport{overflow:auto;max-height:72vh;background:#14233b;border-radius:9px}
+#stage{position:relative;aspect-ratio:16/9;cursor:ew-resize;touch-action:pan-y;--split:50%;user-select:none}
+img{width:100%;height:100%;position:absolute;inset:0;pointer-events:none}
+#before{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#stage::after{content:"";position:absolute;left:var(--split);top:0;bottom:0;width:2px;background:white;box-shadow:0 0 4px #122541;transform:translateX(-1px)}
+#split{width:100%;accent-color:#245bc3;margin:15px 0}
+#message{color:#a3212e}
+</style>
+<main>
+<header><div><b>SMART REMOTE　/　1080p60</b><h1>同帧画质对比</h1></div>
+<label>场景<select id="scene"><option value="mixed">表格与彩色图表</option><option value="code">代码滚动</option></select></label></header>
+<p>拖动白线，比较同一位置的字形、细线和彩色纹理。选择原始像素后可滚动查看局部。</p>
+<nav>
+<label>左侧<select id="left"></select></label>
+<label>右侧<select id="right"></select></label>
+<button id="swap">交换左右</button>
+<button id="zoom" aria-pressed="false">原始像素</button>
+</nav>
+<div class="pair"><span id="l"></span><span id="r"></span></div>
+<div id="viewport"><div id="stage"><img id="after" alt="右侧样图"><img id="before" alt="左侧样图"></div></div>
+<input id="split" type="range" min="0" max="100" value="50" step=".1" aria-label="左右画面分界">
+<p id="message" hidden>未找到全部样张。请将此页面和 codec_compare 导出的 PNG 文件放在同一目录。</p>
+<footer>第 61 帧 · 起始偏移 0 px · 1920 × 1080 · 码率为目标值 · PNG 原样保存硬件解码回读结果。</footer>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const options = [['source','原始画面'], ...[6,9,12].map(n=>['avc-'+n,'H.264 · '+n+' Mbps']),
+                 ...[6,9,11,12].map(n=>['hevc-'+n,'H.265 · '+n+' Mbps'])];
+const left=get('left'), right=get('right'), stage=get('stage'), split=get('split');
+for (const menu of [left,right]) for (const [value,label] of options) menu.add(new Option(label,value));
+left.value='avc-12';
+right.value='hevc-11';
+function refresh(){
+  get('message').hidden=true;
+  for (const [menu,image,label] of [[left,'before','l'],[right,'after','r']]){
+    get(image).onerror=()=>{get('message').hidden=false};
+    get(image).src=get('scene').value+'-'+menu.value+'.png';
+    get(label).textContent=menu.selectedOptions[0].text;
+  }
+}
+function render(){stage.style.setProperty('--split',split.value+'%')}
+function drag(e){
+  const rect=stage.getBoundingClientRect();
+  split.value=100*(e.clientX-rect.left)/rect.width;
+  render();
+}
+stage.onpointerdown=e=>{stage.setPointerCapture(e.pointerId);drag(e)};
+stage.onpointermove=e=>{if(stage.hasPointerCapture(e.pointerId))drag(e)};
+split.oninput=render;
+get('swap').onclick=()=>{[left.value,right.value]=[right.value,left.value];refresh()};
+get('zoom').onclick=e=>{
+  const zoom=e.currentTarget.getAttribute('aria-pressed')!=='true';
+  e.currentTarget.setAttribute('aria-pressed',String(zoom));
+  stage.style.width=zoom?'1920px':'100%';
+  get('viewport').scrollLeft=zoom?(1920-get('viewport').clientWidth)*split.value/100:0;
+};
+for(const menu of [left,right,get('scene')])menu.onchange=refresh;
+refresh();
+</script>
+</html>

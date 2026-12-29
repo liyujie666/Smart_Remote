@@ -81,44 +81,27 @@ QByteArray shaderCode()
         Texture2D<float> luma : register(t0);
         Texture2D<float2> chroma : register(t1);
         RWTexture2D<float4> rgba : register(u0);
-        // Approximate the bundled x86 swscale fast bilinear sampling.
-        // At 32-aligned widths its 7-bit phase restarts in each eighth
-        // of the visible line. The unaligned path blends the left tap.
-        uint nextX(uint x, uint width, uint span) {
-            return span ? min(width - 1, x + 1) : max(1u, x) - 1;
-        }
-        int2 mixSamples(int2 a, int2 b, uint x, uint span) {
-            if (span) {
-                int phase = 1 + (((x % span) * 20) >> 9);
-                return a * 128 + (b - a) * phase;
-            }
-            int weight = x < 7 ? 0 : int(20 * x + 12);
-            return a * 128 + (((b - a) * weight) >> 9);
-        }
-        int2 readUV(uint2 p, uint width, uint span) {
-            int2 a = int2(round(chroma[p] * 255));
-            int2 b = int2(round(chroma[uint2(nextX(p.x, width, span), p.y)] * 255));
-            return mixSamples(a, b, p.x, span) - 128 * 128;
+        int2 readUV(uint2 p) {
+            return int2(round(chroma[p] * 255)) - 128;
         }
         [numthreads(8, 8, 1)]
         void main(uint3 pos : SV_DispatchThreadID) {
             uint w, h;
             chroma.GetDimensions(w, h);
             if (pos.x >= w || pos.y >= h) return;
-            uint span = (w % 16 == 0) ? w / 4 : 0;
-            int2 uv = readUV(pos.xy, w, span);
-            int2 prev = readUV(uint2(pos.x, max(1u, pos.y) - 1), w, span);
+            // Match native-size NV12 -> BGRA in the CPU fallback. Only
+            // chroma needs interpolation. Every luma sample maps 1:1.
+            int2 uv = readUV(pos.xy);
+            int2 prev = readUV(uint2(pos.x, max(1u, pos.y) - 1));
             [unroll] for (uint i = 0; i < 4; ++i) {
                 uint2 pixel = 2 * pos.xy + uint2(i & 1, i >> 1);
-                int2 c = (i < 2 || pos.y == h - 1) ? ((uv + prev) >> 5) : (uv >> 4);
+                int2 c = (i < 2 || pos.y == h - 1) ? (uv + prev) * 4 : uv * 8;
                 // Limited-range BT.601, truncate each signed contribution
                 // separately just like the CPU path. The UAV clamps RGB.
                 int3 rgb = int3((c.y * 13075) >> 16,
                     ((c.x * -3209) >> 16) + ((c.y * -6660) >> 16),
                     (c.x * 16525) >> 16);
-                int a = int(round(luma[pixel] * 255));
-                int b = int(round(luma[uint2(nextX(pixel.x, 2 * w, span), pixel.y)] * 255));
-                int y = (mixSamples(a, b, pixel.x, span).x >> 4) - 128;
+                int y = (int(round(luma[pixel] * 255)) - 16) * 8;
                 rgb += (y * 9539) >> 16;
                 rgba[pixel] = float4(float3(rgb) / 255.0, 1.0);
             }

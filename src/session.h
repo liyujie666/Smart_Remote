@@ -132,7 +132,7 @@ public:
     int targetFps() const { return m_host.stream().target().fps; }
     int targetMbps() const { return m_host.stream().target().bitrateKbps / 1000; }
     bool adaptive() const { return m_host.stream().adaptive(); }
-    int codecMode() const { return m_host.stream().target().jpegOnly ? 2 : m_host.stream().target().hardware ? 0 : 1; }
+    int codecMode() const { return m_codecMode; }
     QString streamInfo() const;
     QString backend() const { return m_backend; }
     void setBackend(const QString &backend);
@@ -174,8 +174,8 @@ signals:
     void addressesChanged();
     void statsChanged();
     void noticeChanged();
-    void frameReceived(const QByteArray &frame);
-    void frameAcknowledged();
+    void frameReceived(const QByteArray &frame, bool hevc);
+    void frameAcknowledged(bool rejectedHevc);
     void audioReceived(const QByteArray &packet);
     void audioChanged();
     void profileChanged();
@@ -202,7 +202,8 @@ private:
     void hostConnected(bool autoApprove, bool audio = false);
     void grant(bool control, bool audio);
     void deliverEncoded(const QByteArray &frame, bool refinement = false);
-    void completeFrame(sr::viewer::Viewer::FrameId frame);
+    bool offerHevc(bool host) const;
+    void completeFrame(sr::viewer::Viewer::FrameId frame, bool decoded = true);
     void flushAudio();
     void transition(State next);
     void incoming(qintptr fd);
@@ -236,8 +237,9 @@ private:
     QElapsedTimer m_clock;
     qint64 m_since = 0, m_handshakeAt = 0;
     qint64 m_sampleAt = 0, m_videoBytes = 0;
-    // Local diagnostics only. The host bounds outstanding FIFO ACKs by MaxFrames.
-    quint64 m_sentFrame = 0;
+    // Track the rejected chain across FIFO ACKs, including any AVC IDR
+    // already in flight when the fallback request arrives.
+    quint64 m_sentFrame = 0, m_lastHevcFrame = 0;
     std::array<qint64, sr::session::StreamControl::MaxFrames> m_traceSentUs{};
     QElapsedTimer m_traceReceived;
     qint64 m_nextFileChunk = 0;
@@ -250,6 +252,8 @@ private:
     QQueue<AudioPacket> m_pendingAudio;
     QTimer m_audioRetry;
     sr::host::Host m_host;
+    int m_codecMode = 0; // Automatic, software AVC, JPEG, hardware AVC.
+    bool m_hevcFailed = false;
     bool m_textDesktop = false, m_keepTextSize = false;
     sr::viewer::Viewer m_viewer;
     bool m_followDisplay = false;

@@ -156,6 +156,30 @@ void desktopLock()
     CHECK(!v.desktopLocked() && v.input(click, false));
 }
 
+void hevcFrames()
+{
+    Viewer v;
+    constexpr std::uint8_t hevc[]{'H', 'E', 'V', 'C', 0, 0, 1, 0x40, 1};
+    constexpr std::uint8_t avc[]{0, 0, 1, 0x67}, jpeg[]{0xff, 0xd8};
+    waiting(v, all);
+    CHECK(grant(v, 3) == Action::Grant);
+    CHECK(v.receive({Type::Frame, hevc}, 31).action == Action::Invalid);
+    waiting(v, {.hevc = true});
+    CHECK(grant(v, 0) == Action::Grant);
+    CHECK(v.receive({Type::Frame, sr::wire::HevcPrefix}, 31).action == Action::Invalid);
+    waiting(v, {.hevc = true});
+    CHECK(grant(v, 0) == Action::Grant);
+    const auto first = v.receive({Type::Frame, hevc}, 32);
+    CHECK(first.action == Action::Frame && first.hevc);
+    const auto second = v.receive({Type::Frame, avc}, 33);
+    CHECK(second.action == Action::Frame && !second.hevc);
+    const auto third = v.receive({Type::Frame, jpeg}, 34);
+    CHECK(third.action == Action::Frame && !third.hevc);
+    CHECK(!v.decoded(v.latestFrame(), 35));
+    for (int i = 0; i < 3; ++i) CHECK(v.decoded(v.oldestFrame(), 36 + i));
+    CHECK(v.receive({Type::VideoFallback, {}}, 39).action == Action::Invalid);
+}
+
 void channels()
 {
     Viewer v;
@@ -192,6 +216,7 @@ try {
     permissions();
     desktop();
     desktopLock();
+    hevcFrames();
     channels();
     return 0;
 } catch (const std::exception &error) {

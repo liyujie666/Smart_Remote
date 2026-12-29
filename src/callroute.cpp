@@ -8,9 +8,9 @@
 
 CallRoute::CallRoute(QObject *parent, const QList<lan::Endpoint> &interfaces, quint16 port,
                      QHostAddress server, quint16 signalPort, QByteArray secret, bool host,
-                     QHostAddress observed)
+                     QHostAddress observed, bool hevc)
     : QTcpServer(parent), m_interfaces(interfaces), m_server(server), m_observed(observed),
-      m_port(port), m_signalPort(signalPort), m_secret(std::move(secret)), m_host(host)
+      m_port(port), m_signalPort(signalPort), m_secret(std::move(secret)), m_host(host), m_hevc(hevc)
 {
     setProxy(QNetworkProxy::NoProxy);
     m_deadline.setSingleShot(true);
@@ -111,7 +111,7 @@ void CallRoute::attach(QSslSocket *socket)
 {
     socket->setParent(this);
     m_socket = socket;
-    if (!lan::configure(socket, m_secret, m_host, m_punch != nullptr)) return emit failed();
+    if (!lan::configure(socket, m_secret, m_host, m_punch != nullptr, true, m_hevc)) return emit failed();
     connect(socket, &QSslSocket::errorOccurred, this, &CallRoute::fault);
     connect(socket, &QSslSocket::disconnected, this, &CallRoute::fault);
     connect(socket, &QSslSocket::encrypted, this, [this] {

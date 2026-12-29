@@ -76,6 +76,7 @@ struct sr_client {
     explicit sr_client(sr_callbacks callbacks) : cb(callbacks) {}
     const sr_callbacks cb;
     sr_audio_sink audio = nullptr;
+    sr_frame_sink hevc = nullptr;
     const uint64_t id = nextSession++;
     std::thread worker;
     std::atomic_bool cancelled{false};
@@ -92,9 +93,19 @@ struct sr_client {
     using Text = std::vector<uint8_t>;
     std::array<std::variant<Input, Text>, 128> inputs{};
     size_t head = 0, count = 0;
-    std::array<uint64_t, session::StreamControl::MaxFrames> decoded{};
+    enum class Result { Decoded, Fallback, Failed };
+    struct Completion { uint64_t frame; Result result; };
+    std::array<Completion, session::StreamControl::MaxFrames> decoded{};
     size_t completed = 0;
     std::optional<wire::DisplaySize> limit;
+
+    void complete(uint64_t session, uint64_t frame, Result result)
+    {
+        if (id != session || cancelled) return;
+        std::lock_guard guard(lock);
+        if (result == Result::Failed || !frame || completed == decoded.size()) failure = SR_DECODE;
+        else decoded[completed++] = {frame, result};
+    }
 
     bool allowed() const { return control && !desktopLocked && !paused && !cancelled && now() >= blockedUntil; }
     void fence()
@@ -125,6 +136,9 @@ struct sr_client {
 
     lan::Stream stream;
     Viewer viewer;
+    // Worker-only. A ticket cannot wrap this ring until it has been acknowledged.
+    std::array<bool, session::StreamControl::MaxFrames> hevcFrames{};
+    bool fallbackSent = false;
     std::array<uint8_t, 9> cancel{};
 
     // Outbound SR/2 messages here fit a single TLS record. Never queue
@@ -155,7 +169,13 @@ struct sr_client {
             if (bytes && !send(Type::DisplayLimit, *bytes)) return SR_NETWORK;
         }
         for (size_t i = 0; i < completed; ++i) {
-            if (!viewer.decoded(decoded[i], now())) return SR_DECODE;
+            const auto [frame, result] = decoded[i];
+            if (!viewer.decoded(frame, now())) return SR_DECODE;
+            if (result == Result::Fallback) {
+                if (!hevcFrames[frame % hevcFrames.size()]) return SR_DECODE;
+                if (!fallbackSent && !send(Type::VideoFallback)) return SR_NETWORK;
+                fallbackSent = true;
+            }
             if (!send(Type::FrameAck)) return SR_NETWORK;
         }
         completed = 0;
@@ -180,8 +200,9 @@ struct sr_client {
 
     int receive(wire::Message message)
     {
-        const auto bytes = message.payload;
-        switch (viewer.receive(message, now()).action) {
+        auto bytes = message.payload;
+        const auto received = viewer.receive(message, now());
+        switch (received.action) {
         case Action::Deny: return SR_DENIED;
         case Action::Grant:
             {
@@ -194,10 +215,14 @@ struct sr_client {
             event(SR_VIEWING, (viewer.control() ? SR_CONTROL : 0) | (viewer.audio() ? SR_AUDIO : 0)
                               | (display ? SR_DISPLAY : 0) | (textInput ? SR_TEXT : 0));
             break;
-        case Action::Frame:
-            if (!cb.frame(cb.context, id, viewer.latestFrame(), bytes.data(), uint32_t(bytes.size())))
-                return SR_DECODE;
+        case Action::Frame: {
+            const auto frame = viewer.latestFrame();
+            hevcFrames[frame % hevcFrames.size()] = received.hevc;
+            const auto sink = received.hevc ? hevc : cb.frame;
+            if (received.hevc) bytes = bytes.subspan(wire::HevcPrefix.size());
+            if (!sink || !sink(cb.context, id, frame, bytes.data(), uint32_t(bytes.size()))) return SR_DECODE;
             break;
+        }
         case Action::Pong: event(SR_LATENCY, viewer.latency()); break;
         case Action::DesktopLock: {
             const bool locked = viewer.desktopLocked();
@@ -238,6 +263,7 @@ struct sr_client {
     int loop(const std::string &ip, std::string &code, std::unique_ptr<Route> route)
     {
         viewer.begin(now(), bool(route));
+        stream.offerHevc(hevc != nullptr);
         if (route) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(Viewer::RouteMs);
             const auto status = route->kind == Route::Punch
@@ -265,7 +291,8 @@ struct sr_client {
         }
         if (cancelled || !viewer.connected(now(), {.displayLimit = stream.displayLimit(),
                                                    .text = stream.textInput(),
-                                                   .desktopLock = stream.desktopLock()})) return SR_CLOSED;
+                                                   .desktopLock = stream.desktopLock(),
+                                                   .hevc = stream.hevc()})) return SR_CLOSED;
         event(SR_WAITING);
         std::vector<uint8_t> buffer;
         std::array<uint8_t, 32768> block;
@@ -342,6 +369,11 @@ extern "C" {
 void sr_set_audio_sink(sr_client *c, sr_audio_sink audio)
 {
     if (c && !c->worker.joinable()) c->audio = audio;
+}
+
+void sr_set_hevc_sink(sr_client *c, sr_frame_sink sink)
+{
+    if (c && !c->worker.joinable()) c->hevc = sink;
 }
 
 sr_client *sr_create(const sr_callbacks *cb)
@@ -449,9 +481,11 @@ void sr_display_limit(sr_client *c, uint64_t id, int32_t width, int32_t height)
 
 void sr_decoded(sr_client *c, uint64_t id, uint64_t frame, int32_t success)
 {
-    if (!c || c->id != id || c->cancelled) return;
-    std::lock_guard guard(c->lock);
-    if (!success || !frame || c->completed == c->decoded.size()) c->failure = SR_DECODE;
-    else c->decoded[c->completed++] = frame;
+    if (c) c->complete(id, frame, success ? sr_client::Result::Decoded : sr_client::Result::Failed);
+}
+
+void sr_video_fallback(sr_client *c, uint64_t id, uint64_t frame)
+{
+    if (c) c->complete(id, frame, sr_client::Result::Fallback);
 }
 }

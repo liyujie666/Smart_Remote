@@ -3,8 +3,8 @@
 <p align="center">Windows 10 / 11 x64 远程协助 · Android 主控 · C++20 · Qt 6 / QML · Kotlin / Compose</p>
 
 <p align="center">
-  <a href="https://47.93.200.196/smartremote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.1.0 正式版（x64）</strong></a> ·
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
+  <a href="https://47.93.200.196/smartremote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.2.0 正式版（x64）</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
   <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk"><strong>下载 Android APK（预发布版）</strong></a> ·
   <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk">GitHub 备用下载</a>
 </p>
@@ -21,7 +21,7 @@
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.1.0 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.9-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.2.0 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.9-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
@@ -59,20 +59,18 @@
 
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [阿里云 v1.1.0](https://47.93.200.196/smartremote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe) | [v1.1.0 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.1.0) |
+| Windows 10 / 11 x64 | [阿里云 v1.2.0](https://47.93.200.196/smartremote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.2.0/SmartRemote-Setup-x64.exe) | [v1.2.0 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.2.0) |
 | Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.9-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) | [0.3.9-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.9-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt) |
 
 **从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。
 
 支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
-**Windows v1.1.0 正式版**
+**Windows v1.2.0 正式版**
 
-- 两台新版 Windows 电脑通过公网打洞直连时，键鼠操作和视频可独立传输。视频按需启用前向纠错（FEC），减少弱网下等待重传造成的停顿。旧版客户端、安卓和中继连接保留原传输路径。
-- 改善滚动、拖动和网络恢复时的画面反馈。支持的显卡可加速采集、编码和显示。画面静止后逐步补充文字和细线细节。
-- 新增普通桌面采集程序，供搭配可选控制台服务的客户端使用。常规安装不会安装该服务，锁屏时仍需在被控电脑上解锁。
-
-从 v1.0.0 或更早版本升级时，请在「设置 → 检查更新」中下载完整安装包。手动安装请使用 SmartRemote-Setup-x64.exe，并先退出所有客户端，包括托盘中的实例。
+- 修复原尺寸视频中相邻列像素混合造成的文字模糊，改善代码、表格和细线的显示。原尺寸画面居中时对齐物理像素。默认仍为 1080p、60 fps、12 Mbps。见[同帧对照](tests/video/Clarity.md)。
+- 新增 H.265 硬件编解码。两端 Windows 客户端均升级且硬件支持时默认优先尝试 H.265，旧版或不支持的设备继续使用 H.264。
+- 建议先更新被控端，再更新主控端。通过「设置 → 检查更新」升级时，客户端按运行库版本选择补丁或完整安装包。手动安装请先退出所有客户端及托盘实例，再运行 SmartRemote-Setup-x64.exe。
 
 **Android 0.3.9-m5 预发布版**
 
@@ -80,7 +78,7 @@
 
 0.3.9-m5 已同步至阿里云和 GitHub。使用原发行签名的 0.3.6-m5 及以上版本可在登录页底部或「我的 → 检查更新」中点「下载更新」，验证完成后点「安装更新」。如果系统提示允许 Smart Remote 安装应用，允许后返回，再点一次「安装更新」。
 
-安装包的 SHA-256 见 [Windows v1.1.0 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.1.0)和 [Android 0.3.9-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt)。
+安装包的 SHA-256 见 [Windows v1.2.0 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.2.0)和 [Android 0.3.9-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt)。
 
 ### 安卓安装与使用
 
@@ -350,6 +348,8 @@ Windows 会限制普通程序向更高权限的窗口发送输入。若任务管
 | 功能 | 使用说明 |
 | --- | --- |
 | 画质与高刷新率 | 默认 1080p、60 fps、12 Mbps，优先硬件编解码并开启弱网自适应。只采集主屏，可设 720p、1080p、1440p（2560 × 1440）上限。按比例缩小，竖屏交换长短边，小屏不放大。 |
+| 文字清晰度 | Windows 发送和显示原尺寸画面时保留逐像素亮度。查看小字时，建议两端都更新，并在与视频尺寸一致的屏幕上全屏查看。工具栏显示接收的视频尺寸，窗口缩小时仍会缩放。见[同帧文字与流畅度实测](tests/video/Clarity.md)。 |
+| 视频编码 | 默认自动选择。新版 Windows 被控端与支持硬解的新版主控端优先尝试 H.265（HEVC Main 8 位）。旧版、硬件不支持或硬解失败时使用 H.264。Windows 可以在「画面设置 → 本机编解码」中禁用 H.265。已发布的 Android 0.3.9-m5 沿用 H.264。见[同帧画质、带宽与延迟对比](tests/video/HEVC.md)。 |
 | 帧率与码率 | 目标帧率可选 15、30、60、90、120、144、165、180、240 fps，目标码率为 1–100 Mbps。共享方设定发送目标，双方各自选择本机编解码方式，设置在本次运行期间有效。实际帧率取决于硬件、画面变化和网络状况。 |
 | 系统声音 | 每次授权默认关闭。共享默认播放设备的系统混音，包含其他应用提示音，不采集麦克风。控制端可静音，被控端可停止声音共享。重新开启需建立新会话。 |
 | 地址簿 | 在「高级连接」的「地址簿」添加、编辑、删除或选用手动连接的常用地址。本机应用数据目录的 `devices.json` 最多保存 64 条别名、地址和连接方式。不会保存连接码或接入密钥，每次手动邀请仍需确认。 |
@@ -395,7 +395,7 @@ sequenceDiagram
 | [界面](qml/Main.qml) · [会话](src/session.cpp) · [协议](src/protocol.cpp) | QML 展示共享、等待授权和远程桌面等状态。`Session` 按角色、状态和授权范围校验消息，`Bridge` 将编解码工作交给媒体线程。 |
 | [远程更新](src/peerupdate.cpp) · [更新校验](src/updater.cpp) · [安装器](release/SmartRemote.nsi) | 双方通过 TLS 协商更新能力，主控端只指定目标版本号。重启前双方确认一次性重连凭据，新进程在有效期内恢复该次连接。 |
 | [直连](src/lan.cpp) · [中继协议](src/relayprotocol.cpp) · [中继服务](src/relayserver.cpp) | 局域网检查所选网卡与对端子网。公网模式下两端分别向服务器建立出站连接，配对后沿用相同的 TLS 会话协议。 |
-| [采集](src/capture.cpp) · [视频](src/video.cpp) · [Windows 编码](src/mfencoder.cpp) · [显示](src/desktopview.cpp) | 优先使用 DXGI 采集，必要时回退到 GDI。优先使用原生 Media Foundation H.264 硬编，启动失败时再试 FFmpeg 硬编。保留低延迟软件 H.264 和 JPEG 回退。主控端优先用 D3D11VA 解码，Qt Quick 场景图显示最新画面。 |
+| [采集](src/capture.cpp) · [视频](src/video.cpp) · [Windows 编码](src/mfencoder.cpp) · [显示](src/desktopview.cpp) | 优先使用 DXGI 采集，必要时回退到 GDI。使用原生 Media Foundation 硬编与 D3D11VA 硬解，HEVC 仅使用硬件。H.264 保留 FFmpeg 硬编、低延迟软件编解码和 JPEG 回退。Qt Quick 场景图显示最新画面。 |
 | [系统声音](src/audio.cpp) | 音频线程通过 WASAPI 回环采集，以 48 kHz 双声道、每包 10 ms 的独立 IMA ADPCM 数据传输。连续非静音时有效负载约 388 kbps。 |
 | [桌面交互](src/bridge.cpp) · [键鼠输入](src/nativeinput.cpp) | 控制端按画面区域归一化鼠标坐标。被控端获准后通过 Windows `SendInput` 执行普通输入。自身标题栏优先按 Windows 返回的可见按钮区域匹配按下与抬起位置，使用 `ShowWindow`、`WM_CLOSE` 和 `SetWindowPos` 处理窗口状态、正常关闭与拖动。鼠标释放失败会重试，不重放失败的点击。 |
 | [临时分辨率](src/displaymode.cpp) | 双方协商支持系统切换后，主控端发送物理像素宽高。被控端枚举主屏支持的显示模式，先测试再临时应用，保留最初模式供恢复。切换期间暂停采集，随后重新建立采集和编码。 |
@@ -404,13 +404,13 @@ sequenceDiagram
 ### 延迟与弱网策略
 
 - **视频调参。** 同尺寸下优先在运行中调整码率。编码器拒绝或尺寸改变时重新起流。硬件编码请求限制关键帧突发，实际帧大小仍取决于驱动和内容。详见[前后对照、诊断与回退](tests/video/README.md)。
-- **静止画面补清。** 支持动态调参的 Windows 原生 H.264 硬编可在桌面停稳后逐步补充文字细节。只在采集确认没有变化、已收齐视频确认且发送队列为空时尝试。新输入会推迟补清，保持当前分辨率和参考帧。详见[静止画面测试与回退](tests/video/Static.md)。
-- **采集前检查队列。** 高精度定时器按绝对时间调度，不支持时使用 Qt 精确定时器。一次只安排一个抓屏任务。达到队列上限就暂停新采集，避免丢弃已经编码的 H.264 参考帧。
+- **静止画面补清。** 支持动态调参的 Windows 原生硬编可在桌面停稳后逐步补充文字细节。只在采集确认没有变化、已收齐视频确认且发送队列为空时尝试。新输入会推迟补清，保持当前分辨率和参考帧。详见[静止画面测试与回退](tests/video/Static.md)。
+- **采集前检查队列。** 高精度定时器按绝对时间调度，不支持时使用 Qt 精确定时器。一次只安排一个抓屏任务。达到队列上限就暂停新采集，避免丢弃正在使用的参考帧。
 - **解码后确认。** 根据基础确认时间把在途窗口限制在 2–12 帧，同时限制未确认字节和套接字排队量。单帧上限为 4 MiB。心跳或在途画面确认停滞约 10 秒后结束连接。
 - **按链路判断拥堵。** 共享详情中的「帧确认」从发送计时，包含传输、对端解码和确认返回。约每秒计算一次确认耗时的第 20 百分位和中位数，结合在途窗口占满情况、未确认帧等待时间和写队列判断。单个慢帧、稳定的高延迟、静止桌面和低采集帧率都不会单独触发连续降档。
 - **优先保留文字清晰度。** 默认 1080p60、12 Mbps。持续拥堵时，按视频帧的发送和确认时间、有效字节数估算可用码率，独立选择码率与分辨率、帧率上限。即使用户设置了很高的码率上限，弱网时也能降到 400 kbps。关闭自适应仍保留在途上限和 JPEG 发送间隔。
 - **网络恢复与防止反复升降档。** 连续观察到单帧传输加快或确认时间显著下降时快速恢复，同时核对实际交付量。轻微改善先在同尺寸下小步试升，失败后回退并延长等待。空闲和静止补清不为试升累计畅通次数。详见[弱网自适应](tests/video/Adaptive.md)和[恢复速度对照](tests/video/Recovery.md)。
-- **文字与细线。** Windows H.264 发送端按局部明暗和笔画特征调整对比度。在文字密集、硬编可用且带宽预算允许时，降到 30 fps 后仍可保留 1080p。带宽继续下降时优先降分辨率。彩色纹理和首帧可能损失细节，详见[限速对照和同帧样张](tests/video/Detail.md)。
+- **文字与细线。** Windows 发送端按局部明暗和笔画特征调整对比度。在文字密集、硬编可用且带宽预算允许时，降到 30 fps 后仍可保留 1080p。带宽继续下降时优先降分辨率。彩色纹理和首帧可能损失细节，详见[限速对照和同帧样张](tests/video/Detail.md)。
 - **减少音频断续。** 视频大帧导致本地写队列积压时，给音频保留发送余量，最多暂存最近三个待发包。播放端按近期断续情况预存 2–4 个包再启动，零散短音最多等待 30 ms，采集和播放软件队列分别淘汰已等待 60 ms 的旧包。在共用有序连接的兼容模式下，已经写入的流量无法抢占。
 - **P2P 低延迟传输。** 两端协商成功后可分开传输[键鼠操作](tests/video/Control.md)与[视频分片](tests/video/Fec.md)。优先用交织纠错恢复缺片，必要时选择性补发。数据报持续受阻时回退至可靠通道。按序解码以保留参考帧依赖，详见[画面反馈测试](tests/video/Feedback.md)。
 - **P2P 丢包恢复。** 收到三个不同后续数据包的确认后，允许对缺口提前重传一次。短时乱序留有等待时间，尾包丢失或再次丢失仍走超时退避。无需修改服务器或升级传输协议。

@@ -416,6 +416,14 @@ void verify(const QImage &doc)
             const double mae = double(delta) / (size.width() * size.height() * 3);
             std::fprintf(stderr, "%dx%d device %d RGB MAE %.5f\n", size.width(), size.height(), i, mae);
             check(mae < 0.1, "GPU color mismatch");
+            // Centering with a one-pixel margin must not blend the entire
+            // desktop with the next column or row.
+            for (QSize extra : {QSize(1, 0), QSize(0, 1)}) {
+                scene.view.setSize(size + extra);
+                scene.draw();
+                check(scene.readback().convertToFormat(QImage::Format_RGB32) == rendered,
+                      "native image lost pixel alignment");
+            }
             scene.view.setSize(size / 2);
             scene.draw();
             scene.view.setSize(size);

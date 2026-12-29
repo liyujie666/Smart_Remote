@@ -28,11 +28,12 @@ struct VideoSettings {
     QSize displayLimit{}; // Viewer screen in physical pixels. Empty follows the host.
     bool textProfile = false; // Retain 1080p at the normal 720p transition.
     bool adaptive = false; // Reserve headroom before the first bandwidth estimate.
+    bool hevc = false; // Negotiated, hardware only. Failure returns an empty packet.
     bool operator==(const VideoSettings &) const = default;
 };
 
 // Stateful, single-worker use. A nonempty packet is exactly one Annex B
-// H.264 access unit or one JPEG. Apply backpressure *before* encoding, since
+// H.264/HEVC access unit or one JPEG. Apply backpressure *before* encoding, since
 // subsequent access units may reference any packet sent since the last IDR.
 class VideoEncoder final {
 public:
@@ -64,12 +65,16 @@ class VideoDecoder final {
 public:
     VideoDecoder();
     ~VideoDecoder();
+    // Probe the FFmpeg decoder and the default D3D11 device. The first
+    // picture still has to decode successfully at the negotiated size.
+    static bool supportsHevc();
     QImage decode(const QByteArray &packet, bool hardware = true);
     DisplayFrame decodeForDisplay(const QByteArray &packet, bool gpu, bool hardware = true);
     // False means decode failure. True with an empty result means a validated
     // predicted picture matching skipSize advanced the reference chain only.
     // An empty skipSize always requests a displayable frame.
-    bool decodeQueued(const QByteArray &packet, bool gpu, bool hardware, QSize skipSize, DisplayFrame &out);
+    bool decodeQueued(const QByteArray &packet, bool gpu, bool hardware, QSize skipSize,
+                      DisplayFrame &out, bool hevc = false);
     QString backend() const;
     void reset();
 private:

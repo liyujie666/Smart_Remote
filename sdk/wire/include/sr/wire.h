@@ -20,6 +20,11 @@ inline constexpr int MaxAudioIndex = 88;
 using Bytes = std::span<const std::uint8_t>;
 using Header = std::array<std::uint8_t, HeaderSize>;
 
+// Only negotiated HEVC access units carry a tag. Legacy AVC (Annex B)
+// and JPEG keep their original bytes. The tag counts toward MaxFrame.
+inline constexpr std::array<std::uint8_t, 4> HevcPrefix{'H', 'E', 'V', 'C'};
+bool isHevcFrame(Bytes frame);
+
 enum class Type : std::uint8_t {
     Grant = 1, Deny, Frame, FrameAck, Input, Release, Ping, Pong, InputBlocked,
     Audio, File, AudioStopped, DisplayLimit, DesktopMode, DesktopResult,
@@ -27,7 +32,8 @@ enum class Type : std::uint8_t {
     DesktopLock = 22, // negotiated host-to-viewer state: 0 available, 1 locked
     // Negotiated desktop P2P extensions only.
     ControlKey = 23, ControlFallback = 24,
-    VideoKey = 25, VideoIndex = 26, VideoRepair = 27, VideoBackup = 28
+    VideoKey = 25, VideoIndex = 26, VideoRepair = 27, VideoBackup = 28,
+    VideoFallback = 29 // Negotiated viewer-to-host request to retire HEVC.
 };
 
 enum class Result { NeedMore, Ready, Invalid };

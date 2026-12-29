@@ -72,8 +72,8 @@ $pkg = '.\dist\android-v0.3.6-m5'
 
 ```powershell
 $env:SR_TEST_PUBLIC_VERSION = (Get-Content .\build\version.txt -Raw).Trim()
-# 可选。用上一版已签名的清单验证跨运行库升级，启动自动检查并下载全量包。
-# $env:SR_TEST_PREVIOUS_MANIFEST = (Resolve-Path .\dist\v1.0.0\SmartRemote-Windows-x64.json).Path
+# 可选。使用旧版签名清单触发自动检查，运行库相同时下载补丁，不同时下载完整包。
+# $env:SR_TEST_PREVIOUS_MANIFEST = (Resolve-Path .\dist\v1.1.0\SmartRemote-Windows-x64.json).Path
 $env:SR_TEST_REQUIRE_PRIMARY = '1'
 .\build\update_tests.exe publicRelease
 Remove-Item Env:SR_TEST_REQUIRE_PRIMARY

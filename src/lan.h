@@ -14,8 +14,9 @@ QString newCode();
 QByteArray normalizeCode(const QString &text);
 bool initTls();
 bool configure(QSslSocket *socket, const QByteArray &key, bool server,
-               bool controlChannel = false, bool videoChannel = true);
+               bool controlChannel = false, bool videoChannel = true, bool hevc = false);
 bool verified(const QSslSocket &socket);
+bool supportsHevc(const QSslSocket &socket);
 bool supportsVideoChannel(const QSslSocket &socket);
 bool supportsControlChannel(const QSslSocket &socket);
 bool supportsDisplayLimit(const QSslSocket &socket);
