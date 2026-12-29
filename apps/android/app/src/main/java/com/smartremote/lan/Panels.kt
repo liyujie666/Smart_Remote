@@ -20,6 +20,10 @@ import androidx.compose.ui.unit.*
 @Composable
 internal fun BoxWithConstraintsScope.SessionPanel(ui: SessionUi, state: LanState) {
     val page = ui.menu ?: return
+    if (page == Menu.Toolbar || page == Menu.CommonKeys) {
+        ToolEditor(ui, page)
+        return
+    }
     if (page == Menu.Disconnect) {
         AlertDialog(onDismissRequest = { ui.show(null) }, title = { Text("断开连接？") },
             text = { Text("将结束与 " + state.ip + " 的远程会话。") },
@@ -99,9 +103,11 @@ internal fun BoxWithConstraintsScope.SessionPanel(ui: SessionUi, state: LanState
                                 if (state.control) {
                                     Text("屏幕触控时轻点左击，长按松手右击。滑动移动光标，放大后滑动平移画面。要拖拽选中，先按住目标不动再滑动。", color = Silver)
                                     Text("拖动虚拟鼠标只移动光标，轻点左右键才点击。", color = Silver)
-                                    Text("使用触控板或鼠标指针时，滑动移动光标，轻点左击，双指轻点右击。单指长按后滑动即可拖动，抬手松开左键。也可以按住左键，用另一根手指滑动。", color = Silver)
-                                    Text("在触控板或鼠标指针模式下，双指上下滑动可滚动页面。也可以直接滑动滚轮。打开键盘后，滑动画面移动鼠标，轻点左击。横屏画面会跟随光标上下移动。", color = Silver)
-                                    Text("先在手机编辑，再点发送或按输入法回车。要向电脑发送回车键，请用「按键」里的「回车」。横屏可切换手机输入法和半屏键盘。", color = Silver)
+                                    Text("使用触控板或鼠标指针时，滑动移动光标，轻点左击，双指轻点右击，双指上下滑动滚动页面。单指长按画面后滑动可拖拽。", color = Silver)
+                                    Text("横屏鼠标指针模式下，直接拖动左右键可拖拽电脑上的对象。上下拖动滚轮立即滚动，离中心越远越快，回中或松手即停。静止长按左右键或滚轮后可调整按钮位置。", color = Silver)
+                                    Text("手机键盘点候选词或用空格选词后，文字会直接输入到电脑。回车单独触发，换行使用 Shift + 回车。切换电脑键盘可使用功能键、方向键和组合键。", color = Silver)
+                                    Text("常用键中单击 Ctrl、Alt、Shift 或 Win 可作用一次，双击锁定。锁定 Ctrl 后连续点击文件可多选，点击蓝色锁定标识可解锁。设置中可更换按键或调整两侧工具栏。", color = Silver)
+                                    Text("打开键盘后滑动画面移动鼠标，轻点左击。横屏画面会跟随光标上下移动。", color = Silver)
                                 }
                             }
                             else -> Unit
@@ -156,6 +162,10 @@ private fun Settings(ui: SessionUi, state: LanState) {
                 checked = if (ui.direct) ui.floating else ui.buttons) {
                 if (ui.direct) ui.floating = it else ui.buttons = it
             }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Line(Symbol.Swap, "工具栏", modifier = Modifier.weight(1f)) { ui.show(Menu.Toolbar) }
+            Line(Symbol.Command, "常用键", modifier = Modifier.weight(1f)) { ui.show(Menu.CommonKeys) }
         }
     }
     SettingSwitch(Symbol.Speaker, "电脑声音", state.audio && !state.muted,

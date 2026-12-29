@@ -27,6 +27,13 @@ internal class DesktopSurface {
     fun zoom(delta: Float) { view = view.adjust(view.scale + delta) }
 }
 
+// Ownership can move from the drawer to the computer keyboard without
+// synthesizing another key-up/key-down pair (especially important for Win).
+internal class InputModifiers {
+    var pending by mutableStateOf(emptySet<Int>())
+    var locks by mutableStateOf(emptySet<Int>())
+}
+
 // The receiver captures the epoch at gesture start. Never read a newer epoch
 // on up/cancel or a late IME commit could operate a different window.
 internal class RemoteInput(
@@ -34,6 +41,7 @@ internal class RemoteInput(
     private val epoch: Long,
     enabled: Boolean,
     val surface: DesktopSurface,
+    modifiers: InputModifiers = InputModifiers(),
     private val submit: ((Long, String) -> Boolean)? = null
 ) {
     var enabled = enabled
@@ -55,9 +63,87 @@ internal class RemoteInput(
 
     fun leaveSurface() { tracking = false }
 
-    fun retire() { enabled = false }
+    // A single tap is pending until a real key, click, drag or wheel event.
+    // A double tap owns an actual remote key down until unlocked or fenced.
+    private var pending by modifiers::pending
+    private var locks by modifiers::locks
+    private var lastModifier = 0
+    private var lastTapMs = 0L
+    private var dragModifiers: Set<Int> = emptySet()
+    var dismissKeys: (() -> Unit)? = null
+    var beforeKey: ((Int) -> Boolean)? = null
 
-    fun commit(line: String): Boolean = enabled && validLine(line) && submit?.invoke(epoch, line) == true
+    fun active(vk: Int) = enabled && (vk in pending || vk in locks)
+    fun locked(vk: Int) = enabled && vk in locks
+
+    fun retire() {
+        // On an epoch change the model has already fenced the native queue.
+        enabled = false
+        beforeKey = null
+        dismissKeys = null
+    }
+
+    fun endTool(keepModifiers: Boolean = false) {
+        if (held != 0) up(held)
+        if (!keepModifiers) clearModifiers()
+        retire()
+    }
+
+    fun clearOneShot() {
+        if (!enabled) return
+        pending = emptySet()
+        lastModifier = 0
+    }
+
+    fun clearModifiers() {
+        if (!enabled) return
+        clearOneShot()
+        locks.toList().asReversed().forEach { key(6, it) }
+        locks = emptySet()
+    }
+
+    fun commit(line: String): Boolean {
+        if (!enabled || !validLine(line) || submit == null) return false
+        // Windows rejects Unicode while any injected key is down.
+        clearModifiers()
+        return submit.invoke(epoch, line)
+    }
+
+    private fun key(action: Int, vk: Int) {
+        if (!enabled) return
+        val extended = vk in 33..40 || vk in 45..46 || vk in 91..93 ||
+            vk == 44 || vk == 111 || vk == 144
+        emit(epoch, action, vk, 0, 0, if (extended) 1 else 0)
+    }
+
+    fun keyTap(vk: Int) = tapAt(vk, System.nanoTime() / 1_000_000L)
+
+    internal fun tapAt(vk: Int, nowMs: Long) {
+        if (!enabled || vk !in 8..254) return
+        if (vk != Shift && vk != Ctrl && vk != Alt && vk != Win) {
+            chord(listOf(vk))
+            return
+        }
+        if (vk in dragModifiers) return
+        when {
+            vk in locks -> {
+                key(6, vk)
+                locks = locks - vk
+            }
+            vk in pending && lastModifier == vk && nowMs - lastTapMs in 0..430L -> {
+                pending = pending - vk
+                key(5, vk)
+                locks = locks + vk
+                clearOneShot()
+                dismissKeys?.invoke()
+                return
+            }
+            vk in pending -> pending = pending - vk
+            else -> pending = pending + vk
+        }
+        lastModifier = if (vk in pending) vk else 0
+        lastTapMs = nowMs
+    }
 
     private fun send(action: Int, code: Int = 0, wheel: Int = 0) {
         if (!enabled) return
@@ -81,6 +167,10 @@ internal class RemoteInput(
 
     fun down(button: Int): Boolean {
         if (!enabled || held != 0) return false
+        dragModifiers = pending
+        dragModifiers.forEach { key(5, it) }
+        clearOneShot()
+        dismissKeys?.invoke()
         held = button
         send(2, button)
         return true
@@ -90,20 +180,31 @@ internal class RemoteInput(
         if (held != button) return
         held = 0
         send(3, button)
+        dragModifiers.toList().asReversed().forEach { key(6, it) }
+        dragModifiers = emptySet()
     }
-    fun wheel(steps: Int) = send(4, wheel = steps.coerceIn(-20, 20) * 120)
+
+    fun wheel(steps: Int) = wheelDelta(steps.coerceIn(-20, 20) * 120)
+    fun wheelDelta(delta: Int) {
+        if (!enabled || delta == 0) return
+        val modifiers = pending.toList()
+        clearOneShot()
+        modifiers.forEach { key(5, it) }
+        send(4, wheel = delta.coerceIn(-2400, 2400))
+        modifiers.asReversed().forEach { key(6, it) }
+    }
     fun click(button: Int) {
         if (down(button)) up(button)
     }
 
     fun chord(keys: List<Int>) {
-        if (!enabled) return
-        fun key(action: Int, vk: Int) {
-            val extended = vk == Win || vk in 33..40 || vk == 45 || vk == 46
-            emit(epoch, action, vk, 0, 0, if (extended) 1 else 0)
-        }
-        keys.forEach { key(5, it) }
-        keys.asReversed().forEach { key(6, it) }
+        if (!enabled || keys.isEmpty() || keys.any { it !in 8..254 }) return
+        if (beforeKey?.invoke(keys.last()) == false) return
+        // Do not lift a locked Ctrl at the end of e.g. the Save shortcut.
+        val stroke = (pending + keys).filterNot { it in locks || it in dragModifiers }
+        clearOneShot()
+        stroke.forEach { key(5, it) }
+        stroke.asReversed().forEach { key(6, it) }
     }
 }
 
@@ -119,6 +220,8 @@ internal class Scroll(private val input: RemoteInput, private val step: Float) {
     }
 }
 
+// Fixed controls under the portrait touchpad. The independent, movable
+// pointer controls in landscape have a separate gesture owner in Mouse.kt.
 internal fun Modifier.wheelInput(input: RemoteInput): Modifier = semantics {
     contentDescription = "滚轮，上下滑动"
 }.pointerInput(input) {
@@ -293,6 +396,6 @@ internal fun BoxScope.DesktopGestures(ui: SessionUi, state: LanState, input: Rem
     if (!ui.wide || !state.canOperate) return
     when {
         ui.direct && ui.floating -> FloatingMouse(input, ui, windowWidth)
-        !ui.direct && ui.buttons -> MouseKeys(input, ui.collapsed, windowWidth)
+        !ui.direct && ui.buttons -> MouseKeys(input, ui, windowWidth)
     }
 }

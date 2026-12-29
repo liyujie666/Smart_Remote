@@ -1,5 +1,10 @@
 package com.smartremote.lan
 
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -12,8 +17,11 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
@@ -24,6 +32,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val Smoke = Color(0x99101010)
+private val PointerDisc = Color(0x59000000) // 65% transparent black.
+private val PointerAccent = Color(0xFF65C6FF)
 
 @Composable
 private fun Wheel(modifier: Modifier) {
@@ -104,11 +114,11 @@ internal data class MouseKeyLayout(
 internal fun mouseKeyLayout(width: Dp, height: Dp, insets: MouseInsets): MouseKeyLayout {
     val available = (width - insets.start - insets.end).coerceAtLeast(0.dp)
     val margin = minOf(6.dp, available * .08f)
-    val wheel = minOf(40.dp, available * .24f)
-    // Keep the pair centered at 72% of the image height, making room for the
-    // wheel even when a portrait desktop is displayed on a landscape phone.
+    // Keep all three discs equal even in the single-row fallback for narrow videos.
+    val diameter = minOf(if (height <= 340.dp) 46.dp else 50.dp, height * .65f,
+        (available - margin * 2) * .30f)
+    val wheel = diameter
     val room = (available - wheel - margin * 2).coerceAtLeast(0.dp)
-    val diameter = minOf(if (height <= 340.dp) 46.dp else 50.dp, height, room * .45f)
     val gap = minOf(width * .12f, 80.dp, room - diameter * 2)
     val group = diameter * 2 + gap
     val start = ((width - group) / 2).coerceIn(insets.start, insets.start + (room - group).coerceAtLeast(0.dp))
@@ -117,30 +127,209 @@ internal fun mouseKeyLayout(width: Dp, height: Dp, insets: MouseInsets): MouseKe
 }
 
 @Composable
-internal fun MouseKeys(input: RemoteInput, collapsed: Boolean, windowWidth: Dp) {
+internal fun MouseKeys(input: RemoteInput, ui: SessionUi, windowWidth: Dp) {
+    val context = LocalContext.current.applicationContext
+    val prefs = remember(context) { context.getSharedPreferences("pointer-controls", Context.MODE_PRIVATE) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val keys = mouseKeyLayout(maxWidth, maxHeight, railOverlap(windowWidth, collapsed))
-        Row(Modifier.offset(keys.start, keys.top), horizontalArrangement = Arrangement.spacedBy(keys.gap)) {
-            for (button in 1..2) {
-                Box(Modifier.size(keys.diameter).background(Smoke, CircleShape).mouseButton(input, button),
-                    contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.size(30.dp).graphicsLayer { scaleX = if (button == 1) 1f else -1f }) {
-                        scale(size.width / 32f, pivot = Offset.Zero) {
-                            val left = PathParser().parsePathString("M15 9Q15 7 13 7.5Q4 10 4 19V23Q4 25 6 25H13Q15 25 15 23Z")
-                            val right = PathParser().parsePathString("M17 12Q17 10 19 11Q28 14 28 22V25Q28 27 26 27H19Q17 27 17 25Z")
-                            drawPath(left.toPath(), Color.White)
-                            drawPath(right.toPath(), Color.White.copy(alpha = .38f))
-                            val marks = PathParser().parsePathString("M4 5L6 7M10 2L10.5 5M2 11L4 11.5")
-                            drawPath(marks.toPath(), Color.White, style = Stroke(2f, cap = StrokeCap.Round))
-                        }
-                    }
-                }
+        val rails = railOverlap(windowWidth, ui.collapsed)
+        val direction = LocalLayoutDirection.current
+        val safe = WindowInsets.displayCutout.union(WindowInsets.systemGestures).asPaddingValues()
+        val bar = ((windowWidth - maxWidth) / 2).coerceAtLeast(0.dp)
+        val leftRail = if (direction == LayoutDirection.Ltr) rails.start else rails.end
+        val rightRail = if (direction == LayoutDirection.Ltr) rails.end else rails.start
+        val edges = MouseInsets(maxOf(leftRail, safe.calculateLeftPadding(direction) - bar),
+            maxOf(rightRail, safe.calculateRightPadding(direction) - bar))
+        val top = safe.calculateTopPadding() + 5.dp
+        val bottom = safe.calculateBottomPadding() + 5.dp
+        val free = maxHeight - top - bottom
+        if (free <= 0.dp || maxWidth <= edges.start + edges.end) return@BoxWithConstraints
+        val keys = mouseKeyLayout(maxWidth, free, edges)
+        val margin = keys.wheelEnd - edges.end
+        val layout = with(LocalDensity.current) {
+            val frame = Rect((edges.start + margin).toPx(), top.toPx(),
+                (maxWidth - edges.end - margin).toPx(), (maxHeight - bottom).toPx())
+            val diameter = keys.diameter.toPx()
+            // Reserve the full sweep for collision checks. Only the resting
+            // disc accepts a down, so the hidden track never blocks the desktop.
+            val sweep = minOf(free, maxOf(keys.diameter * 1.45f, minOf(154.dp, free * .44f + 10.dp)))
+            val slider = Size(keys.wheelWidth.toPx(), sweep.toPx())
+            val gap = minOf(6.dp.toPx(), (frame.width - slider.width - diameter * 2) / 3f).coerceAtLeast(0f)
+            PointerLayout(Size(maxWidth.toPx(), maxHeight.toPx()), frame, diameter, slider, gap)
+        }
+        val centers = remember(layout, prefs) {
+            val saved = PointerControl.entries.associateWith { key ->
+                Offset(prefs.getFloat(key.name + ".x", -1f), prefs.getFloat(key.name + ".y", -1f))
+            }
+            mutableStateMapOf<PointerControl, Offset>().apply { putAll(layout.restore(saved)) }
+        }
+        for (key in PointerControl.entries) {
+            PointerPad(key, input, layout, centers) { point ->
+                prefs.edit().putFloat(key.name + ".x", point.x).putFloat(key.name + ".y", point.y).apply()
             }
         }
-        Box(Modifier.align(Alignment.CenterEnd).padding(end = keys.wheelEnd).size(keys.wheelWidth, 78.dp)
-            .background(Smoke, CircleShape).wheelInput(input), contentAlignment = Alignment.Center) {
-            Wheel(Modifier.size(28.dp, 64.dp))
+    }
+}
+
+@Composable
+private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerLayout,
+                       centers: MutableMap<PointerControl, Offset>, save: (Offset) -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    val diameter = with(LocalDensity.current) { layout.diameter.toDp() }
+    val travel = ((layout.wheel.height - layout.diameter) * .5f).coerceAtLeast(1f)
+    val wheel = key == PointerControl.Wheel
+    var relocating by remember { mutableStateOf(false) }
+    var pressed by remember { mutableStateOf(false) }
+    var fraction by remember { mutableFloatStateOf(0f) }
+    // The return animation affects paint only. Finger displacement determines
+    // the rate, and the gesture loop stops sending immediately on release.
+    val returning by animateFloatAsState(fraction, if (pressed) snap() else tween(130),
+        label = "滚轮回中")
+    Canvas(Modifier.absoluteOffset {
+        val center = centers.getValue(key)
+        IntOffset((center.x - layout.diameter / 2).roundToInt(), (center.y - layout.diameter / 2).roundToInt())
+    }.size(diameter)
+        .semantics {
+            contentDescription = if (wheel) "滚轮，拖得越远越快，松手停止，长按移位"
+                else "鼠标${key.label}，轻点点击，滑动拖拽，长按移位"
+            if (!wheel) onClick { input.click(key.button); input.enabled }
+        }.pointerInput(input, layout, key) {
+            awaitEachGesture {
+                val first = awaitFirstDown()
+                first.consume()
+                if (!input.enabled || !input.claimSurface()) return@awaitEachGesture
+                val origin = centers.getValue(key)
+                val slop = if (wheel) 3.dp.toPx() else viewConfiguration.touchSlop
+                val press = PointerPress(key, slop)
+                val zoom = wheel && input.active(Ctrl)
+                val slider = PointerSlider(travel, slop, zoom)
+                var distance = Offset.Zero
+                var ownsButton = false
+                var placed = false
+                try {
+                    pressed = true
+                    while (input.enabled && !input.interrupted) {
+                        // Read a quiet hold inside the pointer scope. Cancellation or
+                        // lifting a finger stops repeats without waiting for a timer.
+                        val wait = when (press.mode) {
+                            PointerPress.Mode.Waiting -> (first.uptimeMillis + RepositionMs - SystemClock.uptimeMillis()).coerceAtLeast(1L)
+                            PointerPress.Mode.Scroll -> if (slider.fraction == 0f) null else 32L
+                            else -> null
+                        }
+                        val event = if (wait == null) awaitPointerEvent()
+                            else withTimeoutOrNull(wait) { awaitPointerEvent() }
+                        if (input.interrupted || !input.enabled) break
+                        val change = event?.changes?.singleOrNull()
+                        if (event != null && (change == null || change.id != first.id || change.isConsumed)) break
+                        val delta = change?.positionChange() ?: Offset.Zero
+                        distance += delta
+                        change?.consume()
+                        val now = change?.uptimeMillis ?: SystemClock.uptimeMillis()
+                        val elapsed = now - first.uptimeMillis
+                        if (change != null && !change.pressed) {
+                            if (press.mode == PointerPress.Mode.Reposition) {
+                                val center = centers.getValue(key)
+                                if (center != origin) save(layout.normalized(center))
+                                placed = true
+                            } else if (!wheel && press.mode == PointerPress.Mode.Waiting &&
+                                elapsed < RepositionMs && distance.getDistance() < slop) {
+                                input.click(key.button)
+                            }
+                            break
+                        }
+                        when (press.update(distance, elapsed)) {
+                            PointerPress.Mode.Waiting -> Unit
+                            PointerPress.Mode.Cancel -> break
+                            PointerPress.Mode.Reposition -> {
+                                if (!relocating) {
+                                    relocating = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                val center = layout.clamp(key, origin + distance)
+                                if (layout.clear(key, center, centers)) centers[key] = center
+                            }
+                            PointerPress.Mode.Drag -> {
+                                val movement = if (ownsButton) delta else distance
+                                if (!ownsButton) {
+                                    if (!input.down(key.button)) break
+                                    ownsButton = true
+                                }
+                                input.relative(movement.x / layout.image.width, movement.y / layout.image.height)
+                            }
+                            PointerPress.Mode.Scroll -> {
+                                if (input.active(Ctrl) != zoom) break
+                                val amount = slider.update(distance.y, now)
+                                fraction = slider.fraction
+                                if (amount != 0) input.wheelDelta(amount)
+                            }
+                        }
+                    }
+                } finally {
+                    if (ownsButton) input.up(key.button)
+                    if (relocating && !placed) centers[key] = origin
+                    relocating = false
+                    pressed = false
+                    fraction = 0f
+                    input.leaveSurface()
+                }
+            }
+        }) {
+        val shift = if (wheel) travel * (if (pressed) fraction else returning) else 0f
+        if (wheel && !relocating) wheelGuide(shift, travel)
+        translate(top = shift) {
+            val r = size.width * .5f
+            drawCircle(PointerDisc, r)
+            if (pressed) drawCircle(Color.Black.copy(alpha = .12f), r)
+            val rim = if (relocating) 2.dp.toPx() else .7.dp.toPx()
+            drawCircle(if (relocating) PointerAccent else Color.White.copy(alpha = .16f),
+                r - rim / 2, style = Stroke(rim))
+            mouseFace(key)
         }
+    }
+}
+
+private fun DrawScope.wheelGuide(shift: Float, travel: Float) {
+    val radius = size.width * .5f
+    fun point(y: Float) = center + Offset(0f, y)
+    if (shift == 0f) {
+        drawCircle(PointerAccent, radius * .08f, point(-radius * 1.28f))
+        drawCircle(PointerAccent, radius * .08f, point(radius * 1.28f))
+        return
+    }
+    // Leave the area behind the translucent button clear of track markings.
+    val guide = Color(0x8894A1B5)
+    val stroke = 2.dp.toPx()
+    if (shift - radius > -travel)
+        drawLine(guide, point(-travel), point(shift - radius), stroke, StrokeCap.Round)
+    if (shift + radius < travel)
+        drawLine(guide, point(travel), point(shift + radius), stroke, StrokeCap.Round)
+    if (abs(shift) > radius) {
+        val edge = if (shift < 0f) shift + radius else shift - radius
+        drawLine(PointerAccent, center, point(edge), stroke, StrokeCap.Round)
+        drawCircle(Color.White, 3.2.dp.toPx())
+        drawCircle(Color(0xFF8793A5), 2.5.dp.toPx())
+    }
+}
+
+private fun DrawScope.mouseFace(key: PointerControl) {
+    val d = size.width
+    val body = Size(d * .38f, d * .56f)
+    val top = center - Offset(body.width / 2, body.height / 2)
+    val radius = CornerRadius(body.width / 2)
+    val stroke = d * .028f
+    val seam = top.y + body.height * .42f
+    if (key != PointerControl.Wheel) {
+        val edge = if (key == PointerControl.Left) top.x else center.x
+        clipRect(edge, top.y, edge + body.width / 2, seam) {
+            drawRoundRect(PointerAccent, top, body, radius)
+        }
+        drawLine(Color.White, Offset(center.x, top.y), Offset(center.x, seam), stroke)
+    }
+    drawRoundRect(Color.White, top, body, radius, style = Stroke(stroke))
+    drawLine(Color.White, Offset(top.x, seam), Offset(top.x + body.width, seam), stroke)
+    if (key == PointerControl.Wheel) {
+        val pill = Size(d * .108f, d * .22f)
+        drawRoundRect(PointerAccent, Offset(center.x - pill.width / 2, top.y - d * .038f),
+            pill, CornerRadius(pill.width / 2))
     }
 }
 

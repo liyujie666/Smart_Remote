@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://47.93.200.196/smartremote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.1.0 正式版（x64）</strong></a> ·
   <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
-  <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.1.0 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.7-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.1.0 支持共享主屏、控制键鼠、传输系统声音和文件。安卓客户端 0.3.9-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
@@ -59,9 +59,9 @@
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
 | Windows 10 / 11 x64 | [阿里云 v1.1.0](https://47.93.200.196/smartremote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe) | [v1.1.0 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.1.0) |
-| Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.7-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) | [0.3.7-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.7-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.7-m5/SHA256SUMS.txt) |
+| Android 8.0 及以上，arm64-v8a / x86_64 | [GitHub 0.3.9-m5](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) · [阿里云旧版 0.3.7-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) | [0.3.9-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.9-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt) |
 
-**从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。无法访问 GitHub 时，可从上表的阿里云链接下载新版并覆盖安装一次。
+**从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。
 
 支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
@@ -73,13 +73,13 @@
 
 从 v1.0.0 或更早版本升级时，请在「设置 → 检查更新」中下载完整安装包。手动安装请使用 SmartRemote-Setup-x64.exe，并先退出所有客户端，包括托盘中的实例。
 
-Android 安装包约 19.9 MiB，沿用原发行证书，可直接覆盖安装。
+**Android 0.3.9-m5 预发布版**
 
-Windows 安装包的 SHA-256 见 [v1.1.0 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.1.0)。Android 安装包的 SHA-256 如下。
+横屏指针模式采用三个半透明圆键，拖动滚轮时显示轨道。持续滚动速度比 0.3.8-m5 体验版提高 50%，短划仍滚动一格。新增手机键盘选词直输、电脑键盘、自定义工具栏和常用键。
 
-```text
-a051ea8e9bd47eed6b862ad2d7ab859f559a2dea13edbf1d39a128e9a445175d  SmartRemote-Android-0.3.7-m5.apk
-```
+本次仅在 GitHub 发布，应用内检查更新可能仍显示旧版。请从上表的 GitHub 链接下载新版 APK，使用原发行签名的用户可以直接覆盖安装。
+
+安装包的 SHA-256 见 [Windows v1.1.0 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.1.0)和 [Android 0.3.9-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt)。
 
 ### 安卓安装与使用
 
@@ -98,7 +98,9 @@ a051ea8e9bd47eed6b862ad2d7ab859f559a2dea13edbf1d39a128e9a445175d  SmartRemote-An
 
 - **屏幕触控**模式下，轻点目标左击，长按松手右击，双指捏合或张开可缩放桌面。
 - **触控板和鼠标指针**模式下，单指滑动移动光标，轻点左击，双指轻点右击。长按后滑动可拖拽，双指上下滑动可滚动页面。
-- **输入中文**时，先选中电脑上的输入框，再点手机「键盘」。用手机输入法完成选词，点「发送」或按输入法回车即可提交整段文字，双方剪贴板内容保持不变。要向电脑发送回车键，点「按键 → 回车」。
+- **输入中文**时，先选中电脑上的输入框，再打开「手机键盘」。点候选词或用空格确认，文字直接进入电脑输入框，无需另点发送。按「回车」触发电脑回车，「换行」发送 Shift + 回车。需要方向键或 F1–F12 时可切换到「电脑键盘」。
+- **常用键和工具栏**可在远控设置中自定义。单击 Ctrl 用一次，双击 Ctrl 锁定后可连续点选多个文件。点顶部蓝色标记解除锁定。
+- **横屏鼠标指针**模式下，上下拖动滚轮滑块立即滚动，离中心越远越快，松手即停。按住滑块或左右键不动约半秒，再拖动可分别调整位置。
 - **结束会话**时，竖屏点「更多」，横屏点「设置」，再点「断开远控 → 断开连接」。切到后台可能仍会保持连接。
 
 更多说明见[连接与声音](docs/m4-android-p2p.md#连接与声音)、[手势与重连](docs/android-m4-fix3.md)、[后台在线](docs/m5-online.md)和[锁屏等待](docs/m5-console.md)。

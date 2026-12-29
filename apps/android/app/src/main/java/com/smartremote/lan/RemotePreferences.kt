@@ -49,7 +49,8 @@ internal class RemotePreferences(
     var muted by option("muted", saved["muted"] as? Boolean ?: false)
     var paused by option("paused", saved["paused"] as? Boolean ?: false)
     var limit by option("limit", (saved["limit"] as? Int)?.takeIf { it in listOf(720, 1080, 1440) } ?: 1080)
-    // Null leaves the choice to the sensor or the automatic IME height check.
+    // Null leaves orientation to the sensor. Keep the legacy preference key
+    // so an explicit choice of system/custom keyboard survives upgrading.
     var landscape by option("landscape", saved["landscape"] as? Boolean)
     var landscapeSystem by option("landscapeSystem", saved["landscapeSystem"] as? Boolean)
 }

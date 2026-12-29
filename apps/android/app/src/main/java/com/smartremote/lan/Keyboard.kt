@@ -2,14 +2,7 @@ package com.smartremote.lan
 
 import android.graphics.Rect
 import android.os.Build
-import android.text.InputType
-import android.view.KeyEvent
-import android.view.View
 import android.view.ViewTreeObserver
-import android.view.inputmethod.BaseInputConnection
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.Toast
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -22,9 +15,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.delay
 
 internal fun validLine(text: String): Boolean {
     if (text.length !in 1..1024) return false
@@ -34,67 +28,6 @@ internal fun validLine(text: String): Boolean {
         lowExpected = c.isHighSurrogate()
     }
     return !lowExpected
-}
-
-// A real local editor keeps selection, composition, suggestions and backspace
-// on the phone. The Send action never also sends a Windows Enter key.
-private fun EditText.submit(input: RemoteInput, ui: SessionUi) {
-    if (!isAttachedToWindow || !hasWindowFocus() || !input.enabled || !ui.keyboard) return
-    val line = text.toString()
-    val warning = when {
-        line.isEmpty() -> return
-        !ui.model.state.textInput -> "请先升级电脑端，当前版本不支持整段文字输入"
-        !validLine(line) -> "请发送单行文字，最多 1024 个字符，部分表情占多个字符"
-        !input.commit(line) -> "暂时无法发送，文字已保留"
-        else -> {
-            BaseInputConnection.removeComposingSpans(text)
-            text.clear()
-            return
-        }
-    }
-    Toast.makeText(context, warning, Toast.LENGTH_SHORT).show()
-}
-
-private fun EditText.insert(key: String) {
-    var start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
-    val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
-    if (key == "退格" && start == end && start > 0) start = Character.offsetByCodePoints(text, start, -1)
-    val replacement = when (key) {
-        "退格" -> ""
-        "空格" -> " "
-        else -> key
-    }
-    text.replace(start, end, replacement)
-    setSelection(start + replacement.length)
-}
-
-@Composable
-private fun Key(label: String, modifier: Modifier, color: Color = Tile, click: () -> Unit) {
-    Box(modifier.padding(2.dp).clip(RoundedCornerShape(6.dp))
-        .background(color).clickable(onClick = click), contentAlignment = Alignment.Center) {
-        Text(label, fontSize = 14.sp, color = Color.White, maxLines = 1)
-    }
-}
-
-@Composable
-private fun ColumnScope.CompactKeys(editor: EditText?) {
-    var shifted by remember { mutableStateOf(false) }
-    var symbols by remember { mutableStateOf(false) }
-    val rows = if (symbols) listOf("1234567890", "!@#$%^&*()", "+-=_[]{}<>", ":;\"'/?\\|~")
-        else listOf("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm,.")
-    rows.forEachIndexed { i, keys ->
-        Row(Modifier.fillMaxWidth().weight(1f)) {
-            val cell = Modifier.fillMaxHeight().weight(1f)
-            if (i == 2) Key(if (symbols) "ABC" else "#+=", cell) { symbols = !symbols }
-            if (i == 3) Key("⇧", cell, if (shifted) Blue else Tile) { shifted = !shifted }
-            for (key in keys) {
-                val label = if (shifted) key.uppercase() else key.toString()
-                Key(label, cell) { editor?.insert(label) }
-            }
-            if (i == 1) Key("退格", Modifier.weight(1.5f).fillMaxHeight()) { editor?.insert("退格") }
-            if (i == 3) Key("空格", Modifier.weight(2f).fillMaxHeight()) { editor?.insert("空格") }
-        }
-    }
 }
 
 // Android 8–10 do not always dispatch IME insets with adjustNothing.
@@ -116,118 +49,127 @@ private fun legacyImeHeight(): Int {
     return bottom
 }
 
-internal fun useCompactKeyboard(wide: Boolean, preferSystem: Boolean?, ime: Int, half: Int): Boolean =
-    wide && (preferSystem == false || (preferSystem == null && ime > half))
+@Composable
+private fun KeyboardButton(
+    name: String, modifier: Modifier, active: Boolean = false, primary: Boolean = false,
+    click: () -> Unit
+) {
+    val color = when {
+        primary -> Blue
+        active -> Color(0xFF354C79)
+        else -> Tile
+    }
+    Box(modifier.fillMaxHeight().padding(horizontal = 2.dp, vertical = 3.dp)
+        .clip(RoundedCornerShape(7.dp)).background(color)
+        .semantics { if (active) selected = true }
+        .clickable(onClick = click), contentAlignment = Alignment.Center) {
+        Text(name, color = if (active || primary) Color.White else Silver, fontSize = 13.sp,
+            maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+private fun KeyboardActions(ui: SessionUi, input: RemoteInput, typing: PhoneTyping, editor: PhoneEditor?) {
+    val computer = ui.computerKeyboard
+    val context = LocalContext.current
+    fun switch(toComputer: Boolean) {
+        if (!toComputer && !ui.model.state.textInput) {
+            Toast.makeText(context, "电脑端不支持文字直输，请升级电脑端或使用电脑键盘", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (toComputer == computer) {
+            if (!computer) editor?.show()
+            return
+        }
+        ui.commonOpen = false
+        input.clearModifiers()
+        if (toComputer) editor?.hide()
+        ui.computerKeyboard = toComputer
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().height(if (ui.wide) 42.dp else 46.dp)) {
+        val roomy = maxWidth >= 500.dp
+        val tiny = maxWidth < 330.dp
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            if (typing.failed && !computer) {
+                Text("文字未送达", color = Red, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                if (typing.retryable) KeyboardButton("重试", Modifier.width(58.dp), primary = true) { typing.retry() }
+                KeyboardButton("清除", Modifier.width(58.dp)) { typing.discard() }
+            } else {
+                val tab = if (roomy) Modifier.width(90.dp) else Modifier.weight(if (tiny) .9f else 1.3f)
+                KeyboardButton(if (tiny) "手机" else "手机键盘", tab, !computer) { switch(false) }
+                KeyboardButton(if (tiny) "电脑" else "电脑键盘", tab, computer) { switch(true) }
+                if (roomy) {
+                    if (!computer) Text(typing.composing.ifEmpty { "● 直输" }, color = Green,
+                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                    else Spacer(Modifier.weight(1f))
+                }
+                val action = if (roomy) Modifier.width(78.dp) else Modifier.weight(1f)
+                KeyboardButton("常用键", action, ui.commonOpen) {
+                    if (ui.commonOpen) input.clearOneShot()
+                    ui.commonOpen = !ui.commonOpen
+                }
+                KeyboardButton(if (roomy) "⇧ ↵ 换行" else "换行", action) { input.chord(listOf(Shift, 13)) }
+                if (!computer) KeyboardButton(if (roomy) "↵ 回车" else "回车", action, primary = true) {
+                    input.keyTap(13)
+                }
+            }
+            KeyboardButton("收起", Modifier.width(if (roomy) 54.dp else 40.dp)) {
+                editor?.hide()
+                ui.edit(false)
+            }
+        }
+    }
+}
 
 @Composable
 internal fun BoxScope.KeyboardBar(input: RemoteInput, ui: SessionUi, half: Dp, height: (Int) -> Unit) {
+    val computer = ui.computerKeyboard
     val context = LocalContext.current
-    val preference = ui.preferences.landscapeSystem
-    var system by remember { mutableStateOf(!ui.wide || preference != false) }
-    var editor by remember { mutableStateOf<EditText?>(null) }
-    var shortcuts by remember { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val bottom = WindowInsets.ime.getBottom(density)
+    val typing = remember(input) {
+        PhoneTyping(input) { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
+    }
+    var editor by remember(input) { mutableStateOf<PhoneEditor?>(null) }
+    val bottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val legacy = if (Build.VERSION.SDK_INT < 30) legacyImeHeight() else 0
-    val imeHeight = maxOf(bottom, legacy)
-    val halfPx = with(density) { half.roundToPx() }
-    val visible = imeHeight > 0
-    var opened by remember(system) { mutableStateOf(false) }
-    LaunchedEffect(system, visible) {
-        if (system && visible) opened = true
-        else if (system && opened) ui.edit(false)
+    val visible = maxOf(bottom, legacy) > 0
+    var opened by remember(computer) { mutableStateOf(false) }
+    LaunchedEffect(computer, visible) {
+        if (!computer && visible) opened = true
+        else if (!computer && opened) ui.edit(false)
     }
-    // Android owns the system IME window. Only our compact keyboard can be
-    // capped directly. Respect an explicit switch back for Chinese and other IMEs.
-    LaunchedEffect(system, preference, imeHeight, halfPx) {
-        if (system && useCompactKeyboard(ui.wide, preference, imeHeight, halfPx)) {
-            delay(160) // wait for the system keyboard animation to settle
-            system = false
-        }
-    }
-    LaunchedEffect(system, editor) {
-        val field = editor ?: return@LaunchedEffect
-        val manager = context.getSystemService(InputMethodManager::class.java)
-        field.showSoftInputOnFocus = system
-        field.requestFocus()
-        if (system) field.post {
-            if (field.isAttachedToWindow && field.isFocused && field.showSoftInputOnFocus)
-                manager.showSoftInput(field, 0)
-        } else manager.hideSoftInputFromWindow(field.windowToken, 0)
+    DisposableEffect(input, computer) {
+        if (!computer) input.beforeKey = typing::beforeKey
+        onDispose { input.beforeKey = null }
     }
     DisposableEffect(Unit) {
         onDispose { (ui.activity as? MainActivity)?.restoreImmersiveMode() }
     }
     val lift = when {
-        !system -> Modifier.height(minOf(half, 226.dp))
+        computer -> Modifier
         legacy > bottom -> Modifier.windowInsetsPadding(WindowInsets(bottom = legacy))
         else -> Modifier.imePadding()
     }
     Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { height(it.height) }
         .then(lift), color = Panel) {
         Column(Modifier.navigationBarsPadding().displayCutoutPadding().padding(horizontal = 6.dp)) {
-            Row(Modifier.fillMaxWidth().height(if (ui.wide) 38.dp else 46.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                val field = if (shortcuts) Modifier.width(1.dp) else Modifier.weight(1f)
-                AndroidView(factory = {
-                    EditText(it).apply {
-                        isSaveEnabled = false
-                        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-                        setSingleLine(true)
-                        inputType = InputType.TYPE_CLASS_TEXT
-                        imeOptions = EditorInfo.IME_ACTION_SEND or
-                            EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_FULLSCREEN
-                        showSoftInputOnFocus = system
-                        setTextColor(android.graphics.Color.WHITE)
-                        setHintTextColor(0xffb9c5db.toInt())
-                        setPadding(12, 0, 12, 0)
-                        textSize = 15f
-                        background = null
-                        hint = if (ui.model.state.textInput) "手机输入，回车发送" else "请升级电脑端以发送文字"
-                        setOnEditorActionListener { _, action, event ->
-                            when {
-                                event != null -> {
-                                    if (event.keyCode != KeyEvent.KEYCODE_ENTER &&
-                                        event.keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) return@setOnEditorActionListener false
-                                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) submit(input, ui)
-                                }
-                                action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_DONE ||
-                                    action == EditorInfo.IME_ACTION_UNSPECIFIED -> submit(input, ui)
-                                else -> return@setOnEditorActionListener false
-                            }
-                            true
-                        }
-                        editor = this
-                    }
-                }, modifier = field.fillMaxHeight().padding(vertical = 3.dp)
-                    .background(Night, RoundedCornerShape(7.dp)), onRelease = { view ->
-                    view.setOnEditorActionListener(null)
-                    view.showSoftInputOnFocus = false
-                    BaseInputConnection.removeComposingSpans(view.text)
-                    view.context.getSystemService(InputMethodManager::class.java)
-                        .hideSoftInputFromWindow(view.windowToken, 0)
-                    view.clearFocus()
-                    view.text.clear()
-                    if (editor === view) editor = null
-                }, update = {})
-                val button = Modifier.width(50.dp).fillMaxHeight()
-                if (shortcuts) {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                        for ((name, vk) in listOf("退格" to 8, "回车" to 13, "Tab" to 9, "Esc" to 27,
-                            "Del" to 46, "←" to 37, "↑" to 38, "↓" to 40, "→" to 39))
-                            Key(name, button) { input.chord(listOf(vk)) }
-                    }
-                } else Key("发送", button, Blue) { editor?.submit(input, ui) }
-                if (ui.wide) {
-                    Key(if (system) "半屏键盘" else "手机输入法", Modifier.width(90.dp).fillMaxHeight()) {
-                        system = !system
-                        ui.preferences.landscapeSystem = system
-                    }
-                }
-                Key(if (shortcuts) "文字" else "按键", button) { shortcuts = !shortcuts }
-                Key("收起", button) { ui.edit(false) }
+            Box {
+                if (!computer) AndroidView(
+                    factory = { ctx ->
+                        PhoneEditor(ctx, typing) { input.enabled && ui.keyboard && !ui.computerKeyboard }
+                            .also { editor = it }
+                    },
+                    modifier = Modifier.size(1.dp),
+                    onRelease = { view ->
+                        view.release()
+                        if (editor === view) editor = null
+                    }, update = {})
+                KeyboardActions(ui, input, typing, editor)
             }
-            if (!system) CompactKeys(editor)
+            if (computer) {
+                val pad = if (ui.wide) minOf(half * 1.02f, 270.dp) else minOf(half, 335.dp)
+                ComputerKeyboard(input, Modifier.fillMaxWidth().height(pad).padding(bottom = 5.dp))
+            }
         }
     }
 }

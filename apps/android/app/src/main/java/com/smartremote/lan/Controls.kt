@@ -17,20 +17,22 @@ import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import kotlin.math.roundToInt
 
-private data class Action(val name: String, val icon: Symbol, val keys: List<Int>)
+private val shortcuts = ToolAction.entries.filter { it.keys.isNotEmpty() }
 
-private val shortcuts = listOf(
-    Action("桌面", Symbol.PC, listOf(Win, 68)),
-    Action("切换", Symbol.Swap, listOf(Alt, 9)),
-    Action("文件", Symbol.Folder, listOf(Win, 69)),
-    Action("Esc", Symbol.Esc, listOf(27)),
-    Action("复制", Symbol.Copy, listOf(Ctrl, 67)),
-    Action("粘贴", Symbol.Paste, listOf(Ctrl, 86)),
-    Action("撤销", Symbol.Undo, listOf(Ctrl, 90)),
-    Action("关闭窗口", Symbol.Close, listOf(Alt, 115)),
-    Action("全选", Symbol.Hand, listOf(Ctrl, 65)),
-    Action("保存", Symbol.Check, listOf(Ctrl, 83)),
-)
+private fun runTool(tool: ToolAction, ui: SessionUi, input: RemoteInput) {
+    if (!input.enabled) return
+    when (tool) {
+        ToolAction.Common -> {
+            if (ui.commonOpen) input.clearOneShot()
+            ui.commonOpen = !ui.commonOpen
+        }
+        ToolAction.Keyboard -> ui.edit(true)
+        else -> {
+            ui.commonOpen = false
+            if (tool.keys.size == 1) input.keyTap(tool.keys.first()) else input.chord(tool.keys)
+        }
+    }
+}
 
 @Composable
 internal fun Tool(modifier: Modifier, icon: Symbol, name: String, enabled: Boolean = true,
@@ -71,16 +73,18 @@ internal fun BoxScope.LandscapeTools(ui: SessionUi, state: LanState, input: Remo
 @Composable
 private fun Rail(modifier: Modifier, ui: SessionUi, state: LanState, input: RemoteInput, left: Boolean) {
     // Surface also absorbs taps between shortcuts, so they cannot hit the desktop.
-    Surface(modifier.padding(RailMargin).width(RailSize).height(if (left) 240.dp else 288.dp),
+    val actions = ui.tools.layout.side(left)
+    val rows = if (state.viewOnly) (if (left) 5 else 6) else actions.size + if (left) 1 else 2
+    Surface(modifier.padding(RailMargin).width(RailSize).height(48.dp * rows),
         color = Night.copy(alpha = .82f), shape = RoundedCornerShape(14.dp)) {
         Column(Modifier.padding(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            RailItems(left, ui, state, input)
+            RailItems(left, ui, state, input, actions)
         }
     }
 }
 
 @Composable
-private fun ColumnScope.RailItems(left: Boolean, ui: SessionUi, state: LanState, input: RemoteInput) {
+private fun ColumnScope.RailItems(left: Boolean, ui: SessionUi, state: LanState, input: RemoteInput, actions: List<ToolAction>) {
     val cell = Modifier.weight(1f).fillMaxWidth()
     if (left) {
         Tool(cell, Symbol.Signal, state.delayText.replace(" ", ""), tint = Green) { ui.show(Menu.Info) }
@@ -92,8 +96,8 @@ private fun ColumnScope.RailItems(left: Boolean, ui: SessionUi, state: LanState,
         }
     } else {
         Tool(cell, Symbol.Settings, "设置", tint = Color.White, color = Blue) { ui.show(Menu.Settings) }
-        Tool(cell, Symbol.Keyboard, "键盘", state.canOperate) { ui.edit(true) }
         if (state.viewOnly) {
+            Tool(cell, Symbol.Keyboard, "键盘", false) {}
             Column(Modifier.weight(3f), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
                 Glyph(Symbol.Eye, Silver)
@@ -102,9 +106,11 @@ private fun ColumnScope.RailItems(left: Boolean, ui: SessionUi, state: LanState,
         }
     }
     if (!state.viewOnly) {
-        for (index in if (left) 0..3 else 4..6) {
-            val shortcut = shortcuts[index]
-            Tool(cell, shortcut.icon, shortcut.name, state.canOperate) { input.chord(shortcut.keys) }
+        for (action in actions) {
+            val selected = action == ToolAction.Common && ui.commonOpen
+            Tool(cell, action.icon, action.label, state.canOperate,
+                tint = if (selected) Color.White else Silver,
+                color = if (selected) Blue else Color.Transparent) { runTool(action, ui, input) }
         }
     }
     if (!left) Tool(cell, Symbol.Arrow, "收起") { ui.collapse(true) }
@@ -168,10 +174,10 @@ internal fun ColumnScope.PortraitTools(ui: SessionUi, state: LanState, input: Re
                 shortcuts.chunked(2).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { shortcut ->
-                            OutlinedButton({ input.chord(shortcut.keys) }, Modifier.weight(1f),
+                            OutlinedButton({ runTool(shortcut, ui, input) }, Modifier.weight(1f),
                                 enabled = state.canOperate, shape = RoundedCornerShape(10.dp)) {
                                 Glyph(shortcut.icon, Silver, 18.dp)
-                                Text(" " + shortcut.name, color = Silver)
+                                Text(" " + shortcut.label, color = Silver)
                             }
                         }
                     }
@@ -194,7 +200,12 @@ internal fun ColumnScope.PortraitTools(ui: SessionUi, state: LanState, input: Re
             if (ui.shortcuts) ui.shortcuts = false else ui.direct = !ui.direct
         }
         Tool(cell, Symbol.Keyboard, "键盘", state.canOperate) { ui.edit(true) }
-        Tool(cell, Symbol.Command, "快捷键", state.canOperate, color = if (ui.shortcuts) Tile else Color.Transparent) {
+        Tool(cell, Symbol.Command, "常用键", state.canOperate, color = if (ui.commonOpen) Blue else Color.Transparent) {
+            runTool(ToolAction.Common, ui, input)
+        }
+        Tool(cell, Symbol.Swap, "快捷键", state.canOperate, color = if (ui.shortcuts) Tile else Color.Transparent) {
+            ui.commonOpen = false
+            input.clearOneShot()
             ui.shortcuts = !ui.shortcuts
         }
         Tool(cell, Symbol.Quality, "画质", state.display) { ui.show(Menu.Quality) }

@@ -136,7 +136,7 @@ private fun ManualConnection(address: String, change: (String) -> Unit, error: S
     }
 }
 
-internal enum class Menu { Settings, More, Quality, Info, Guide, Disconnect }
+internal enum class Menu { Settings, More, Quality, Info, Guide, Disconnect, Toolbar, CommonKeys }
 
 private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
@@ -149,6 +149,16 @@ internal class SessionUi(
     val surface: DesktopSurface
 ) {
     val preferences = model.preferences
+    val tools = ToolPreferences(model.getApplication<android.app.Application>())
+    var commonOpen by mutableStateOf(false)
+    private var keyboardOverride by mutableStateOf(false)
+    var computerKeyboard: Boolean
+        get() = !model.state.textInput || keyboardOverride || preferences.landscapeSystem == false
+        set(value) {
+            keyboardOverride = false
+            preferences.landscapeSystem = !value
+        }
+    var currentInput: RemoteInput? = null
     var collapsed by preferences::collapsed
         private set
     var fit by preferences::fit
@@ -168,12 +178,20 @@ internal class SessionUi(
         // The keyboard has its own pointer mode. Close the old input gate
         // before a late up, tap or IME callback can reach another tool.
         if (open == keyboard) return
-        if (model.state.canOperate) model.release()
+        commonOpen = false
+        val previous = currentInput
+        keyboardOverride = open && previous != null && model.state.canOperate &&
+            modifierLabels.keys.any(previous::active)
+        // An ordinary keyboard close must not fence away freshly queued text
+        // or Enter. End the old pointer/key ownership in that same FIFO.
+        previous?.endTool(keepModifiers = keyboardOverride)
         keyboard = open
     }
 
     fun show(page: Menu?) {
         if (page != null && menu == null && model.state.canOperate) model.release()
+        commonOpen = false
+        keyboardOverride = false
         keyboard = false
         menu = page
     }
@@ -188,6 +206,7 @@ internal class SessionUi(
 
     fun collapse(value: Boolean) {
         if (model.state.canOperate) model.release()
+        commonOpen = false
         collapsed = value
     }
 }
@@ -208,19 +227,32 @@ private fun SessionScreen(model: LanModel, state: LanState) {
     val output = model.video
     val ratio = if (state.width > 0 && state.height > 0) state.width.toFloat() / state.height else 16f / 9f
     val keyboard = ui.keyboard && state.canOperate
-    val input = remember(ui, state.epoch, state.canOperate, ui.menu, keyboard) {
-        RemoteInput(model::input, state.epoch, state.canOperate && ui.menu == null, ui.surface,
+    val modifiers = remember(ui, state.epoch, state.canOperate, ui.menu) { InputModifiers() }
+    val input = remember(modifiers, keyboard) {
+        RemoteInput(model::input, state.epoch, state.canOperate && ui.menu == null, ui.surface, modifiers,
             if (keyboard && state.textInput) model::sendText else null)
     }
-    DisposableEffect(input) { onDispose { input.retire() } }
+    DisposableEffect(input) {
+        ui.currentInput = input
+        input.dismissKeys = { ui.commonOpen = false }
+        onDispose {
+            input.retire()
+            if (ui.currentInput === input) ui.currentInput = null
+        }
+    }
     LaunchedEffect(state.canOperate) {
         if (!state.canOperate) {
+            ui.commonOpen = false
             ui.edit(false)
             ui.shortcuts = false
         }
     }
     BackHandler {
         when {
+            ui.commonOpen -> {
+                ui.commonOpen = false
+                input.clearOneShot()
+            }
             keyboard -> ui.edit(false)
             ui.menu != null -> ui.show(null)
             else -> ui.show(Menu.Disconnect)
@@ -287,6 +319,9 @@ private fun SessionScreen(model: LanModel, state: LanState) {
             KeyboardBar(input, ui, keyboardCap) { keyboardHeight = it }
         } else if (wide) key(input) {
             LandscapeTools(ui, state, input)
+        }
+        if (state.canOperate && ui.menu == null) {
+            CommonOverlay(ui, input, if (keyboard) keyboardHeight else 0)
         }
         SessionPanel(ui, state)
     }

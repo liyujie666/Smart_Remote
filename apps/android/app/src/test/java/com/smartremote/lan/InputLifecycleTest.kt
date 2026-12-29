@@ -41,13 +41,14 @@ class InputLifecycleTest {
         assertEquals(listOf(18L to mixed, 18L to "字".repeat(1024)), lines)
     }
 
-    @Test fun landscapePicksMobileImeToHalfScreenAndRespectsManualChoice() {
-        assertFalse(useCompactKeyboard(true, null, 499, 500))
-        assertFalse(useCompactKeyboard(true, null, 500, 500))
-        assertTrue(useCompactKeyboard(true, null, 501, 500))
-        assertFalse(useCompactKeyboard(false, null, 700, 500))
-        assertTrue(useCompactKeyboard(true, false, 400, 500))
-        assertFalse(useCompactKeyboard(true, true, 700, 500))
+    @Test fun computerKeyboardHasTheSamePhysicalKeysInBothOrientations() {
+        val wide = computerRows(false).flatten().map { it.vk }.sorted()
+        val narrow = computerRows(true).flatten().map { it.vk }.sorted()
+        assertEquals(wide, narrow)
+        assertTrue(wide.all { it in 8..254 })
+        assertTrue(wide.containsAll((112..123).toList()))
+        assertTrue(wide.containsAll(listOf(8, 9, 13, 27, Shift, Ctrl, Alt, Win, 33, 34, 35, 36,
+            37, 38, 39, 40, 45, 46)))
     }
 
     @Test fun readOnlyAndDisabledStatesHaveNoInputs() {
