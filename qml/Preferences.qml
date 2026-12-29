@@ -45,7 +45,7 @@ Popup {
         }
         Column {
             visible: dialog.section === "常规设置"
-            width: parent.width; spacing: 8
+            width: parent.width; spacing: 4
             CheckBox {
                 id: startup
                 objectName: "startWithWindows"
@@ -71,6 +71,13 @@ Popup {
             }
             Hint {
                 text: "下次手动打开时在本机确认，取消后以普通权限运行。"
+            }
+            CheckBox {
+                objectName: "clipboardEnabled"
+                text: "单人控制时双向同步剪贴板（文本和图片）"
+                checked: session.clipboardEnabled
+                font.pixelSize: 15; palette.highlight: "#305fee"
+                onToggled: session.clipboardEnabled = checked
             }
             CheckBox {
                 objectName: "showStreamStats"

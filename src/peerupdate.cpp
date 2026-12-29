@@ -185,7 +185,7 @@ bool PeerUpdate::receive(const wire::Message &message)
         if (message.type != Type::RequestUpdate || busy()) return false;
         const auto target = QString::fromLatin1(data);
         if (!updates::newer(target, m_localVersion)) return false;
-        if (availability() != Supported || s.exitRemaining() || s.transfer()->busy()
+        if (availability() != Supported || s.additionalSessions() || s.exitRemaining() || s.transfer()->busy()
             || s.transfer()->inputBlocked() || s.m_locked) {
             report(HostBusy);
             return true;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22...3.24)
-project(SmartRemote VERSION 1.2.1 LANGUAGES CXX)
+project(SmartRemote VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -131,11 +131,12 @@ foreach(component avcodec avutil swscale swresample)
 endforeach()
 add_library(remote_core STATIC
     src/protocol.cpp src/protocol.h
+    src/clipboardsync.cpp src/clipboardsync.h
     src/controlchannel.cpp src/controlchannel.h
     src/videodatagram.cpp src/videodatagram.h
     src/videochannel.cpp src/videochannel.h src/videofec.h
     src/lan.cpp src/lan.h
-    src/session.cpp src/session.h
+    src/session.cpp src/session.h src/controllers.cpp
     src/codec.cpp src/codec.h
     src/video.cpp src/video.h src/hevc.h src/screencontent.h
     src/gpuvideo.cpp src/gpuvideo.h
@@ -267,6 +268,10 @@ if(BUILD_TESTING)
         add_test(NAME ${suite}_tests COMMAND ${suite}_tests)
     endforeach()
     target_link_libraries(feature_tests PRIVATE remote_relay)
+    qt_add_executable(clipboard_tests tests/clipboard_tests.cpp)
+    target_link_libraries(clipboard_tests PRIVATE remote_core Qt6::Test)
+    add_test(NAME clipboard_tests COMMAND clipboard_tests)
+    set_tests_properties(clipboard_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     target_link_libraries(account_tests PRIVATE remote_relay)
     target_link_libraries(peerupdate_tests PRIVATE remote_relay)
     target_link_libraries(directory_tests PRIVATE remote_relay Qt6::Sql)

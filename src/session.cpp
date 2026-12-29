@@ -2,9 +2,8 @@
 #include "audio.h"
 #include "callroute.h"
 #include "relayprotocol.h"
-#include <QClipboard>
+#include <QCoreApplication>
 #include <QDir>
-#include <QGuiApplication>
 #include <QLoggingCategory>
 #include <QNetworkProxy>
 #include <QScopedValueRollback>
@@ -73,7 +72,28 @@ Session::Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &pr
     : m_endpoints(std::move(endpoints)), m_port(port), m_account(*this, profile), m_peerUpdate(*this)
 {
     m_showStreamStats = QSettings(preferencesPath(), QSettings::IniFormat).value("showStreamStats", true).toBool();
+    m_clipboardEnabled = QSettings(preferencesPath(), QSettings::IniFormat).value("clipboardEnabled", true).toBool();
+    m_clipboard.setTransport([this](Type type, QByteArrayView payload) {
+        return clipboardNegotiated() && send(type, payload);
+    }, [this] {
+        return m_socket && m_pendingAudio.isEmpty() && queuedBytes() < 65536
+            && (m_state != Sharing || !m_host.stream().feedbackLate(m_clock.elapsed()));
+    });
+    connect(&m_clipboard, &ClipboardSync::activeChanged, this, &Session::clipboardActiveChanged);
+    connect(&m_clipboard, &ClipboardSync::warning, this, &Session::inform);
+    connect(this, &Session::controllerAdded, this, [this](Session *stream) {
+        connect(stream, &Session::clipboardActiveChanged, this, &Session::clipboardActiveChanged);
+        // Suspend the current clipboard before even starting the new
+        // route. refreshControllers() resumes the sole remaining member.
+        for (auto *member : participants()) member->setClipboardPaused(true);
+    });
+    connect(this, &Session::stateChanged, this, &Session::updateClipboard);
+    connect(this, &Session::desktopChanged, this, &Session::updateClipboard);
+    connect(this, &Session::remoteLockChanged, this, &Session::updateClipboard);
+    connect(&m_peerUpdate, &PeerUpdate::changed, this, &Session::updateClipboard);
+    connect(&m_transfer, &FileTransfer::inputBlockedChanged, this, &Session::updateClipboard);
     m_clock.start();
+    connect(this, &Session::releaseRequested, this, &Session::releaseOwner);
     m_audioRetry.setSingleShot(true);
     m_audioRetry.setTimerType(Qt::PreciseTimer);
     connect(&m_audioRetry, &QTimer::timeout, this, &Session::flushAudio);
@@ -151,7 +171,7 @@ bool Session::adminOnStart()
 
 void Session::setAdminOnStart(bool enabled)
 {
-    if (m_state != Idle || m_adminPending) return;
+    if (state() != Idle || m_adminPending) return;
     QSettings settings(preferencesPath(), QSettings::IniFormat);
     settings.setValue("adminOnStart", enabled);
     settings.sync();
@@ -166,7 +186,7 @@ bool Session::startWithWindows() const
 
 QString Session::setStartWithWindows(bool enabled)
 {
-    if (m_state != Idle || m_adminPending) return tr("请在空闲时修改开机自动启动设置。");
+    if (state() != Idle || m_adminPending) return tr("请在空闲时修改开机自动启动设置。");
     auto settings = startupSettings();
     const auto command = startupCommand();
     const auto current = settings.value("SmartRemote");
@@ -193,16 +213,53 @@ void Session::setShowStreamStats(bool enabled)
     emit showStreamStatsChanged();
 }
 
+bool Session::clipboardActive() const
+{
+    if (m_clipboard.active()) return true;
+    return std::any_of(m_others.cbegin(), m_others.cend(),
+        [](const Session *s) { return s->m_clipboard.active(); });
+}
+
+bool Session::clipboardNegotiated() const
+{
+    return (m_state == Sharing || m_state == Viewing) && controlAllowed() && m_socket
+        && lan::supportsClipboard(*m_socket);
+}
+
+void Session::updateClipboard()
+{
+    m_clipboard.configure(clipboardNegotiated(), m_clipboardEnabled && !m_clipboardPaused
+        && !m_locked && !remoteLocked() && !m_peerUpdate.busy() && !m_transfer.inputBlocked());
+}
+
+void Session::setClipboardPaused(bool paused)
+{
+    m_clipboardPaused = paused;
+    updateClipboard();
+}
+
+void Session::setClipboardEnabled(bool enabled)
+{
+    if (m_clipboardEnabled == enabled) return;
+    m_clipboardEnabled = enabled;
+    updateClipboard();
+    QSettings settings(preferencesPath(), QSettings::IniFormat);
+    settings.setValue("clipboardEnabled", enabled);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) inform(tr("偏好保存失败，剪贴板设置仅本次生效。"));
+    emit clipboardEnabledChanged();
+}
+
 void Session::setElevated(bool elevated)
 {
-    if (m_state != Idle || m_elevated == elevated) return;
+    if (state() != Idle || m_elevated == elevated) return;
     m_elevated = elevated;
     emit elevationChanged();
 }
 
 void Session::requestAdminRestart()
 {
-    if (m_state != Idle || m_elevated || m_account.busy() || m_adminPending) return;
+    if (state() != Idle || m_elevated || m_account.busy() || m_adminPending) return;
     QScopedValueRollback<bool> guard(m_adminPending, true);
     emit adminRestartRequested();
 }
@@ -239,7 +296,7 @@ void Session::revokePeer()
 
 void Session::refresh()
 {
-    if (m_state != Idle) return;
+    if (state() != Idle) return;
     m_endpoints = lan::interfaces();
     emit addressesChanged();
     inform(m_endpoints.isEmpty() ? tr("没有找到局域网 IPv4 地址，请检查网络。") : tr("已刷新本机地址"));
@@ -259,7 +316,7 @@ void Session::inform(const QString &text)
 void Session::copy(const QString &text)
 {
     if (text.isEmpty()) return;
-    QGuiApplication::clipboard()->setText(text);
+    ClipboardSync::copyPrivate(text);
     inform(tr("已复制到剪贴板"));
 }
 
@@ -299,8 +356,9 @@ void Session::transition(State next)
     m_desktopRequest = m_desktopPixels = {};
     m_backend.clear();
     m_transfer.setActive(next == Sharing || next == Viewing);
-    if (next == Idle) m_tick.stop();
+    if (state() == Idle) m_tick.stop();
     else m_tick.start();
+    if (!m_primary && (next == Sharing || next == Idle)) refreshControllers();
     emit stateChanged();
     emit displayCapabilityChanged();
     if (next == Idle) emit remoteLockChanged();
@@ -311,7 +369,7 @@ void Session::transition(State next)
 
 void Session::hostRelay(const QString &address, const QString &adminHex)
 {
-    if (m_locked || m_state != Idle) return;
+    if (m_locked || state() != Idle) return;
     const auto hex = adminHex.trimmed().toLower().toLatin1();
     const auto key = QByteArray::fromHex(hex);
     if (key.size() != 32 || key.toHex() != hex) {
@@ -323,7 +381,7 @@ void Session::hostRelay(const QString &address, const QString &adminHex)
 
 void Session::joinRelay(const QString &address, const QString &code)
 {
-    if (!m_locked && m_state == Idle) connectRelay(address, code, {});
+    if (!m_locked && state() == Idle) connectRelay(address, code, {});
 }
 
 void Session::connectRelay(const QString &address, const QString &code, const QByteArray &key)
@@ -393,7 +451,7 @@ void Session::relayRead()
 
 void Session::host(const QString &ip)
 {
-    if (m_locked || m_state != Idle) return;
+    if (m_locked || state() != Idle) return;
     auto ep = std::find_if(m_endpoints.cbegin(), m_endpoints.cend(),
         [&](const auto &e) { return e.address.toString() == ip; });
     if (ep == m_endpoints.cend()) {
@@ -417,7 +475,7 @@ void Session::host(const QString &ip)
 
 void Session::join(const QString &ip, const QString &code)
 {
-    if (m_locked || m_state != Idle) return;
+    if (m_locked || state() != Idle) return;
     const QHostAddress address(ip.trimmed());
     auto ep = std::find_if(m_endpoints.cbegin(), m_endpoints.cend(),
         [&](const auto &e) { return e.accepts(address); });
@@ -553,7 +611,11 @@ void Session::grant(bool control, bool audio)
     }
     // Send the protection state immediately after Grant, before any media.
     if (m_locked && !notifyDesktopLock()) return;
+    if (!m_primary) m_controllerId = QString::number(++m_nextController);
     transition(Sharing);
+    if (m_state == Sharing && control && m_account.m_multiHost && m_account.m_host &&
+        !m_account.m_sid.isEmpty())
+        m_account.send({{"op", "controlGranted"}, {"sid", m_account.m_sid}});
     m_peerUpdate.announce();
 }
 
@@ -566,6 +628,7 @@ void Session::reject()
 
 void Session::dropSocket(bool graceful)
 {
+    m_clipboard.configure(false, false);
     m_video.stop();
     m_retireAfter.clear();
     m_control.stop();
@@ -606,7 +669,7 @@ void Session::lost()
 
 bool Session::requestExit()
 {
-    if (m_state != Sharing) return true;
+    if (state() != Sharing) return true;
     if (m_transfer.pickerOpen()) {
         inform(tr("请先完成或取消本机文件选择，再退出。"));
         return false;
@@ -618,7 +681,7 @@ bool Session::requestExit()
         if (m_transfer.inputBlocked()) emit m_transfer.dismissRequested();
         m_exitRemaining = ExitSeconds;
         m_exitDeadline = m_clock.elapsed() + ExitSeconds * 1000;
-        emit releaseRequested();
+        freezeControllers();
         emit exitRemainingChanged();
     }
     return false;
@@ -634,7 +697,7 @@ void Session::cancelExit()
 
 bool Session::confirmExit()
 {
-    if (m_state != Sharing || !m_exitRemaining || m_clock.elapsed() >= m_exitDeadline) {
+    if (state() != Sharing || !m_exitRemaining || m_clock.elapsed() >= m_exitDeadline) {
         cancelExit();
         return false;
     }
@@ -656,12 +719,13 @@ void Session::desktopState(bool locked, bool disconnected)
     const bool reattached = m_disconnectedSession && !disconnected;
     m_disconnectedSession = disconnected;
     m_locked = locked;
+    for (auto *s : QList(m_others)) s->desktopState(locked, disconnected);
     if (disconnected) syncAvailability();
     if (locked) {
         // Only preserve a granted share or a same-account route which will
         // recheck trust on commit. Never carry a local consent prompt over lock.
         const bool incoming = m_state == Connecting && m_account.m_host && !m_account.m_assist;
-        if (disconnected || (m_state != Sharing && !incoming)) {
+        if (disconnected || (state() != Sharing && !incoming)) {
             stop();
         } else if (m_state == Sharing) {
             emit releaseRequested();
@@ -684,6 +748,7 @@ void Session::desktopState(bool locked, bool disconnected)
 
 void Session::stop()
 {
+    for (auto *s : QList(m_others)) s->stop();
     if (m_state != Idle) finish(tr("本次连接已结束"));
 }
 
@@ -752,6 +817,8 @@ void Session::receive()
 
 bool Session::handle(const wire::Message &msg)
 {
+    if (msg.type == Type::ClipboardState || msg.type == Type::ClipboardChunk)
+        return clipboardNegotiated() && m_clipboard.receive(msg.type, msg.payload);
     const auto now = m_clock.elapsed();
     if (msg.type == Type::VideoKey) {
         return m_state == Waiting && m_socket && lan::supportsVideoChannel(*m_socket)
@@ -795,7 +862,7 @@ bool Session::handleHost(const wire::Message &msg, qint64 now)
         // on a codec transition, even when DXGI reports a static desktop.
         qCDebug(sessionVideo) << "Viewer requested H.264";
         return true;
-    case Action::File: return m_transfer.receive(msg.payload, m_locked);
+    case Action::File: return m_transfer.receive(msg.payload, m_locked || m_primary || additionalSessions());
     case Action::PeerUpdate: return m_peerUpdate.receive(msg);
     case Action::Pong: return send(Type::Pong);
     case Action::FrameAcknowledged: {
@@ -819,7 +886,7 @@ bool Session::handleHost(const wire::Message &msg, qint64 now)
         if (!m_displayTimer.isActive()) m_displayTimer.start();
         return true;
     case Action::DesktopMode:
-        if (m_locked) {
+        if (m_locked || m_primary || additionalSessions()) {
             reportDesktopMode(pixels(event.size), {}, false);
             return true;
         }
@@ -834,16 +901,19 @@ bool Session::handleHost(const wire::Message &msg, qint64 now)
         if (!m_locked) inputBlocked();
         return true;
     case Action::Text: {
+        if (!acceptInput(nullptr)) return true;
         QString text(msg.payload.size() / 2, Qt::Uninitialized);
         qFromBigEndian<quint16>(msg.payload.constData(), text.size(), text.data());
         emit textReceived(text);
         return true;
     }
-    case Action::Input:
-        emit inputReceived(wire::Input(event.input));
+    case Action::Input: {
+        const wire::Input input(event.input);
+        if (acceptInput(&input)) emit inputReceived(input);
         return true;
+    }
     case Action::FilePanelInput:
-        emit filePanelInput(wire::Input(event.input));
+        if (!m_managing && !pendingController()) emit filePanelInput(wire::Input(event.input));
         return true;
     }
     return false;
@@ -1034,7 +1104,7 @@ void Session::reportDesktopMode(QSize requested, QSize actual, bool success)
 
 void Session::configureVideo(int height, int fps, int mbps, int mode, bool adaptive)
 {
-    if (m_state != Idle) return;
+    if (state() != Idle) return;
     // Keep the existing SDK hardware/software/JPEG modes. Mode 3 is a
     // local override that uses hardware but omits HEVC from negotiation.
     const auto s = sr::session::VideoSettings::fromOptions(height, fps, mbps, mode == 3 ? 0 : mode);

@@ -29,6 +29,7 @@ class Account final : public QObject {
     Q_PROPERTY(QString defaultPin READ defaultPin CONSTANT)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    Q_PROPERTY(int peerControllers READ peerControllers NOTIFY changed)
     Q_PROPERTY(Wallpapers *wallpapers READ wallpapers CONSTANT)
     Q_PROPERTY(bool deviceCards READ deviceCards NOTIFY changed)
     Q_PROPERTY(bool allowSameAccountControl READ allowSameAccountControl WRITE setAllowSameAccountControl NOTIFY changed)
@@ -55,6 +56,7 @@ public:
     QString defaultPin() const;
     QString error() const { return m_error; }
     QVariantList devices() const;
+    int peerControllers() const;
     QVariantList trustedDevices() const;
     Q_INVOKABLE void setDevicePinned(const QString &id, bool pinned);
     Wallpapers *wallpapers() { return &m_wallpapers; }
@@ -114,6 +116,9 @@ private:
     QString stage() const;
 
     Session &m_session;
+    // Additional host streams borrow the authenticated directory connection.
+    Account *m_directory = nullptr;
+    bool m_multiHost = false;
     Profiles m_profiles;
     Wallpapers m_wallpapers;
     bool m_deviceCards = false;

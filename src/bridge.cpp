@@ -134,14 +134,15 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window)
 
 Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
                Grab grab, NativeInput::Send send, std::unique_ptr<DisplayMode> display)
-    : m_session(session), m_view(view), m_window(window), m_input(std::move(send)),
+    : m_session(session), m_view(view), m_window(window), m_input(send),
       m_display(std::move(display)), m_worker(new MediaWorker)
 {
     // Rebuilding a graphics device on every quick hide/show can leave more
     // driver allocations than keeping the window alive. Trim only on idle.
     m_idleTray.setSingleShot(true);
     m_idleTray.setInterval(2000);
-    connect(&window, &QWindow::visibilityChanged, this, &Bridge::updateWindowCache);
+    if (!session.m_primary)
+        connect(&window, &QWindow::visibilityChanged, this, &Bridge::updateWindowCache);
     connect(&m_idleTray, &QTimer::timeout, this, [this] {
         if (m_session.state() != Session::Idle || m_window.isVisible()) return;
         m_window.setPersistentSceneGraph(false);
@@ -165,7 +166,7 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         // Consume older slots but keep the final slot until a usable picture.
         if (m_resumeAfterAcks > 0 && (m_resumeAfterAcks > 1 || !rejectedHevc) &&
             !--m_resumeAfterAcks && m_session.m_control.active()) {
-            m_input.release();
+            emit m_session.releaseRequested();
             if (!m_session.renewControl()) return;
         }
         if (m_waitingForSlot && m_session.canSendFrame()) {
@@ -186,6 +187,28 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         } else if (!m_session.desktopLocked() && m_session.state() == Session::Idle) {
             restoreDesktop(3);
         }
+    });
+    // Additional approved viewers need their own decoder feedback and
+    // encoder history. The primary owns the OS hooks and console observer.
+    connect(&session, &Session::releaseRequested, this, [this] { m_input.release(); });
+    if (session.m_primary) {
+        connect(&session, &Session::inputReceived, this, [this](const wire::Input &event) {
+            ++m_worker->inputEpoch;
+            if (inputReady() && !m_input.apply(event)) m_session.inputBlocked();
+        });
+        connect(&session, &Session::textReceived, this, [this](const QString &text) {
+            ++m_worker->inputEpoch;
+            if (inputReady() && !m_input.applyText(text)) m_session.inputBlocked();
+        });
+        return;
+    }
+    connect(&session, &Session::controllerAdded, this, [this, send](Session *stream) {
+        auto *extra = new Bridge(*stream, m_view, m_window, m_worker->grab, send);
+        extra->setParent(this);
+        extra->m_sessionId = m_sessionId;
+        extra->m_binding = m_binding;
+        extra->m_confirmedLock = m_confirmedLock;
+        connect(stream, &QObject::destroyed, extra, [extra] { delete extra; });
     });
     connect(&session, &Session::remoteLockChanged, this, [this] {
         ++m_viewRevision;
@@ -238,7 +261,6 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
         case NativeInput::PanelAction::Ignore: break;
         }
     });
-    connect(&session, &Session::releaseRequested, this, [this] { m_input.release(); });
     connect(&window, &QWindow::activeChanged, this, [this] {
         if (!m_window.isActive()) m_view.resetInput();
     });
@@ -319,6 +341,10 @@ void Bridge::refreshDesktopAccess()
     m_binding = next;
     const bool offline = m_suspended || m_detached || desktop == Desktop::Disconnected || interrupted;
     m_confirmedLock = !offline && desktop == Desktop::Locked;
+    for (auto *extra : findChildren<Bridge *>(Qt::FindDirectChildrenOnly)) {
+        extra->m_binding = m_binding;
+        extra->m_confirmedLock = m_confirmedLock;
+    }
     m_session.desktopState(desktop != Desktop::Normal, offline);
     QString message;
     if (interrupted) message = QStringLiteral("控制台会话或状态服务已变更，原连接已结束");
@@ -367,8 +393,11 @@ bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *resul
         UINT size = sizeof(input);
         if (GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam), RID_INPUT, &input,
                             &size, sizeof(RAWINPUTHEADER)) == sizeof(input)
-            && input.header.dwType == RIM_TYPEMOUSE)
+            && input.header.dwType == RIM_TYPEMOUSE) {
             m_input.observeMouse(input.data.mouse);
+            for (auto *extra : findChildren<Bridge *>(Qt::FindDirectChildrenOnly))
+                extra->m_input.observeMouse(input.data.mouse);
+        }
         return false; // Let Windows clean up foreground WM_INPUT messages.
     }
     if (msg->message == WM_HOTKEY && msg->wParam == StopId && m_hotkey) {
@@ -415,7 +444,7 @@ bool Bridge::nativeEventFilter(const QByteArray &, void *message, qintptr *resul
 void Bridge::changed()
 {
     disconnect(m_trimConnection);
-    updateWindowCache();
+    if (!m_session.m_primary) updateWindowCache();
     // Work completing after disconnect must never enter a new session.
     ++m_generation;
     m_session.resetVideoContent();
@@ -430,23 +459,25 @@ void Bridge::changed()
         CancelWaitableTimer(timer);
     }
     m_input.release();
-    watchLocalMouse(!m_worker->grab && !m_session.desktopLocked() &&
+    watchLocalMouse(!m_session.m_primary && !m_worker->grab && !m_session.desktopLocked() &&
                     m_session.state() == Session::Sharing && m_session.controlAllowed());
     // A failed restoration from the last connection must also be retried
     // when a new connection arrives before the retry timer has fired.
-    restoreDesktop(3);
-    m_view.present({});
-    m_window.setProperty("captureBackend", QString());
+    if (!m_session.additionalSessions() || m_session.desktopLocked()) restoreDesktop(3);
+    if (!m_session.m_primary) {
+        m_view.present({});
+        m_window.setProperty("captureBackend", QString());
+    }
     // Until consent, the empty worker lives on the GUI thread. No video
     // events are queued and no media thread or event loop is needed yet.
     if (m_worker->thread() != &m_thread &&
-        (m_session.state() == Session::Sharing || m_session.state() == Session::Viewing)) {
+        (m_session.m_state == Session::Sharing || m_session.m_state == Session::Viewing)) {
         m_worker->moveToThread(&m_thread);
         connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
         m_thread.start();
     }
     if (m_session.state() == Session::Waiting) trimIdleGraphics();
-    const bool retiring = m_session.state() == Session::Idle && m_thread.isRunning();
+    const bool retiring = !m_session.m_primary && m_session.state() == Session::Idle && m_thread.isRunning();
     QMetaObject::invokeMethod(m_worker, [this, worker = m_worker, retiring, generation = m_generation] {
         worker->resetCapture();
         worker->display = {};
@@ -464,19 +495,21 @@ void Bridge::changed()
     if (m_hotkey) UnregisterHotKey(hwnd, StopId);
     m_hotkey = false;
     if (m_session.state() == Session::Sharing) {
-        if (m_binding.valid() && !m_session.elevated() && !m_session.desktopLocked())
+        if (m_session.m_state == Session::Sharing && m_binding.valid() && !m_session.elevated() && !m_session.desktopLocked())
             m_resumeAfterAcks = m_session.m_host.stream().pendingCount() + 1;
         if (!m_session.desktopLocked() && m_display && m_session.canSwitchDisplay()) {
             m_session.reportDesktopMode({}, m_display->currentPixels(), true);
             if (m_session.state() != Session::Sharing) return;
         }
-        if (!m_worker->grab && !m_session.desktopLocked())
+        if (!m_session.m_primary && !m_worker->grab && !m_session.desktopLocked())
             m_hotkey = RegisterHotKey(hwnd, StopId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
-        m_clock.start();
-        m_deadline = 0;
-        m_schedule.start(0);
+        if (m_session.m_state == Session::Sharing) {
+            m_clock.start();
+            m_deadline = 0;
+            m_schedule.start(0);
+        }
     }
-    m_window.setProperty("hotkeyActive", m_hotkey);
+    if (!m_session.m_primary) m_window.setProperty("hotkeyActive", m_hotkey);
 }
 
 void Bridge::restoreDesktop(int attempts)
@@ -497,6 +530,8 @@ void Bridge::restoreDesktop(int attempts)
 void Bridge::switchDesktop(QSize pixels, int retries)
 {
     if (m_session.state() != Session::Sharing || !m_session.canSwitchDisplay()) return;
+    if (m_session.additionalSessions() && !m_session.desktopLocked())
+        return m_session.reportDesktopMode(pixels, {}, false);
     if (m_session.desktopLocked()) {
         if (pixels.isEmpty()) restoreDesktop(retries);
         else m_session.reportDesktopMode(pixels, {}, false);
@@ -510,7 +545,7 @@ void Bridge::switchDesktop(QSize pixels, int retries)
     }
     ++m_modeRevision;
     m_switching = true;
-    m_input.release();
+    emit m_session.releaseRequested();
     m_schedule.stop();
     m_waitingForSlot = false;
     // Drain any in-flight encode before releasing DXGI. A late completion must
@@ -520,6 +555,12 @@ void Bridge::switchDesktop(QSize pixels, int retries)
         QMetaObject::invokeMethod(this, [this, generation, pixels, retries] {
             if (generation != m_generation) return;
             m_session.resetVideoContent();
+            if (m_session.additionalSessions()) {
+                m_switching = false;
+                m_session.reportDesktopMode(pixels, {}, false);
+                if (generation == m_generation) m_schedule.start(0);
+                return;
+            }
             QString error;
             const bool ok = m_display->apply(pixels, error);
             if (generation != m_generation) {
@@ -565,7 +606,7 @@ void Bridge::scheduleCapture()
 
 void Bridge::capture()
 {
-    if (m_busy || m_switching || m_session.state() != Session::Sharing) return;
+    if (m_busy || m_switching || m_session.m_state != Session::Sharing) return;
     if (!m_session.canSendFrame()) {
         // ACKs can wake us early. Avoid polling every 8 ms through a known
         // JPEG or large H.264 frame pacing interval.
@@ -584,7 +625,7 @@ void Bridge::capture()
     const auto settings = m_session.videoSettings();
     // Control sessions already have a responsive local cursor. A viewer
     // without input permission still needs to see the presenter's pointer.
-    const bool includePointer = !m_session.controlAllowed();
+    const bool includePointer = !m_session.controlAllowed() || m_session.group()->controllerCount() > 1;
     const auto now = m_clock.nsecsElapsed();
     const bool locked = m_session.desktopLocked();
     // Normal capture always takes priority. An optional picture can only
@@ -703,12 +744,12 @@ void Bridge::capture()
             // notification is dispatched. Never forward that pending frame.
             if (result == DesktopAgent::Result::Detached ||
                 !binding.canDeliverTo(m_binding, WTSGetActiveConsoleSessionId())) {
-                m_session.desktopState(true, true);
+                m_session.group()->desktopState(true, true);
                 return;
             }
             if (result == DesktopAgent::Result::Paused || (!m_worker->grab && !normalDesktop())) {
                 m_confirmedLock = false;
-                m_session.desktopState(true, m_detached || m_suspended);
+                m_session.group()->desktopState(true, m_detached || m_suspended);
                 return;
             }
             if (fallback) {

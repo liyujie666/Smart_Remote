@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QQuickItem>
 #include <QTimer>
+#include <memory>
 
 class DesktopView : public QQuickItem {
     Q_OBJECT
@@ -13,6 +14,7 @@ class DesktopView : public QQuickItem {
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameSizeChanged)
 public:
     explicit DesktopView(QQuickItem *parent = nullptr);
+    ~DesktopView() override;
     bool interactive() const { return m_interactive; }
     void setInteractive(bool on);
     Q_INVOKABLE QSize physicalScreenSize(const QString &deviceName, QSize estimate) const;
@@ -28,6 +30,8 @@ signals:
     void interactiveChanged();
     void frameSizeChanged();
     void displayFailed();
+    void leaveFullScreenRequested();
+    void shortcutCaptureFailed();
     void userInput(const wire::Input &event);
     void releaseRequested();
 protected:
@@ -45,6 +49,14 @@ protected:
     void focusOutEvent(QFocusEvent *e) override;
     bool event(QEvent *e) override;
 private:
+    friend class UiTests;
+    struct Keyboard;
+    std::unique_ptr<Keyboard> m_keyboard;
+    quint64 m_inputRevision = 0;
+    QMetaObject::Connection m_visibilityChanged, m_activeChanged;
+    void watchWindow(QQuickWindow *window);
+    void syncKeyboard();
+    bool wantsKeyboard() const;
     void move(QPointF position);
     void button(QMouseEvent *e, bool down);
     void key(QKeyEvent *e, bool down);

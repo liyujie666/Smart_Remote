@@ -25,6 +25,14 @@ const QByteArray MobileHevc("smartremote-text/3");
 const QByteArray DesktopHevc("smartremote-update/3");
 const QByteArray ControlHevc("smartremote-control/2");
 const QByteArray VideoHevc("smartremote-video/2");
+// Clipboard is independent of the codec and transport. Each new desktop
+// protocol has an AVC and HEVC variant; retain the old offers below both.
+const QByteArray DesktopClipboard("smartremote-update/4");
+const QByteArray DesktopClipboardHevc("smartremote-update/5");
+const QByteArray ControlClipboard("smartremote-control/3");
+const QByteArray ControlClipboardHevc("smartremote-control/4");
+const QByteArray VideoClipboard("smartremote-video/3");
+const QByteArray VideoClipboardHevc("smartremote-video/4");
 const QByteArray DesktopProtocol("smartremote-display/2");
 const QByteArray UpdateProtocol("smartremote-update/1");
 const QString Suite = QStringLiteral("ECDHE-PSK-CHACHA20-POLY1305");
@@ -113,14 +121,20 @@ bool configure(QSslSocket *socket, const QByteArray &key, bool server, bool cont
     // Mobile text includes video limits only, never mode switches or updates.
     QList<QByteArray> protocols{DesktopLockProtocol, UpdateProtocol, DesktopProtocol, DisplayProtocol};
     if (hevc) protocols.prepend(DesktopHevc);
+    protocols.prepend(DesktopClipboard);
+    if (hevc) protocols.prepend(DesktopClipboardHevc);
     if (controlChannel) {
         // The desktop P2P video extension also includes the control channel.
         // Keep its predecessor in the offer for control-only peers.
         protocols.prepend(ControlProtocol);
         if (hevc) protocols.prepend(ControlHevc);
+        protocols.prepend(ControlClipboard);
+        if (hevc) protocols.prepend(ControlClipboardHevc);
         if (videoChannel && qEnvironmentVariableIntValue("SR_VIDEO_DISABLE_CHANNEL") != 1) {
             protocols.prepend(VideoProtocol);
             if (hevc) protocols.prepend(VideoHevc);
+            protocols.prepend(VideoClipboard);
+            if (hevc) protocols.prepend(VideoClipboardHevc);
         }
     }
     if (server) {
@@ -153,22 +167,32 @@ bool verified(const QSslSocket &socket)
         && socket.sessionCipher().name() == Suite;
 }
 
+bool supportsClipboard(const QSslSocket &socket)
+{
+    const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
+    return protocol == DesktopClipboard || protocol == DesktopClipboardHevc
+        || protocol == ControlClipboard || protocol == ControlClipboardHevc
+        || protocol == VideoClipboard || protocol == VideoClipboardHevc;
+}
+
 bool supportsHevc(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == MobileHevc || protocol == DesktopHevc || protocol == ControlHevc || protocol == VideoHevc;
+    return protocol == MobileHevc || protocol == DesktopHevc || protocol == ControlHevc || protocol == VideoHevc
+        || protocol == DesktopClipboardHevc || protocol == ControlClipboardHevc || protocol == VideoClipboardHevc;
 }
 
 bool supportsVideoChannel(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == VideoProtocol || protocol == VideoHevc;
+    return protocol == VideoProtocol || protocol == VideoHevc || protocol == VideoClipboard || protocol == VideoClipboardHevc;
 }
 
 bool supportsControlChannel(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == ControlProtocol || protocol == ControlHevc || supportsVideoChannel(socket);
+    return protocol == ControlProtocol || protocol == ControlHevc || protocol == ControlClipboard
+        || protocol == ControlClipboardHevc || supportsVideoChannel(socket);
 }
 
 bool supportsDisplayLimit(const QSslSocket &socket)
@@ -187,7 +211,7 @@ bool supportsDesktopLock(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
     return protocol == MobileLockProtocol || protocol == MobileHevc || protocol == DesktopLockProtocol
-        || protocol == DesktopHevc || supportsControlChannel(socket);
+        || protocol == DesktopHevc || supportsClipboard(socket) || supportsControlChannel(socket);
 }
 
 bool supportsDesktopMode(const QSslSocket &socket)
@@ -199,6 +223,6 @@ bool supportsPeerUpdate(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
     return protocol == UpdateProtocol || protocol == DesktopLockProtocol || protocol == DesktopHevc
-        || supportsControlChannel(socket);
+        || supportsClipboard(socket) || supportsControlChannel(socket);
 }
 }

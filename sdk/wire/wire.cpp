@@ -41,6 +41,8 @@ bool validSize(Type type, std::size_t size)
     case Type::VideoIndex: return size == 12;
     case Type::VideoRepair: return size == 8;
     case Type::VideoBackup: return size > 8 && size <= MaxVideoBackup;
+    case Type::ClipboardState: return size == 4;
+    case Type::ClipboardChunk: return size > ClipboardHeader && size <= MaxClipboardChunk;
     case Type::HostVersion: return size >= 6 && size <= 18; // availability + numeric version
     case Type::RequestUpdate: return size >= 5 && size <= 17;
     case Type::UpdateStatus: return size == 2;

@@ -922,6 +922,88 @@ private slots:
         QVERIFY(a->verificationCode() != code);
     }
 
+    void multipleControllers()
+    {
+        Hub hub;
+        QVERIFY(hub.start());
+        Session host(loop, 0, hub.tmp.filePath("h.dat")), first(loop, 0, hub.tmp.filePath("a.dat")),
+                second(loop, 0, hub.tmp.filePath("b.dat")), third(loop, 0, hub.tmp.filePath("c.dat"));
+        hub.login(host, "host", true);
+        QTRY_VERIFY(host.account()->online());
+        const auto id = host.account()->id();
+        const auto start = [&](Session &s, QString name, int before) {
+            hub.login(s, name);
+            auto available = [&] {
+                for (const auto &entry : s.account()->devices()) {
+                    const auto row = entry.toMap();
+                    if (row["id"] == id && !row["busy"].toBool() &&
+                        row["controllers"].toInt() == before) return true;
+                }
+                return false;
+            };
+            QTRY_VERIFY(available());
+            s.account()->call(id);
+            QTRY_COMPARE(s.state(), Session::Viewing);
+            QCOMPARE(host.controllerCount(), before + 1);
+        };
+        start(first, "first", 0);
+        start(second, "second", 1);
+        start(third, "third", 2);
+        QCOMPARE(host.controllers().size(), 3);
+        auto *b = host.m_others.at(0);
+        QSignalSpy firstInput(&host, &Session::inputReceived), secondInput(b, &Session::inputReceived);
+        QSignalSpy secondRelease(b, &Session::releaseRequested);
+        using I = wire::Input;
+        first.sendInput({I::KeyDown, 17});
+        QTRY_COMPARE(firstInput.size(), 1);
+        // No mixing held modifiers and another user's keys or pointer, even
+        // once a normal typing turn would have elapsed.
+        QTest::qWait(750);
+        second.sendInput({I::KeyDown, 65});
+        second.sendInput({I::Move, 0, 11, 22});
+        second.releaseInput();
+        QTRY_VERIFY(!secondRelease.isEmpty());
+        QVERIFY(secondInput.isEmpty());
+        first.sendInput({I::KeyUp, 17});
+        QTRY_COMPARE(firstInput.size(), 2);
+        QTest::qWait(750);
+        second.sendInput({I::Down, 1, 12, 34});
+        QTRY_COMPARE(secondInput.size(), 1);
+        first.sendInput({I::KeyDown, 17});
+        first.sendInput({I::Move, 0, 50, 60});
+        QTest::qWait(100);
+        QCOMPARE(firstInput.size(), 2);
+        host.desktopState(true, false);
+        QTRY_VERIFY(first.remoteLocked() && second.remoteLocked() && third.remoteLocked());
+        QVERIFY(!host.m_owner);
+        host.desktopState(false, false);
+        QTRY_VERIFY(!first.remoteLocked() && !second.remoteLocked() && !third.remoteLocked());
+        const auto removed = host.controllers().at(1).toMap()["id"].toString();
+        host.disconnectController(removed, true);
+        QTRY_COMPARE(second.state(), Session::Idle);
+        QCOMPARE(first.state(), Session::Viewing);
+        QCOMPARE(third.state(), Session::Viewing);
+        QCOMPARE(host.controllerCount(), 2);
+        host.disconnectController(removed);
+        QCOMPARE(host.controllerCount(), 2);
+        first.stop();
+        QTRY_COMPARE(host.controllerCount(), 1);
+        QCOMPARE(host.state(), Session::Sharing);
+        QVERIFY(host.controlAllowed());
+        QTRY_COMPARE(third.account()->peerControllers(), 1);
+        second.account()->call(id);
+        QTRY_VERIFY(host.pendingController());
+        const auto pending = host.controllers().last().toMap()["id"].toString();
+        host.approveController(pending);
+        QTRY_COMPARE(second.state(), Session::Viewing);
+        QCOMPARE(host.controllerCount(), 2);
+        QVERIFY(!host.requestExit());
+        QVERIFY(host.confirmExit());
+        QTRY_COMPARE(second.state(), Session::Idle);
+        QTRY_COMPARE(third.state(), Session::Idle);
+        QCOMPARE(host.state(), Session::Idle);
+    }
+
     void lockedDesktopLoginAndPresence()
     {
         Hub hub;
@@ -948,7 +1030,8 @@ private slots:
         QVERIFY(host.desktopLocked() && host.autoGranted() && !viewer.audioAllowed());
         QTRY_VERIFY(viewer.remoteLocked());
         QVERIFY(viewer.controlAllowed() && !viewer.canSwitchDisplay());
-        QTRY_VERIFY(peer()["busy"].toBool()); // a real session occupies the host
+        QTRY_COMPARE(peer()["controllers"].toInt(), 1);
+        QVERIFY(!peer()["busy"].toBool()); // another authorized account device may join
 
         // Only synthetic bytes and Qt signals, no system lock or native input.
         QSignalSpy inputs(&host, &Session::inputReceived);

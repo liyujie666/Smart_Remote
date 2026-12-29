@@ -12,6 +12,9 @@ inline constexpr int HeaderSize = 8;
 inline constexpr int MaxFrame = 4 * 1024 * 1024;
 inline constexpr int MaxVideoBackup = 8 + MaxFrame; // sequence followed by one complete frame
 inline constexpr int MaxFile = 16393;
+inline constexpr int ClipboardHeader = 13; // epoch, format, total length, byte offset
+inline constexpr int MaxClipboardChunk = 16 * 1024; // including header
+static_assert(MaxClipboardChunk <= MaxFile); // host receive buffer budget
 inline constexpr int MaxTextBytes = 2048; // 1024 UTF-16 code units, big endian
 inline constexpr int AudioFrames = 480; // 10 ms at 48 kHz, stereo IMA ADPCM
 inline constexpr int AudioBytes = 6 + AudioFrames - 1;
@@ -33,7 +36,8 @@ enum class Type : std::uint8_t {
     // Negotiated desktop P2P extensions only.
     ControlKey = 23, ControlFallback = 24,
     VideoKey = 25, VideoIndex = 26, VideoRepair = 27, VideoBackup = 28,
-    VideoFallback = 29 // Negotiated viewer-to-host request to retire HEVC.
+    VideoFallback = 29, // Negotiated viewer-to-host request to retire HEVC.
+    ClipboardState = 30, ClipboardChunk = 31 // negotiated desktop control only
 };
 
 enum class Result { NeedMore, Ready, Invalid };

@@ -108,6 +108,16 @@ Account::~Account()
     if (m_route) m_route->cancel();
 }
 
+int Account::peerControllers() const
+{
+    if (m_host || m_assist || !active()) return 0;
+    for (const auto &entry : m_devices) {
+        const auto row = entry.toMap();
+        if (row["id"] == m_peerId) return row["controllers"].toInt();
+    }
+    return 0;
+}
+
 QVariantList Account::devices() const
 {
     QVariantList list;
@@ -142,6 +152,10 @@ QVariantList Account::devices() const
 void Account::setAllowSameAccountControl(bool enabled)
 {
     const bool saved = m_profiles.setAllowSameAccountControl(enabled);
+    if (!enabled && m_session.elevated()) {
+        for (auto *other : QList(m_session.m_others))
+            if (other->autoGranted()) other->finish(tr("已关闭同账号免确认并结束本次管理员控制。"));
+    }
     if (!enabled && m_session.elevated() && m_autoGranted) {
         if (!saved)
             return close(tr("无法保存关闭设置，已断开管理员控制并退出登录。请重试关闭免确认。"));
@@ -269,6 +283,7 @@ void Account::connectService(QJsonObject credentials)
     const auto deviceKey = m_profiles.deviceKey();
     if (!deviceKey.isEmpty()) m_login["deviceKey"] = deviceKey;
     m_login["deviceCards"] = true;
+    m_login["multiHost"] = true;
     m_login["keepName"] = m_name == m_profiles.settings()["name"].toString(m_session.machine());
     m_login["installation"] = hex(m_profiles.installationToken());
     m_login["token"] = hex(m_profiles.token());
@@ -348,15 +363,18 @@ void Account::close(const QString &reason)
     m_number.clear();
     m_updatePort = 0;
     m_updateLogin = false;
+    m_multiHost = false;
     m_updateRequest.clear();
     m_manualBusy = m_accepting = false;
     resetCode();
+    for (auto *other : QList(m_session.m_others)) other->stop();
     if (active()) m_session.finish(reason.isEmpty() ? tr("已退出登录") : reason);
     problem(reason);
 }
 
 void Account::send(QJsonObject msg)
 {
+    if (m_directory) return m_directory->send(msg);
     if (!m_socket || !m_socket->isEncrypted()) return;
     const auto data = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
     if (m_socket->bytesToWrite() + m_socket->encryptedBytesToWrite() > 2 * LineLimit ||
@@ -414,6 +432,7 @@ void Account::handle(const QJsonObject &msg)
         m_updatePort = updatePort > 0 && updatePort <= 65535 ? quint16(updatePort) : 0;
         m_updateLogin = msg["updateLogin"].toBool();
         m_deviceCards = msg["deviceCards"].toBool();
+        m_multiHost = msg["multiHost"].toBool();
         if (m_deviceCards && validName(msg["name"].toString())) m_name = msg["name"].toString();
         m_pulse.start(10000);
         m_timeout = QDeadlineTimer(31000);
@@ -477,12 +496,21 @@ void Account::handle(const QJsonObject &msg)
         if (active() && !m_route) m_session.finish(msg["message"].toString());
         problem(msg["message"].toString());
     } else if (op == "begin") {
-        begin(msg);
+        if (msg["host"].toBool() && m_session.state() == Session::Sharing) {
+            if (!m_multiHost || !m_session.addController(msg))
+                send({{"op", "end"}, {"sid", msg["sid"]}});
+        } else begin(msg);
     } else if (m_route && msg["sid"] == m_sid) {
         if (op == "end") {
             m_sid.clear();
             if (!m_session.m_peerUpdate.recover()) m_session.finish(msg["message"].toString());
         } else m_route->message(msg);
+    } else if (!m_directory && msg["sid"].isString()) {
+        for (auto *other : std::as_const(m_session.m_others)) {
+            auto &stream = other->m_account;
+            if (stream.m_route && msg["sid"] == stream.m_sid)
+                return stream.handle(msg);
+        }
     }
 }
 
@@ -515,7 +543,7 @@ bool Account::canInteractLocally() const
 
 void Account::syncAvailability()
 {
-    if (m_number.isEmpty()) return; // old hub
+    if (m_directory || m_number.isEmpty()) return; // secondary stream or old hub
     // A lock leaves previously authorized same-account calls available. Withdraw
     // the assistance offer separately so the hub cannot reissue its code.
     if (!canInteractLocally() && m_accepting) {
@@ -524,7 +552,7 @@ void Account::syncAvailability()
         send({{"op", "offer"}, {"enabled", false}});
         if (!online()) return;
     }
-    const bool busy = m_session.m_disconnectedSession || (!active() && m_session.state() != Session::Idle);
+    const bool busy = m_session.m_disconnectedSession || (!active() && m_session.m_state != Session::Idle);
     if (m_manualBusy == busy) return;
     m_manualBusy = busy;
     if (busy) resetCode();
@@ -651,8 +679,10 @@ void Account::begin(const QJsonObject &msg)
         m_session.m_endpoints = lan::interfaces();
         emit m_session.addressesChanged();
     }
-    m_route = new CallRoute(this, m_session.m_endpoints, m_session.m_port, m_socket->peerAddress(),
-                            m_socket->peerPort(), key, host, QHostAddress(msg["observed"].toString()),
+    const auto *directory = m_directory ? m_directory->m_socket : m_socket;
+    if (!directory) return m_session.finish(tr("账号连接已断开。"));
+    m_route = new CallRoute(this, m_session.m_endpoints, m_session.m_port, directory->peerAddress(),
+                            directory->peerPort(), key, host, QHostAddress(msg["observed"].toString()),
                             m_session.offerHevc(host));
     connect(m_route, &CallRoute::signalPeer, this, [this](QJsonObject event) {
         event["sid"] = m_sid;
@@ -749,7 +779,8 @@ bool Account::canAutoGrant() const
     if (!m_host || m_assist || !online() || !allowSameAccountControl()
         || m_peerKey.size() != 32 || m_peerId == m_id || m_profiles.trusted(m_peerId)
         || m_profiles.requiresConfirmation(m_peerId)) return false;
-    return std::any_of(m_devices.cbegin(), m_devices.cend(), [this](const QVariant &value) {
+    const auto &devices = m_directory ? m_directory->m_devices : m_devices;
+    return std::any_of(devices.cbegin(), devices.cend(), [this](const QVariant &value) {
         const auto device = value.toMap();
         if (device["id"].typeId() != QMetaType::QString || device["id"].toString() != m_peerId
             || device["online"].typeId() != QMetaType::Bool || !device["online"].toBool()) return false;
@@ -780,6 +811,8 @@ void Account::revoke(QString id)
 {
     if (id.isEmpty()) return;
     const bool saved = m_profiles.revoke(id, !online());
+    for (auto *other : QList(m_session.m_others))
+        if (id == other->m_account.m_peerId) other->finish(tr("已结束被控会话"));
     if (m_host && id == m_peerId) m_session.finish(tr("已结束被控会话"));
     if (!saved) return close(tr("无法保存撤销操作，已退出登录。请在重新登录前重试撤销。"));
     problem({});

@@ -145,6 +145,12 @@ try {
     extension(Type::VideoBackup, "5352021c00000009", 9);
     extension(Type::VideoBackup, "5352021c00400008", MaxFrame + 8);
     extension(Type::VideoFallback, "5352021d00000000", 0);
+    extension(Type::ClipboardState, "5352021e00000004", 4);
+    extension(Type::ClipboardChunk, "5352021f0000000e", 14);
+    extension(Type::ClipboardChunk, "5352021f00004000", MaxClipboardChunk);
+    CHECK(!encodeHeader(Type::ClipboardState, 3) && !encodeHeader(Type::ClipboardState, 5));
+    CHECK(!encodeHeader(Type::ClipboardChunk, ClipboardHeader));
+    CHECK(!encodeHeader(Type::ClipboardChunk, MaxClipboardChunk + 1));
     CHECK(!encodeHeader(Type::VideoFallback, 1));
     CHECK(!isHevcFrame({}) && !isHevcFrame(unpack("484556", 0)));
     CHECK(!isHevcFrame(unpack("0000000167", 0)) && !isHevcFrame(unpack("ffd8ffd9", 0)));

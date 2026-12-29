@@ -1,4 +1,5 @@
 #include "nativeinput.h"
+#include "fullscreenkeys.h"
 #include <utility>
 #include <QString>
 #include <vector>
@@ -35,6 +36,7 @@ bool sendNative(const Input &in, bool position = false)
     auto &item = items[position ? 1 : 0];
     if (in.action == Input::KeyDown || in.action == Input::KeyUp) {
         item.type = INPUT_KEYBOARD;
+        item.ki.dwExtraInfo = RemoteKeyTag;
         item.ki.wVk = in.code;
         item.ki.wScan = WORD(MapVirtualKeyW(in.code, MAPVK_VK_TO_VSC));
         if (in.value) item.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
@@ -282,6 +284,7 @@ bool NativeInput::applyText(const QString &text)
     for (const auto ch : text) {
         INPUT key{};
         key.type = INPUT_KEYBOARD;
+        key.ki.dwExtraInfo = RemoteKeyTag;
         key.ki.wScan = ch.unicode();
         key.ki.dwFlags = KEYEVENTF_UNICODE;
         events.push_back(key);

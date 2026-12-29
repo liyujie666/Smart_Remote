@@ -82,6 +82,20 @@ Item {
     }
     Connections {
         target: session
+        function onControllersChanged() {
+            if (session.state !== Session.Sharing) controllerPanel.close()
+            else if (controllerPanel.forRequest && !session.pendingController)
+                Qt.callLater(controllerPanel.closeResolved)
+        }
+        function onControllerAttention() {
+            if (session.pendingController && !session.desktopLocked && !controllerPanel.visible) {
+                controllerPanel.forRequest = true
+                controllerPanel.open()
+            }
+        }
+        function onDesktopChanged() {
+            if (session.desktopLocked) controllerPanel.close()
+        }
         function onStateChanged() {
             if (session.state !== Session.Idle) {
                 menu.close()
@@ -451,7 +465,10 @@ Item {
                     text: page.pending ? (session.elevated ?
                           "管理员控制可操作高权限窗口并临时切换主屏分辨率。" :
                           "允许控制后，对方可操作键鼠并临时切换主屏分辨率。") +
+                          (session.clipboardEnabled ? "支持时将双向同步剪贴板。" : "") +
                           (updateAllowed ? "对方还可发起官方更新并重连。" : "仅查看不允许这些操作。") :
+                          page.sharing && session.controllerCount > 1 ?
+                          "每次只接受一台设备的键鼠输入，松开按键并短暂停顿即可交接。多人连接时暂停剪贴板同步。" :
                           page.sharing && session.autoGranted ?
                           (session.elevated ? "同账号设备已免确认获得管理员控制。" : "同账号设备已免确认控制本机。") +
                           "撤销并断开后，该设备下次连接需要确认。" :
@@ -707,8 +724,17 @@ Item {
                 anchors.bottomMargin: page.bottomPad
                 Heading {
                     id: peerTitle
-                    text: page.registering ? "验证中继接入密钥" : page.pending ? "是否允许连接？" : page.sharing ? "共享详情" :
+                    text: page.registering ? "验证中继接入密钥" : page.pending ? "是否允许连接？" :
+                          page.sharing && session.controllerCount ? session.controllerCount + " 台设备控制中" : page.sharing ? "共享详情" :
                           session.state === Session.Waiting ? "等待对方确认" : "正在验证连接"
+                }
+                RemoteButton {
+                    objectName: "manageControllers"
+                    visible: page.sharing && (session.controllerCount || session.additionalSessions)
+                    text: session.pendingController ? "确认新请求" : "管理设备"
+                    kind: "outline"; height: 34; font.pixelSize: 14
+                    anchors.right: parent.right
+                    onClicked: controllerPanel.open()
                 }
                 Note {
                     id: peerHint
@@ -720,6 +746,8 @@ Item {
                           page.pending && session.accountSession ? "请核对同账号设备名称和身份尾号，陌生请求请拒绝。" :
                           page.pending && session.viaRelay ? "下方为中继地址，请另行核实对方身份。" :
                           page.pending ? "请核对请求方的地址，陌生请求请直接拒绝。" :
+                          page.sharing && session.pendingController ? "有新的控制请求，等待你在本机确认。" :
+                          page.sharing && session.clipboardActive ? "正在双向同步剪贴板中的文本和图片。" :
                           page.sharing ? "你可以随时结束本次共享。" : "请保持窗口打开，也可以随时取消。"
                 }
                 Rectangle {
@@ -735,7 +763,8 @@ Item {
                         spacing: 12
                         Glyph { name: "monitor"; width: 26; ink: "#305fee"; anchors.verticalCenter: parent.verticalCenter }
                         Text {
-                            text: page.registering ? session.address : session.peer
+                            text: page.registering ? session.address : session.additionalSessions ?
+                                  session.controllers.map(p => p.name.split("  ·  ")[0]).join("、") : session.peer
                             textFormat: Text.PlainText
                             width: Math.min(implicitWidth, peerInfo.width - 68)
                             elide: Text.ElideMiddle
@@ -790,9 +819,10 @@ Item {
                     anchors.topMargin: page.compact ? 10 : 18
                     width: parent.width
                     font.pixelSize: page.compact ? 13 : 14
-                    text: (page.captureBackend ? page.captureBackend + "  ·  " : "") +
+                    text: (session.additionalSessions ? "打开「管理设备」查看身份和断开指定连接。" :
+                          (page.captureBackend ? page.captureBackend + "  ·  " : "") +
                           session.backend + "   " + session.fps + " fps   " + (session.throughput / 1000).toFixed(1) + " Mbps" +
-                          "\n目标  " + session.streamInfo +
+                          "\n目标  " + session.streamInfo) +
                           (page.hotkeyActive ? "\n紧急断开  Ctrl + Alt + F8" : "\n快捷键不可用，请使用结束共享按钮。")
                     lineHeight: 1.4
                 }
@@ -804,6 +834,7 @@ Item {
                     spacing: 10
                     RemoteButton {
                         objectName: "hostFiles"
+                        enabled: !session.additionalSessions
                         text: session.transfer.pending ? "查看文件请求" : session.transfer.busy ? "传输进度" : "文件传输"
                         kind: "outline"; height: 40; font.pixelSize: 14
                         onClicked: page.filesRequested()
@@ -816,7 +847,7 @@ Item {
                     }
                     RemoteButton {
                         objectName: "revokePeer"
-                        visible: session.autoGranted || session.trustedPeer
+                        visible: !session.additionalSessions && (session.autoGranted || session.trustedPeer)
                         text: "撤销并断开"; kind: "cancel"; height: 40; font.pixelSize: 14
                         onClicked: session.revokePeer()
                     }
@@ -832,11 +863,100 @@ Item {
                     visible: !page.pending
                     anchors.bottom: parent.bottom
                     width: parent.width
-                    text: page.sharing ? "结束共享" : "取消连接"
+                    text: page.sharing ? (session.controllerCount > 1 ? "结束全部共享" : "结束共享") : "取消连接"
                     symbol: page.sharing ? "stop" : ""
                     kind: page.sharing ? "danger" : "outline"
                     onClicked: session.stop()
                 }
+            }
+        }
+    }
+    Popup {
+        id: controllerPanel
+        objectName: "controllerPanel"
+        property bool forRequest: false
+        function closeResolved() {
+            if (forRequest && !session.pendingController) close()
+        }
+        Timer {
+            running: controllerPanel.visible && !session.pendingController
+            interval: 30000
+            onTriggered: controllerPanel.close()
+        }
+        anchors.centerIn: parent
+        width: 592; height: roster.implicitHeight + 48
+        padding: 24; modal: true; focus: true
+        closePolicy: session.pendingController ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onAboutToShow: session.setManagingControllers(true)
+        onClosed: { forRequest = false; session.setManagingControllers(false) }
+        background: Rectangle { color: "white"; radius: 18 }
+        Overlay.modal: Rectangle { color: "#66101f3e" }
+        Column {
+            id: roster
+            width: parent.width; spacing: 12
+            Heading { text: "控制设备  ·  " + session.controllerCount + " / 4"; font.pixelSize: 21 }
+            Note {
+                width: parent.width; wrapMode: Text.Wrap
+                text: session.pendingController ?
+                      "已暂停远程输入。请核对新设备的名称和身份尾号。" +
+                      (session.elevated ? "本次允许将授予管理员控制。" : "本次允许将授予键鼠控制。") :
+                      "暂停远程输入，30 秒后自动关闭。撤销授权后，该设备下次连接需要确认。"
+            }
+            Repeater {
+                model: session.controllers
+                delegate: Rectangle {
+                    id: deviceRow
+                    required property var modelData
+                    width: roster.width; height: 62; radius: 10
+                    color: modelData.pending ? "#fff6df" : "#f3f6fc"
+                    Column {
+                        x: 12; width: actions.x - 22; spacing: 3
+                        anchors.verticalCenter: parent.verticalCenter
+                        Caption {
+                            text: deviceRow.modelData.name; textFormat: Text.PlainText
+                            width: parent.width; elide: Text.ElideMiddle
+                        }
+                        Note {
+                            text: deviceRow.modelData.pending ? "等待确认" : deviceRow.modelData.connecting ?
+                                  "正在连接" : deviceRow.modelData.controlling ? "已授权控制" : "仅查看"
+                            font.pixelSize: 12
+                        }
+                    }
+                    Row {
+                        id: actions
+                        spacing: 6; anchors.right: parent.right; anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        RemoteButton {
+                            objectName: "approveController_" + deviceRow.modelData.id
+                            visible: deviceRow.modelData.pending
+                            text: "本次允许"; height: 36; font.pixelSize: 14
+                            onClicked: session.approveController(deviceRow.modelData.id)
+                        }
+                        RemoteButton {
+                            visible: deviceRow.modelData.canRevoke && deviceRow.modelData.controlling
+                            text: "撤销并断开"; kind: "quiet"; height: 36
+                            onClicked: session.disconnectController(deviceRow.modelData.id, true)
+                        }
+                        RemoteButton {
+                            objectName: "disconnectController_" + deviceRow.modelData.id
+                            text: deviceRow.modelData.pending ? "拒绝" : "断开"
+                            kind: "cancel"; height: 36; font.pixelSize: 14
+                            onClicked: session.disconnectController(deviceRow.modelData.id)
+                        }
+                    }
+                }
+            }
+            CheckBox {
+                text: "单人控制时同步剪贴板中的文本和图片"
+                checked: session.clipboardEnabled
+                font.pixelSize: 14; palette.highlight: "#305fee"
+                onToggled: session.clipboardEnabled = checked
+            }
+            RemoteButton {
+                objectName: "closeControllers"
+                anchors.right: parent.right; height: 38
+                text: "完成"; enabled: !session.pendingController
+                onClicked: controllerPanel.close()
             }
         }
     }

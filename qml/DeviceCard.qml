@@ -72,7 +72,8 @@ Rectangle {
             }
             Text {
                 font.pixelSize: 13; color: "#5e6c85"
-                text: card.device.busy ? "忙碌" : !card.device.online ? "离线" :
+                text: card.device.controllers > 0 ? card.device.controllers + " 台控制中" :
+                      card.device.busy ? "忙碌" : !card.device.online ? "离线" :
                       card.device.canHost === false ? "在线 · 仅主控" : "在线"
             }
             Text {

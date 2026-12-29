@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumHeight: viewing ? 430 : 540
     title: viewing ? (session.remoteLocked ? "共享已暂停  ·  " : "") + session.peer + "  ·  " + session.routeLabel + "  ·  Smart Remote" :
            session.state === Session.Sharing && session.desktopLocked ? "已暂停共享  ·  Smart Remote" :
-           session.state === Session.Sharing ? (session.controlAllowed ? "远程控制中" : "屏幕共享中") +
+           session.state === Session.Sharing ? (session.controlAllowed ? session.controllerCount + " 台设备远程控制中" : "屏幕共享中") +
                (session.audioAllowed ? " · 声音共享中" : "") + "  ·  Smart Remote" :
            "Smart Remote  ·  远程协助"
     color: "#f5f7fc"
@@ -42,6 +42,7 @@ ApplicationWindow {
     property string captureBackend: ""
     property string consoleStatus: ""
     property bool paused: false
+    onPausedChanged: if (session.state === Session.Viewing) session.setClipboardPaused(paused)
     function showUpdates() { updatePanel.open() }
     property bool wasMaximized: false
     readonly property bool viewing: session.state === Session.Viewing || session.peerUpdate.reconnecting
@@ -96,6 +97,12 @@ ApplicationWindow {
     }
     Connections {
         target: session
+        function onControllerAttention() {
+            if (!session.desktopLocked) {
+                root.showFromTray()
+                root.alert(session.pendingController ? 30000 : 5000)
+            }
+        }
         function onStateChanged() {
             help.close()
             if (session.state !== Session.Idle) updatePanel.close()
@@ -188,7 +195,8 @@ ApplicationWindow {
                     font.family: "Segoe UI"
                     font.pixelSize: 13
                     anchors.verticalCenter: parent.verticalCenter
-                    text: (session.accountSession ? session.routeLabel + "    " : "") +
+                    text: (session.account.peerControllers > 1 ? session.account.peerControllers + " 台控制中    " : "") +
+                          (session.accountSession ? session.routeLabel + "    " : "") +
                           (peerStats.width > 600 ? root.frameLabel + "    " : "") + root.rateLabel +
                           (peerStats.width > 600 ? "    " + session.backend + "    " + root.bitrateLabel : "")
                 }
@@ -212,7 +220,7 @@ ApplicationWindow {
                 }
                 RemoteButton {
                     objectName: "viewerFiles"
-                    enabled: !session.remoteLocked
+                    enabled: !session.remoteLocked && session.account.peerControllers < 2
                     text: session.transfer.pending ? "收文件" : session.transfer.busy ? "传输中" : "文件"
                     kind: "light"; height: 36; font.pixelSize: 14
                     onClicked: {
@@ -250,6 +258,8 @@ ApplicationWindow {
                 RemoteButton {
                     objectName: "toggleFullscreen"
                     Accessible.name: root.full ? "退出全屏" : "全屏"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "全屏时快捷键发往被控端，按 Ctrl + Alt + Home 退出全屏"
                     text: root.full ? "退出全屏" : ""
                     width: root.full ? implicitWidth : 38
                     height: 36
@@ -277,6 +287,8 @@ ApplicationWindow {
             }
         }
         DesktopView {
+            onLeaveFullScreenRequested: root.leaveFullScreen()
+            onShortcutCaptureFailed: session.inform("未能接管全屏快捷键，系统快捷键仍可能在本机生效。")
             id: desktop
             objectName: "desktopView"
             anchors.top: viewerBar.bottom
@@ -314,7 +326,8 @@ ApplicationWindow {
                 color: "white"
                 font.family: "Segoe UI"
                 font.pixelSize: 13
-                text: (session.accountSession ? session.routeLabel + "\n" : "") +
+                text: (session.account.peerControllers > 1 ? session.account.peerControllers + " 台控制中\n" : "") +
+                      (session.accountSession ? session.routeLabel + "\n" : "") +
                       [root.frameLabel, root.fpsLabel, root.latencyLabel, root.bitrateLabel].join("\n")
             }
         }
@@ -406,7 +419,7 @@ ApplicationWindow {
         Column {
             id: displayOptions
             width: parent.width
-            spacing: 12
+            spacing: 8
             Row {
                 width: parent.width
                 Text {
@@ -471,6 +484,14 @@ ApplicationWindow {
                 detail: "恢复并保留对方原来的系统分辨率。"
             }
             CheckBox {
+                objectName: "liveClipboard"
+                visible: session.controlAllowed
+                text: "双向同步剪贴板" + (session.clipboardActive ? "  ·  已连接" : "  ·  未同步")
+                checked: session.clipboardEnabled
+                font.pixelSize: 14; palette.highlight: "#305fee"
+                onToggled: session.clipboardEnabled = checked
+            }
+            CheckBox {
                 objectName: "liveStreamStats"
                 text: "全屏时显示性能信息"
                 checked: session.showStreamStats
@@ -480,7 +501,8 @@ ApplicationWindow {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: !session.controlAllowed ? "仅查看时不能修改对方的系统分辨率。" :
+                text: session.account.peerControllers > 1 ? "多人控制时暂停剪贴板、文件传输和分辨率切换。松开按键并短暂停顿即可交接键鼠。" :
+                      !session.controlAllowed ? "仅查看时不能修改对方的系统分辨率。" :
                       !session.canSwitchDisplay ? "请将被控端升级至 v0.6.2 或更高版本。" :
                       "断开后自动恢复原分辨率。仅使用对方支持的显示模式。\n视频画质仍受共享上限和网络限制，画面始终等比显示。"
                 color: "#536886"; font.pixelSize: 13
@@ -566,7 +588,7 @@ ApplicationWindow {
                     ["怎么帮别人？", "在「远程协助」输入对方的设备 ID 和验证码，点「发起协助」，等对方确认。"],
                     ["怎么收回控制权限？", "在「设置 → 安全设置」关闭同账号免确认。已单独信任的设备可在「管理单独授权」中撤销。"]
                 ] : [
-                    ["怎么结束共享？", "在这个窗口点「结束共享」。快捷键可用时，也可以按 Ctrl + Alt + F8。"],
+                    ["怎么结束共享？", "点「管理设备」断开指定设备，或点「结束共享」全部断开。快捷键可用时，也可以按 Ctrl + Alt + F8。"],
                     ["只想让对方看屏幕？", "收到请求时选「仅允许查看」。不认识的请求请直接拒绝。"]
                 ]
                 delegate: Column {

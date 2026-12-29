@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
+#include "fullscreenkeys.h"
 
 using wire::Input;
 
@@ -62,6 +63,68 @@ struct ViewNode final : QSGNode {
 };
 }
 
+// Qt key events arrive after Windows has already handled Alt+Tab and
+// registered shortcuts. Install only for the focused remote surface. Windows
+// invokes the callback on the installing GUI thread, even for system keys.
+struct DesktopView::Keyboard {
+    static inline thread_local Keyboard *active = nullptr;
+    DesktopView *view;
+    HWND target;
+    HHOOK hook = nullptr;
+    FullscreenKeys keys;
+
+    explicit Keyboard(DesktopView *owner)
+        : view(owner), target(reinterpret_cast<HWND>(view->window()->winId()))
+    {
+        if (active || !target) return;
+        hook = SetWindowsHookExW(WH_KEYBOARD_LL, callback, GetModuleHandleW(nullptr), 0);
+        if (hook) active = this;
+    }
+
+    ~Keyboard()
+    {
+        if (!hook) return;
+        active = nullptr;
+        UnhookWindowsHookEx(hook);
+    }
+
+    bool focused() const
+    {
+        return GetForegroundWindow() == target && view->wantsKeyboard();
+    }
+
+    static LRESULT CALLBACK callback(int code, WPARAM message, LPARAM data)
+    {
+        if (code == HC_ACTION && active && active->focused()) {
+            const auto &key = *reinterpret_cast<const KBDLLHOOKSTRUCT *>(data);
+            const auto result = active->keys.process(key.vkCode, key.flags);
+            if (result.route == FullscreenKeys::Suppress) return 1;
+            if (result.route != FullscreenKeys::Local) {
+                // Keep network dispatch and UI transitions out of the hook.
+                // A release, lock, focus change or disconnect fences queued keys.
+                auto *view = active->view;
+                QMetaObject::invokeMethod(view, [view, revision = view->m_inputRevision, result] {
+                    if (revision != view->m_inputRevision || !view->m_keyboard) return;
+                    if (!view->m_keyboard->focused()) {
+                        view->resetInput();
+                        return;
+                    }
+                    if (result.route == FullscreenKeys::Leave) {
+                        view->resetInput();
+                        emit view->leaveFullScreenRequested();
+                    } else {
+                        emit view->userInput(result.input);
+                    }
+                }, Qt::QueuedConnection);
+                return 1;
+            }
+        }
+        return CallNextHookEx(nullptr, code, message, data);
+    }
+};
+
+DesktopView::~DesktopView() = default;
+
 DesktopView::DesktopView(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
@@ -73,6 +136,52 @@ DesktopView::DesktopView(QQuickItem *parent) : QQuickItem(parent)
     connect(&m_moveTimer, &QTimer::timeout, this, [this] {
         if (m_interactive && !m_paintFailed && window() && window()->isActive()) emit userInput(m_move);
     });
+    connect(this, &QQuickItem::windowChanged, this, &DesktopView::watchWindow);
+    connect(this, &QQuickItem::activeFocusChanged, this, &DesktopView::syncKeyboard);
+    connect(this, &QQuickItem::visibleChanged, this, &DesktopView::syncKeyboard);
+    connect(this, &QQuickItem::enabledChanged, this, &DesktopView::syncKeyboard);
+    connect(this, &DesktopView::interactiveChanged, this, &DesktopView::syncKeyboard);
+    connect(this, &DesktopView::frameSizeChanged, this, &DesktopView::syncKeyboard);
+    watchWindow(window());
+}
+
+void DesktopView::watchWindow(QQuickWindow *win)
+{
+    disconnect(m_visibilityChanged);
+    disconnect(m_activeChanged);
+    if (m_keyboard) {
+        m_keyboard.reset();
+        resetInput();
+    }
+    if (!win) return;
+    m_visibilityChanged = connect(win, &QWindow::visibilityChanged, this, &DesktopView::syncKeyboard);
+    m_activeChanged = connect(win, &QWindow::activeChanged, this, &DesktopView::syncKeyboard);
+    syncKeyboard();
+}
+
+bool DesktopView::wantsKeyboard() const
+{
+    return m_interactive && !m_paintFailed && !m_frame.isNull() && isVisible() && isEnabled()
+        && hasActiveFocus() && window() && window()->isActive()
+        && window()->visibility() == QWindow::FullScreen;
+}
+
+void DesktopView::syncKeyboard()
+{
+    if (!wantsKeyboard()) {
+        if (m_keyboard) {
+            m_keyboard.reset();
+            resetInput();
+        }
+        return;
+    }
+    if (m_keyboard || QGuiApplication::platformName() != "windows") return;
+    // Finish any windowed key sequence before switching delivery paths.
+    resetInput();
+    if (!wantsKeyboard()) return;
+    auto keyboard = std::make_unique<Keyboard>(this);
+    if (keyboard->hook) m_keyboard = std::move(keyboard);
+    else emit shortcutCaptureFailed();
 }
 
 void DesktopView::setInteractive(bool on)
@@ -254,6 +363,8 @@ QSGNode *DesktopView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 
 void DesktopView::resetInput()
 {
+    ++m_inputRevision;
+    if (m_keyboard) m_keyboard->keys = {};
     m_moveTimer.stop();
     m_buttons = {};
     if (m_interactive) emit releaseRequested();
@@ -309,6 +420,7 @@ void DesktopView::key(QKeyEvent *e, bool down)
 {
     if (!m_interactive || m_paintFailed || m_frame.isNull()) { e->ignore(); return; }
     e->accept();
+    if (m_keyboard || ULONG_PTR(GetMessageExtraInfo()) == RemoteKeyTag) return;
     if (!down && e->isAutoRepeat()) return;
     const auto vk = e->nativeVirtualKey();
     if (vk < 8 || vk > 254) return;

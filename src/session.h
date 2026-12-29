@@ -4,6 +4,7 @@
 #include "controlchannel.h"
 #include "videochannel.h"
 #include "protocol.h"
+#include "clipboardsync.h"
 #include "devices.h"
 #include "account.h"
 #include "filetransfer.h"
@@ -13,6 +14,7 @@
 #include "peerupdate.h"
 #include <QElapsedTimer>
 #include <QQueue>
+#include <QSet>
 #include <QTcpServer>
 #include <QTimer>
 #include <array>
@@ -30,6 +32,10 @@ private:
 class Session final : public QObject {
     Q_OBJECT
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList controllers READ controllers NOTIFY controllersChanged)
+    Q_PROPERTY(int controllerCount READ controllerCount NOTIFY controllersChanged)
+    Q_PROPERTY(bool additionalSessions READ additionalSessions NOTIFY controllersChanged)
+    Q_PROPERTY(bool pendingController READ pendingController NOTIFY controllersChanged)
     Q_PROPERTY(bool desktopLocked READ desktopLocked NOTIFY desktopChanged)
     Q_PROPERTY(bool remoteLocked READ remoteLocked NOTIFY remoteLockChanged)
     Q_PROPERTY(QStringList addresses READ addresses NOTIFY addressesChanged)
@@ -41,6 +47,8 @@ class Session final : public QObject {
     Q_PROPERTY(bool elevated READ elevated NOTIFY elevationChanged)
     Q_PROPERTY(bool adminOnStart READ adminOnStart WRITE setAdminOnStart NOTIFY adminPreferenceChanged)
     Q_PROPERTY(bool showStreamStats READ showStreamStats WRITE setShowStreamStats NOTIFY showStreamStatsChanged)
+    Q_PROPERTY(bool clipboardEnabled READ clipboardEnabled WRITE setClipboardEnabled NOTIFY clipboardEnabledChanged)
+    Q_PROPERTY(bool clipboardActive READ clipboardActive NOTIFY clipboardActiveChanged)
     Q_PROPERTY(int remaining READ remaining NOTIFY statsChanged)
     Q_PROPERTY(int seconds READ seconds NOTIFY statsChanged)
     Q_PROPERTY(int fps READ fps NOTIFY statsChanged)
@@ -78,12 +86,21 @@ public:
     Session(QList<lan::Endpoint> endpoints, quint16 port, const QString &profile = {});
     ~Session() override;
 
-    State state() const { return m_state; }
+    // The primary transport can end before the last secondary stream.
+    State state() const { return m_state == Idle && !m_others.isEmpty() ? Sharing : m_state; }
+    QVariantList controllers();
+    int controllerCount() const;
+    bool additionalSessions() const { return !m_others.isEmpty(); }
+    bool pendingController() const;
+    Q_INVOKABLE void disconnectController(const QString &id, bool revoke = false);
+    Q_INVOKABLE void approveController(const QString &id);
+    Q_INVOKABLE void setManagingControllers(bool managing);
     QStringList addresses() const;
     QString address() const { return viaRelay() ? m_relay : m_local.address.toString(); }
     QString peer() const { return m_peer; }
     QString code() const { return m_code; }
-    bool controlAllowed() const { return m_state == Viewing ? m_viewer.control() : m_state == Sharing && m_host.control(); }
+    bool controlAllowed() const { return m_state == Viewing ? m_viewer.control() :
+        m_state == Sharing ? m_host.control() : m_state == Idle && controllerCount() > 0; }
     int exitRemaining() const { return m_exitRemaining; }
     Q_INVOKABLE bool requestExit();
     Q_INVOKABLE void cancelExit();
@@ -97,6 +114,10 @@ public:
     Q_INVOKABLE QString setStartWithWindows(bool enabled);
     bool showStreamStats() const { return m_showStreamStats; }
     void setShowStreamStats(bool enabled);
+    bool clipboardEnabled() const { return m_clipboardEnabled; }
+    bool clipboardActive() const;
+    void setClipboardEnabled(bool enabled);
+    Q_INVOKABLE void setClipboardPaused(bool paused);
     void setElevated(bool elevated);
     Q_INVOKABLE void requestAdminRestart();
     int remaining() const;
@@ -165,6 +186,9 @@ public:
     Q_INVOKABLE void inform(const QString &text);
 
 signals:
+    void controllersChanged();
+    void controllerAdded(Session *stream);
+    void controllerAttention();
     void stateChanged();
     void desktopChanged();
     void remoteLockChanged();
@@ -185,6 +209,8 @@ signals:
     void elevationChanged();
     void adminPreferenceChanged();
     void showStreamStatsChanged();
+    void clipboardEnabledChanged();
+    void clipboardActiveChanged();
     void adminRestartRequested();
     void inputReceived(const wire::Input &input);
     void textReceived(const QString &text);
@@ -198,6 +224,21 @@ private:
     bool notifyDesktopLock();
     friend class Account;
     friend class PeerUpdate;
+    Session *group() { return m_primary ? m_primary : this; }
+    bool addController(const QJsonObject &msg);
+    void refreshControllers();
+    bool acceptInput(const wire::Input *input);
+    void releaseOwner();
+    void freezeControllers();
+    QList<Session *> participants();
+    Session *m_primary = nullptr;
+    QList<Session *> m_others;
+    Session *m_owner = nullptr;
+    QDeadlineTimer m_turn;
+    QSet<int> m_held, m_suppressed;
+    bool m_managing = false;
+    QString m_controllerId;
+    quint64 m_nextController = 0;
     void syncAvailability() { m_account.syncAvailability(); }
     void hostConnected(bool autoApprove, bool audio = false);
     void grant(bool control, bool audio);
@@ -205,6 +246,8 @@ private:
     bool offerHevc(bool host) const;
     void completeFrame(sr::viewer::Viewer::FrameId frame, bool decoded = true);
     void flushAudio();
+    bool clipboardNegotiated() const;
+    void updateClipboard();
     void transition(State next);
     void incoming(qintptr fd);
     void connectRelay(const QString &address, const QString &code, const QByteArray &key);
@@ -258,6 +301,8 @@ private:
     sr::viewer::Viewer m_viewer;
     bool m_followDisplay = false;
     bool m_showStreamStats = true;
+    bool m_clipboardEnabled = true, m_clipboardPaused = false;
+    ClipboardSync m_clipboard;
     bool m_elevated = false, m_adminPending = false;
     QSize m_desktopRequest, m_desktopPixels;
     QTimer m_modeTimer;

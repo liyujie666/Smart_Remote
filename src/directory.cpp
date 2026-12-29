@@ -12,6 +12,7 @@
 #include <QNetworkProxy>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSslConfiguration>
 #include <QThreadPool>
 #include <QTimer>
@@ -22,6 +23,7 @@
 namespace {
 constexpr int LineLimit = 65536;
 constexpr int HeartbeatMs = 35000;
+constexpr int MaxControllers = 4;
 
 QString hex(const QByteArray &bytes) { return QString::fromLatin1(bytes.toHex()); }
 
@@ -35,18 +37,19 @@ QByteArray binary(const QString &s)
 class Peer final : public QSslSocket {
 public:
     using QSslSocket::QSslSocket;
-    QString user, id, name, pub, sid;
+    QString user, id, name, pub;
+    QSet<QString> sessions;
     QString installation, number, offer;
     DeviceInfo info;
     // Capabilities belong to this authenticated connection only. A new
     // connection (including a saved login) must declare them again.
     QString platform;
-    bool canHost = true;
+    bool canHost = true, multiHost = false;
     QByteArray code, lastCode;
     QDeadlineTimer codeDeadline;
     bool accepting = false, manualBusy = false;
     bool cards = false, keepName = false, rememberLogin = false;
-    bool busy() const { return !sid.isEmpty() || manualBusy; }
+    bool busy() const { return !sessions.isEmpty() || manualBusy; }
     QDeadlineTimer expiry{15000}, rateWindow;
     int messages = 0;
     bool checking = false, closing = false;
@@ -81,7 +84,7 @@ struct Call {
     QDeadlineTimer timeout{6000};
     QByteArray punchKey, room;
     bool announced = false, hostUp = false, viewerUp = false;
-    bool updateReserved = false;
+    bool assistance = false, controlGranted = false, updateReserved = false;
 
     void both(const QJsonObject &msg) const
     {
@@ -153,6 +156,29 @@ struct Directory::Impl {
         }
     }
 
+    // Joining is distinct from being idle. A host with free slots still
+    // cannot initiate a call, advertise an assistance code or be renamed.
+    struct HostStatus {
+        bool busy;
+        int controllers = 0;
+    };
+
+    HostStatus status(const Peer *p) const
+    {
+        HostStatus result{p->manualBusy || p->sessions.size() >= MaxControllers};
+        for (const auto &sid : p->sessions) {
+            const auto call = calls.constFind(sid);
+            if (call == calls.cend() || call->host != p || !call->controlGranted) {
+                result.busy = true;
+                continue;
+            }
+            ++result.controllers;
+            if (!p->multiHost || call->assistance || call->updateReserved)
+                result.busy = true;
+        }
+        return result;
+    }
+
     void broadcast(const QString &user, Peer *only = nullptr)
     {
         const auto &devices = db.accounts().constFind(user)->devices;
@@ -167,8 +193,11 @@ struct Directory::Impl {
             row["id"] = i.key();
             row["name"] = i.value();
             row["online"] = p != nullptr;
-            row["busy"] = p && p->busy();
+            row["busy"] = false;
             if (p) {
+                const auto state = status(p);
+                row["busy"] = state.busy;
+                if (p->multiHost) row["controllers"] = state.controllers;
                 row["platform"] = p->platform;
                 row["canHost"] = p->canHost;
             }
@@ -181,7 +210,7 @@ struct Directory::Impl {
 
     void presence(Peer *p)
     {
-        if (!p->number.isEmpty() && peers.contains(p)) broadcast(p->user);
+        if ((p->multiHost || !p->number.isEmpty()) && peers.contains(p)) broadcast(p->user);
     }
 
     void drop(Peer *p)
@@ -190,7 +219,7 @@ struct Directory::Impl {
         if (!p->user.isEmpty()) {
             online.remove(p->user + '/' + p->id);
             if (!p->number.isEmpty()) byNumber.remove(p->number);
-            if (!p->sid.isEmpty()) end(p->sid, p, "对方已离线。");
+            for (const auto &sid : p->sessions.values()) end(sid, p, "对方已离线。");
             broadcast(p->user);
         }
         p->abort();
@@ -255,11 +284,13 @@ struct Directory::Impl {
         static const QRegularExpression platformName(R"(\A[A-Za-z][A-Za-z0-9_.-]{0,31}\z)");
         p->platform = msg.contains("platform") ? msg["platform"].toString() : QStringLiteral("windows");
         if (!platformName.match(p->platform).hasMatch() ||
-            (msg.contains("canHost") && !msg["canHost"].isBool()))
+            (msg.contains("canHost") && !msg["canHost"].isBool()) ||
+            (msg.contains("multiHost") && !msg["multiHost"].isBool()))
             return p->fail("无效的设备平台或被控能力。");
         p->platform = p->platform.toLower();
         const bool mobile = p->platform == "android" || p->platform == "ios" || p->platform == "harmonyos";
         p->canHost = !mobile && msg["canHost"].toBool(true);
+        p->multiHost = p->canHost && p->platform == "windows" && msg["multiHost"].toBool();
         if (msg.contains("installation")) {
             const auto credential = binary(msg["installation"].toString());
             if (credential.isEmpty() || credential == QByteArray(32, 0))
@@ -406,6 +437,7 @@ struct Directory::Impl {
                           {"deviceCards", p->cards}, {"name", p->name}, {"savedLogin", true}, {"feedback", true},
                           {"updatePort", int(relay.serverPort())}, {"updateLogin", p->canHost && !p->number.isEmpty()}};
         if (!ticket.isEmpty()) reply["loginTicket"] = hex(ticket);
+        if (p->multiHost) reply["multiHost"] = true;
         p->send(reply);
         broadcast(user);
     }
@@ -458,9 +490,9 @@ struct Directory::Impl {
         const bool legacy = msg["op"] == "updateRoom";
         const auto sid = msg["sid"].toString();
         const auto call = calls.constFind(sid);
-        const bool host = sid == p->sid && call != calls.cend() &&
+        const bool host = p->sessions.size() == 1 && p->sessions.contains(sid) && call != calls.cend() &&
             call->stage == "committed" && call->host == p;
-        const bool manual = sid.isEmpty() && p->sid.isEmpty() && p->manualBusy;
+        const bool manual = sid.isEmpty() && p->sessions.isEmpty() && p->manualBusy;
         const bool reserve = legacy || msg.contains("room") || msg.contains("key");
         const auto room = binary(msg["room"].toString());
         const auto key = binary(msg["key"].toString());
@@ -470,11 +502,11 @@ struct Directory::Impl {
         if (ok && reserve) {
             ok = host && !call->updateReserved && !room.isEmpty() && !key.isEmpty() &&
                 relay.reserveUpdate(room, key);
-            if (ok) calls[sid].updateReserved = true;
         }
         QJsonObject reply{{"op", legacy ? "updateRoom" : "prepareUpdate"}, {"sid", sid},
                           {"accepted", ok}, {"request", hex(request)}};
         if (ok) {
+            if (host) calls[sid].updateReserved = true;
             const auto ticket = legacy ? relay::legacyUpdateLogin(room, key) : relay::nonce();
             updateLogins.insert(p->user + '/' + p->id, {
                 QCryptographicHash::hash(ticket, QCryptographicHash::Sha256), p->installation,
@@ -482,6 +514,7 @@ struct Directory::Impl {
             if (!legacy) reply["ticket"] = hex(ticket);
         }
         p->send(reply);
+        if (ok && host && p->multiHost) presence(p);
     }
 
     bool allow(const QString &key, int limit, int windowMs = 60000)
@@ -562,10 +595,12 @@ struct Directory::Impl {
         invalidate(viewer);
         const auto sid = hex(relay::nonce());
         const auto secret = hex(relay::nonce());
-        viewer->sid = host->sid = sid;
+        viewer->sessions.insert(sid);
+        host->sessions.insert(sid);
         Call call;
         call.host = host;
         call.viewer = viewer;
+        call.assistance = assistance;
         calls.insert(sid, call);
         db.log(false, assistance ? "assist" : "call", viewer->id, host->id);
         for (auto *peer : {host, viewer}) {
@@ -707,17 +742,27 @@ struct Directory::Impl {
         if (op == "call") {
             auto *host = online.value(p->user + '/' + id);
             if (!host || host == p || host->closing) return p->errorReply("请连接本账号的其他在线设备。");
-            if (p->busy() || host->busy()) return p->errorReply("设备正忙，请稍后再试。");
+            if (p->busy() || status(host).busy) return p->errorReply("设备正忙，请稍后再试。");
             if (!allow("call:" + p->user, 24)) return p->errorReply("请求过于频繁，请稍后重试。");
             return start(host, p, false);
         }
         if (op == "prepareUpdate" || op == "updateRoom") return prepareUpdate(p, msg);
-        if (op != "end" && op != "lan" && op != "ready" && op != "next" && op != "connected")
+        if (op != "end" && op != "lan" && op != "ready" && op != "next" && op != "connected"
+            && op != "controlGranted")
             return p->fail("不支持的消息。");
         const auto sid = msg["sid"].toString();
         if (binary(sid).isEmpty()) return p->fail("无效的会话编号。");
-        if (sid != p->sid) return; // late fallback / close of a previous attempt
+        if (!p->sessions.contains(sid)) return; // late or unrelated signal
         auto &call = calls.find(sid).value();
+        // A committed transport may be waiting for consent or view-only.
+        // Only this call's host can report the local control grant.
+        if (op == "controlGranted") {
+            if (p == call.host && p->multiHost && call.stage == "committed" && !call.controlGranted) {
+                call.controlGranted = true;
+                presence(p);
+            }
+            return;
+        }
         if (op == "end") {
             if (p == call.host && msg["reason"].toString() == "locked" && p->user == call.viewer->user)
                 return end(sid, p, "电脑已锁屏，本次连接需要在电脑上确认。请先解锁后重试。");
@@ -792,7 +837,7 @@ struct Directory::Impl {
         if (!call.punchKey.isEmpty()) punch.remove(call.punchKey);
         db.log(false, "end", call.viewer->id, call.host->id);
         for (auto *p : {call.host, call.viewer}) {
-            p->sid.clear();
+            p->sessions.remove(sid);
             if (p != initiator) p->send({{"op", "end"}, {"sid", sid}, {"message", message}});
             issue(p);
         }

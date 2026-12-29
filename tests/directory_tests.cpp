@@ -955,6 +955,154 @@ private slots:
         QCOMPARE(remaining.first().toObject()["id"].toString(), aId);
     }
 
+    void multiHostAuthorizationCapacityAndTeardown()
+    {
+        Hub hub;
+        QVERIFY(hub.start(identity, tmp.filePath("multi.json")));
+        Client host, viewers[5];
+        auto request = login("multi", true);
+        request["installation"] = randomHex();
+        request["multiHost"] = true;
+        QVERIFY(host.dial(hub, identity));
+        host.send(request);
+        const auto welcome = host.next();
+        QCOMPARE(welcome["multiHost"], true);
+        const auto id = welcome["id"].toString();
+        const QJsonObject dial{{"op", "call"}, {"id", id}};
+        QList<Client *> online{&host};
+        const auto presence = [&](int count, bool busy) {
+            for (auto *c : std::as_const(online)) {
+                const auto row = device(c->next(), id);
+                QCOMPARE(row["controllers"].toInt(-1), count);
+                QCOMPARE(row["busy"], busy);
+            }
+        };
+        presence(0, false);
+        QString lastId;
+        for (auto &viewer : viewers) {
+            lastId = viewer.signIn(hub, identity, login("multi", false));
+            QVERIFY(!lastId.isEmpty());
+            online << &viewer;
+            presence(0, false);
+        }
+        QStringList sessions;
+        for (int i = 0; i < 4; ++i) {
+            auto &viewer = viewers[i];
+            viewer.send(dial);
+            const auto sid = host.next()["sid"].toString();
+            QVERIFY(!sid.isEmpty() && !sessions.contains(sid));
+            sessions << sid;
+            QCOMPARE(viewer.next()["sid"], sid);
+            presence(i, true);
+            host.send({{"op", "lan"}, {"sid", sid}, {"addresses", QJsonArray{}}, {"port", 0}});
+            QCOMPARE(viewer.op(), "lan");
+            for (auto *client : {&viewer, &host})
+                client->send({{"op", "connected"}, {"sid", sid}, {"stage", "lan"}});
+            QCOMPARE(viewer.op(), "commit");
+            QCOMPARE(host.op(), "commit");
+            // Neither TLS completion nor a viewer assertion is host consent.
+            viewer.send({{"op", "controlGranted"}, {"sid", sid}});
+            viewer.send({{"op", "ping"}});
+            QCOMPARE(viewer.op(), "pong");
+            viewers[4].send(dial);
+            QCOMPARE(viewers[4].op(), "error");
+            host.send({{"op", "controlGranted"}, {"sid", sid}});
+            presence(i + 1, i == 3);
+        }
+        viewers[4].send(dial);
+        QCOMPARE(viewers[4].op(), "error");
+        const QJsonObject update{{"op", "prepareUpdate"}, {"request", randomHex()}, {"sid", sessions.first()}};
+        host.send(update);
+        QCOMPARE(host.next()["accepted"], false);
+        // A viewer may not terminate a sibling. A host can remove one session,
+        // and duplicate ends of an old session cannot affect a remaining one.
+        viewers[0].send({{"op", "end"}, {"sid", sessions[2]}});
+        viewers[0].send({{"op", "ping"}});
+        QCOMPARE(viewers[0].op(), "pong");
+        host.send({{"op", "end"}, {"sid", sessions[2]}});
+        QCOMPARE(viewers[2].next()["sid"], sessions[2]);
+        presence(3, false);
+        host.send({{"op", "end"}, {"sid", sessions[2]}});
+        for (auto *client : {&host, &viewers[0]}) {
+            client->send({{"op", "call"}, {"id", lastId}});
+            QCOMPARE(client->op(), "error");
+        }
+        host.send({{"op", "manual"}, {"busy", true}});
+        presence(3, true);
+        viewers[4].send(dial);
+        QCOMPARE(viewers[4].op(), "error");
+        host.send({{"op", "manual"}, {"busy", false}});
+        presence(3, false);
+        host.disconnectFromHost();
+        for (const int i : {0, 1, 3}) {
+            const auto end = viewers[i].next();
+            QCOMPARE(end["op"], "end");
+            QCOMPARE(end["sid"], sessions[i]);
+        }
+        for (auto &viewer : viewers)
+            QCOMPARE(device(viewer.next(), id)["online"], false);
+    }
+
+    void multiHostAssistAndUpdateStayExclusive()
+    {
+        Hub hub;
+        QVERIFY(hub.start(identity, tmp.filePath("multi-special.json")));
+        Client host, viewer, observer;
+        auto request = login("exclusive", true);
+        request["installation"] = randomHex();
+        request["multiHost"] = true;
+        QVERIFY(host.dial(hub, identity));
+        host.send(request);
+        const auto welcome = host.next();
+        const auto id = welcome["id"].toString();
+        QCOMPARE(host.op(), "devices");
+        auto client = login("exclusive", false);
+        client["installation"] = randomHex();
+        QVERIFY(!viewer.signIn(hub, identity, client).isEmpty());
+        QCOMPARE(host.op(), "devices");
+        QCOMPARE(viewer.op(), "devices");
+        QVERIFY(!observer.signIn(hub, identity, login("exclusive", false)).isEmpty());
+        const auto checkBusy = [&](bool busy) {
+            for (auto *c : {&host, &viewer, &observer})
+                QCOMPARE(device(c->next(), id)["busy"], busy);
+        };
+        checkBusy(false);
+        const QJsonObject dial{{"op", "call"}, {"id", id}};
+        for (const bool assist : {true, false}) {
+            if (assist) {
+                host.send({{"op", "offer"}, {"enabled", true}});
+                const auto code = host.next()["code"].toString();
+                QCOMPARE(code.size(), 6);
+                viewer.send({{"op", "assist"}, {"number", welcome["number"]}, {"code", code}});
+            } else viewer.send(dial);
+            const auto sid = host.next()["sid"].toString();
+            QVERIFY(!sid.isEmpty());
+            QCOMPARE(viewer.next()["sid"], sid);
+            checkBusy(true);
+            viewer.send({{"op", "next"}, {"sid", sid}, {"stage", "lan"}});
+            QCOMPARE(viewer.op(), "punch");
+            QCOMPARE(host.op(), "punch");
+            for (auto *c : {&host, &viewer})
+                c->send({{"op", "connected"}, {"sid", sid}, {"stage", "p2p"}});
+            QCOMPARE(viewer.op(), "commit");
+            QCOMPARE(host.op(), "commit");
+            host.send({{"op", "controlGranted"}, {"sid", sid}});
+            checkBusy(assist);
+            if (assist) {
+                host.send({{"op", "offer"}, {"enabled", false}});
+            } else {
+                host.send({{"op", "prepareUpdate"}, {"request", randomHex()}, {"sid", sid}});
+                QCOMPARE(host.next()["accepted"], true);
+                checkBusy(true);
+            }
+            observer.send(dial);
+            QCOMPARE(observer.op(), "error");
+            viewer.send({{"op", "end"}, {"sid", sid}});
+            QCOMPARE(host.op(), "end");
+            checkBusy(false);
+        }
+    }
+
     void legacyUpdateReservesLoginForHostOnly()
     {
         Hub hub;

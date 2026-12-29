@@ -2,6 +2,7 @@
 #include "session.h"
 #include <QtTest>
 #include <windows.h>
+#include "fullscreenkeys.h"
 
 using wire::Input;
 
@@ -81,6 +82,58 @@ private slots:
         target = normal;
         SetWindowLongPtrW(normal, GWLP_USERDATA, 0);
         SetWindowPos(normal, nullptr, 50, 50, 400, 300, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void fullscreenChords()
+    {
+        FullscreenKeys keys;
+        const auto stroke = [&](DWORD vk, DWORD flags = 0) {
+            const auto result = keys.process(vk, flags);
+            QCOMPARE(result.route, FullscreenKeys::Remote);
+            QVERIFY(sink.apply(result.input));
+        };
+        stroke(VK_LCONTROL);
+        stroke(VK_LSHIFT);
+        stroke('A');
+        stroke('A', LLKHF_UP);
+        stroke(VK_LSHIFT, LLKHF_UP);
+        stroke(VK_LCONTROL, LLKHF_UP);
+        stroke(VK_LMENU);
+        stroke(VK_TAB, LLKHF_ALTDOWN);
+        stroke(VK_TAB, LLKHF_ALTDOWN); // auto-repeat
+        stroke(VK_TAB, LLKHF_UP | LLKHF_ALTDOWN);
+        stroke(VK_LMENU, LLKHF_UP);
+        QVERIFY(!keys.held());
+        sink.release();
+        QCOMPARE(injected, (QList<Input>{
+            {Input::KeyDown, VK_LCONTROL}, {Input::KeyDown, VK_LSHIFT}, {Input::KeyDown, 'A'},
+            {Input::KeyUp, 'A'}, {Input::KeyUp, VK_LSHIFT}, {Input::KeyUp, VK_LCONTROL},
+            {Input::KeyDown, VK_LMENU}, {Input::KeyDown, VK_TAB}, {Input::KeyDown, VK_TAB},
+            {Input::KeyUp, VK_TAB}, {Input::KeyUp, VK_LMENU}
+        }));
+    }
+
+    void fullscreenEscapeAndRelease()
+    {
+        FullscreenKeys keys;
+        QCOMPARE(keys.process(VK_TAB, LLKHF_UP).route, FullscreenKeys::Local);
+        QCOMPARE(keys.process('X', LLKHF_INJECTED).route, FullscreenKeys::Local);
+        QCOMPARE(keys.process(255).route, FullscreenKeys::Local);
+        const auto ctrl = keys.process(VK_RCONTROL, LLKHF_EXTENDED);
+        QCOMPARE(ctrl.route, FullscreenKeys::Remote);
+        QCOMPARE(ctrl.input, (Input{Input::KeyDown, VK_RCONTROL, 0, 0, 1}));
+        QVERIFY(sink.apply(ctrl.input));
+        QCOMPARE(keys.process(VK_MENU, LLKHF_INJECTED).route, FullscreenKeys::Local);
+        QCOMPARE(keys.process(VK_HOME, LLKHF_EXTENDED).route, FullscreenKeys::Remote);
+        QCOMPARE(keys.process(VK_HOME, LLKHF_EXTENDED | LLKHF_UP).route, FullscreenKeys::Remote);
+        QCOMPARE(keys.process(VK_LMENU).route, FullscreenKeys::Remote);
+        QCOMPARE(keys.process(VK_HOME, LLKHF_EXTENDED).route, FullscreenKeys::Leave);
+        QCOMPARE(keys.process(VK_HOME, LLKHF_EXTENDED).route, FullscreenKeys::Suppress);
+        keys = {};
+        sink.release();
+        QCOMPARE(injected.last(), (Input{Input::KeyUp, VK_RCONTROL, 0, 0, 1}));
+        QCOMPARE(keys.process(VK_RCONTROL, LLKHF_EXTENDED | LLKHF_UP).route, FullscreenKeys::Local);
+        QCOMPARE(keys.process(VK_HOME, LLKHF_EXTENDED).route, FullscreenKeys::Remote);
     }
 
     void localMoveInterruptsRemoteDrag()

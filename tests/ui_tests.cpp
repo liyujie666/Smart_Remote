@@ -1642,6 +1642,7 @@ private slots:
         host.sendFrame(codec::encode(image));
         QTRY_COMPARE(view->frameSize(), image.size());
         QVERIFY(bar->isVisible() && !stats->isVisible() && !handle->isVisible());
+        QVERIFY(!view->wantsKeyboard());
         QVERIFY(host.videoSettings().displayLimit.isEmpty());
         auto *displayMenu = window->findChild<QObject *>("displayMenu");
         QVERIFY(displayMenu);
@@ -1657,6 +1658,7 @@ private slots:
         QVERIFY(host.videoSettings().displayLimit.isEmpty());
         click(window, "toggleFullscreen");
         QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        QTRY_VERIFY(view->wantsKeyboard());
         QTRY_VERIFY(handle->isVisible() && stats->isVisible());
         QVERIFY(!bar->isVisible());
         QCOMPARE(view->mapToScene(QPointF()), QPointF());
@@ -1727,6 +1729,7 @@ private slots:
         }
         click(window, "controlHandle");
         QTRY_VERIFY(menu->property("opened").toBool() && !view->interactive());
+        QVERIFY(!view->wantsKeyboard());
         preview(window, "fullscreen-menu.png");
         click(window, "viewerResolution");
         QTRY_VERIFY(displayMenu->property("opened").toBool() && !view->interactive());
@@ -1761,9 +1764,10 @@ private slots:
         click(window, "controlHandle");
         click(window, "pauseControl");
         QTRY_VERIFY(!menu->property("visible").toBool() && !view->interactive());
+        QVERIFY(!view->wantsKeyboard());
         click(window, "controlHandle");
         click(window, "pauseControl");
-        QTRY_VERIFY(view->interactive());
+        QTRY_VERIFY(view->wantsKeyboard());
         click(window, "controlHandle");
         click(window, "viewerFiles");
         QTRY_VERIFY(viewer.transfer()->inputBlocked() && !menu->property("visible").toBool());
@@ -1774,11 +1778,19 @@ private slots:
         QTRY_COMPARE(window->visibility(), QWindow::Windowed);
         QTRY_VERIFY(bar->isVisible() && !handle->isVisible() && !stats->isVisible());
         QVERIFY(view->y() > 0);
+        QVERIFY(!view->wantsKeyboard());
+        // Exercise the local Ctrl+Alt+Home path without sending OS input.
+        click(window, "toggleFullscreen");
+        QTRY_VERIFY(view->wantsKeyboard());
+        emit view->leaveFullScreenRequested();
+        QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+        QVERIFY(!view->wantsKeyboard());
         click(window, "toggleFullscreen");
         click(window, "controlHandle");
         click(window, "disconnect");
         QTRY_COMPARE(host.state(), Session::Idle);
         QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+        QVERIFY(!view->wantsKeyboard());
         QVERIFY(!menu->property("visible").toBool());
         for (const auto &signal : inputs)
             QCOMPARE(signal.first().value<Input>().action, Input::Move);
@@ -2020,6 +2032,110 @@ private slots:
         QVERIFY(!missingPointer.load());
         viewer.stop();
         QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void concurrentDesktops()
+    {
+        QTemporaryDir tmp;
+        Identity identity;
+        QVERIFY(tmp.isValid() && identity.open(tmp.filePath("identity.pem")));
+        RelayServer relay(QByteArray{});
+        PunchServer punch;
+        Directory directory(relay, punch);
+        directory.registrationOpen = true;
+        QVERIFY(relay.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(directory.setup(tmp.filePath("accounts.json"), identity.certificate, identity.key));
+        QVERIFY(listenTestHub(directory, punch, QHostAddress::LocalHost));
+        const QList<lan::Endpoint> loop{{QHostAddress::LocalHost, 8}};
+        Session host(loop, 0, tmp.filePath("h.dat")), first(loop, 0, tmp.filePath("a.dat")),
+                second(loop, 0, tmp.filePath("b.dat"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("session", &host);
+        engine.load(QUrl("qrc:/qml/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(window->minimumSize());
+        QTRY_VERIFY(window->isExposed());
+        auto *view = window->findChild<DesktopView *>("desktopView");
+        QVERIFY(view);
+        QList<Input> sent;
+        Bridge bridge(host, *view, *window, [](QString &, bool, bool) {
+            QImage image(320, 180, QImage::Format_RGB32);
+            image.fill(Qt::cyan);
+            return image;
+        }, [&](const Input &in) { sent.append(in); return true; });
+        auto login = [&](Session &s, const QString &name, bool create) {
+            s.account()->login("127.0.0.1:" + QString::number(directory.serverPort()), identity.pin(),
+                               "group", "local-test-only", name, create);
+            QTRY_VERIFY(s.account()->online());
+        };
+        login(host, "测试主机", true);
+        login(first, "个人笔记本", false);
+        login(second, "工作电脑", false);
+        host.account()->setAllowSameAccountControl(false);
+        QTRY_COMPARE(first.account()->devices().size(), 3);
+        QSignalSpy framesA(&first, &Session::frameReceived), framesB(&second, &Session::frameReceived);
+        connect(&first, &Session::frameReceived, &first, &Session::frameDecoded);
+        connect(&second, &Session::frameReceived, &second, &Session::frameDecoded);
+        first.account()->call(host.account()->id());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(true);
+        QTRY_VERIFY(framesA.size() >= 2);
+        QTRY_VERIFY(first.clipboardActive());
+        first.sendInput({Input::KeyDown, 17});
+        QTRY_COMPARE(sent.size(), 1);
+        second.account()->call(host.account()->id());
+        QTRY_VERIFY(popupOpen(window, "controllerPanel"));
+        QTRY_VERIFY(!first.clipboardActive());
+        QCOMPARE(sent.size(), 2);
+        QCOMPARE(sent.last().action, Input::KeyUp);
+        first.sendInput({Input::KeyDown, VK_RETURN});
+        first.sendInput({Input::KeyUp, VK_RETURN});
+        waitForLayout(window);
+        QCOMPARE(sent.size(), 2);
+        QVERIFY(framesB.isEmpty());
+        preview(window, "multi-control.png");
+        const auto rows = host.controllers();
+        QCOMPARE(rows.size(), 2);
+        auto clickRow = [&](const QString &action, int index) {
+            const auto name = action + "_" + rows.at(index).toMap()["id"].toString();
+            selectAction(window, name);
+        };
+        clickRow("approveController", 1);
+        QTRY_VERIFY(framesB.size() >= 2);
+        QTRY_VERIFY(!popupOpen(window, "controllerPanel"));
+        QCOMPARE(host.controllerCount(), 2);
+        QTRY_COMPARE(first.account()->peerControllers(), 2);
+        QTRY_COMPARE(second.account()->peerControllers(), 2);
+        QVERIFY(!first.clipboardActive() && !second.clipboardActive());
+        second.sendInput({Input::Down, 1, 50, 60});
+        QTRY_COMPARE(sent.size(), 4);
+        first.sendInput({Input::Move, 0, 40, 70});
+        QTest::qWait(100);
+        QCOMPARE(sent.size(), 4);
+        click(window, "manageControllers");
+        QTRY_VERIFY(popupOpen(window, "controllerPanel"));
+        QCOMPARE(sent.last().action, Input::Up);
+        waitForLayout(window);
+        clickRow("disconnectController", 0);
+        QTRY_COMPARE(first.state(), Session::Idle);
+        QCOMPARE(host.state(), Session::Sharing);
+        click(window, "closeControllers");
+        QTRY_VERIFY(second.clipboardActive());
+        QTRY_COMPARE(second.account()->peerControllers(), 1);
+        first.account()->call(host.account()->id());
+        QTRY_VERIFY(popupOpen(window, "controllerPanel"));
+        first.stop();
+        QTRY_VERIFY(!popupOpen(window, "controllerPanel"));
+        QTRY_VERIFY(second.clipboardActive());
+        const auto before = framesB.size();
+        QTRY_VERIFY(framesB.size() > before + 1);
+        second.sendInput({Input::KeyDown, 65});
+        QTRY_COMPARE(sent.last().action, Input::KeyDown);
+        click(window, "stopSharing");
+        QTRY_COMPARE(second.state(), Session::Idle);
+        QCOMPARE(sent.last().action, Input::KeyUp);
+        QCOMPARE(host.state(), Session::Idle);
     }
 
     void simulatedDesktop()
