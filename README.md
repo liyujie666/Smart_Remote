@@ -5,7 +5,8 @@
 <p align="center">
   <a href="https://47.93.200.196/smartremote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.1.0 正式版（x64）</strong></a> ·
   <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk"><strong>下载 Android APK（预发布版）</strong></a>
+  <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk"><strong>下载 Android APK（预发布版）</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk">GitHub 备用下载</a>
 </p>
 
 <p align="center">
@@ -59,7 +60,7 @@
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
 | Windows 10 / 11 x64 | [阿里云 v1.1.0](https://47.93.200.196/smartremote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.1.0/SmartRemote-Setup-x64.exe) | [v1.1.0 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.1.0) |
-| Android 8.0 及以上，arm64-v8a / x86_64 | [GitHub 0.3.9-m5](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) · [阿里云旧版 0.3.7-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.7-m5/SmartRemote-Android-0.3.7-m5.apk) | [0.3.9-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.9-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt) |
+| Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.9-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) | [0.3.9-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.9-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt) |
 
 **从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。
 
@@ -77,7 +78,7 @@
 
 横屏指针模式采用三个半透明圆键，拖动滚轮时显示轨道。持续滚动速度比 0.3.8-m5 体验版提高 50%，短划仍滚动一格。新增手机键盘选词直输、电脑键盘、自定义工具栏和常用键。
 
-本次仅在 GitHub 发布，应用内检查更新可能仍显示旧版。请从上表的 GitHub 链接下载新版 APK，使用原发行签名的用户可以直接覆盖安装。
+0.3.9-m5 已同步至阿里云和 GitHub。使用原发行签名的 0.3.6-m5 及以上版本可在登录页底部或「我的 → 检查更新」中点「下载更新」，验证完成后点「安装更新」。如果系统提示允许 Smart Remote 安装应用，允许后返回，再点一次「安装更新」。
 
 安装包的 SHA-256 见 [Windows v1.1.0 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.1.0)和 [Android 0.3.9-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt)。
 
