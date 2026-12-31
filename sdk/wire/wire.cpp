@@ -34,6 +34,7 @@ bool validSize(Type type, std::size_t size)
     switch (type) {
     case Type::Frame: return size > 0 && size <= MaxFrame;
     case Type::Grant:
+    case Type::CursorShape:
     case Type::DesktopLock: return size == 1;
     case Type::ControlKey:
     case Type::VideoKey: return size == 32;

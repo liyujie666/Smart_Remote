@@ -23,7 +23,8 @@ data class LanState(
     val display: Boolean = false, val textInput: Boolean = false, val limit: Int = 1080, val latency: Int = -1,
     val width: Int = 0, val height: Int = 0, val epoch: Long = 0L,
     val error: String = "", val blocked: Boolean = false, val ready: Boolean = false,
-    val desktopLocked: Boolean = false, val lockGeneration: Long = 0
+    val desktopLocked: Boolean = false, val lockGeneration: Long = 0,
+    val cursorShape: RemoteCursor = RemoteCursor.Arrow
 ) {
     // Keep a temporary lock separate from the user's persistent view-only and mute preferences.
     internal val inputPaused get() = desktopLocked || !ready || paused
@@ -36,7 +37,13 @@ data class LanState(
     internal fun withDesktopLock(value: Int): LanState {
         if (phase != Phase.Viewing || value !in 0..1 || desktopLocked == (value == 1)) return this
         return copy(desktopLocked = value == 1, blocked = false, epoch = epoch + 1,
-            lockGeneration = lockGeneration + 1)
+            lockGeneration = lockGeneration + 1, cursorShape = RemoteCursor.Arrow)
+    }
+
+    internal fun withCursorShape(value: Int): LanState {
+        if (phase != Phase.Viewing || !control || desktopLocked) return this
+        val next = RemoteCursor.fromWire(value)
+        return if (next == cursorShape) this else copy(cursorShape = next)
     }
 }
 
@@ -583,6 +590,7 @@ class LanModel(app: Application) : AndroidViewModel(app) {
                 source.setPaused(state.inputPaused)
                 updateSound()
             }
+            NativeSession.CURSOR_SHAPE -> state = state.withCursorShape(value)
             NativeSession.DESKTOP_LOCK -> {
                 val next = state.withDesktopLock(value)
                 if (next === state) return

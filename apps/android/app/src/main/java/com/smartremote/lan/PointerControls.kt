@@ -12,11 +12,16 @@ internal enum class PointerControl(val button: Int, val label: String) {
 
 internal const val RepositionMs = 450L
 
-// The first intentional motion chooses the owner for the whole gesture.
-// In particular a stationary hold must never send a speculative mouse-down.
-internal class PointerPress(private val control: PointerControl, private val slop: Float) {
+// An explicit left press belongs to the remote desktop until up, even if the
+// finger rests on the button while another finger moves the cursor.
+internal class PointerPress(private val control: PointerControl, private val slop: Float,
+                            editing: Boolean = false) {
     enum class Mode { Waiting, Reposition, Drag, Scroll, Cancel }
-    var mode = Mode.Waiting
+    var mode = when {
+        editing -> Mode.Reposition
+        control == PointerControl.Left -> Mode.Drag
+        else -> Mode.Waiting
+    }
         private set
 
     fun update(distance: Offset, elapsed: Long): Mode {
@@ -31,6 +36,38 @@ internal class PointerPress(private val control: PointerControl, private val slo
             }
         }
         return mode
+    }
+}
+
+// A second finger may be lifted and placed again to cross the whole desktop.
+// Once it takes over, ignore the thumb's drift, including on button release.
+internal class PointerDrag(private val input: RemoteInput, private val image: Size, private val slop: Float) {
+    private var fromButton = true
+    private var moving = false
+
+    fun start(): Boolean {
+        if (!input.down(1)) return false
+        input.pointerDrag = this
+        return true
+    }
+
+    fun trackOnDesktop() {
+        fromButton = false
+        moving = false
+    }
+
+    fun move(total: Offset, delta: Offset, button: Boolean) {
+        if (input.pointerDrag !== this || input.interrupted || fromButton != button) return
+        if (!moving && total.getDistance() < slop) return
+        val shift = if (moving) delta else total
+        moving = true
+        if (shift != Offset.Zero) input.relative(shift.x / image.width, shift.y / image.height)
+    }
+
+    fun finish() {
+        if (input.pointerDrag !== this) return
+        input.pointerDrag = null
+        input.up(1)
     }
 }
 
@@ -61,11 +98,10 @@ internal class PointerSlider(private val travel: Float, private val deadZone: Fl
             carry = 0f
             return direction * 120
         }
-        val maximum = if (zoom) 2.5f else 5f
-        val baseRate = .55f + (maximum - .55f) * abs(fraction).pow(1.45f)
-        // Increase only sustained scrolling. The first detent and Ctrl+zoom
-        // keep their original response at every slider displacement.
-        val rate = if (zoom) baseRate else baseRate * 1.5f
+        // Keep the first detent and Ctrl+zoom unchanged. Normal scrolling
+        // sustains up to five full detents/s, still sent in thirds.
+        val baseRate = .55f + ((if (zoom) 2.5f else 5f) - .55f) * abs(fraction).pow(1.45f)
+        val rate = if (zoom) baseRate else baseRate * 3f
         carry += elapsed * rate / 1000f
         if (carry < 1f) return 0
         carry -= 1f

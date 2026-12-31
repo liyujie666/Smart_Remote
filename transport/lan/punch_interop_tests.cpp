@@ -106,6 +106,7 @@ void exchange(Case mode)
     // on the same SRP1 transport under packet loss and reordering.
     const bool hostHevc = mode == Case::Direct || mode == Case::Impaired;
     const bool viewerHevc = mode == Case::Direct || mode == Case::OneWay;
+    const bool cursor = mode == Case::Direct || mode == Case::Impaired || mode == Case::OneWay;
     const auto viewerPort = viaNat ? network.outside[1].localPort() : server.port();
     const auto hostPort = viaNat ? network.outside[0].localPort() : server.port();
     QByteArray key(32, 'K'), secret(32, 'S');
@@ -124,6 +125,8 @@ void exchange(Case mode)
             CHECK(mode != Case::WrongSecret);
             CHECK(lan::verified(*socket) && lan::supportsDisplayLimit(*socket));
             CHECK(lan::supportsHevc(*socket) == (hostHevc && viewerHevc));
+            CHECK(lan::supportsCursorShape(*socket) == cursor);
+            CHECK(!lan::supportsClipboard(*socket) && !lan::supportsPeerUpdate(*socket));
             CHECK(lan::supportsText(*socket) && lan::supportsDesktopLock(*socket));
             CHECK(!lan::supportsDesktopMode(*socket) && !lan::supportsControlChannel(*socket));
             verified = true;
@@ -149,12 +152,14 @@ void exchange(Case mode)
         std::atomic_bool cancelled = false;
         Stream stream;
         stream.offerHevc(viewerHevc);
+        stream.offerCursorShape(cursor);
         const auto status = stream.connectPunch(Loop, viewerPort, bytes(secret), bytes(key), cancelled);
         if (mode == Case::WrongSecret) {
             CHECK(status == Error::Tls && !stream.punchLost());
         } else {
             CHECK(status == Error::None && stream.displayLimit());
             CHECK(stream.hevc() == (hostHevc && viewerHevc));
+            CHECK(stream.cursorShape() == cursor);
             CHECK(stream.textInput() && stream.desktopLock());
             auto data = bytes(payload);
             while (!data.empty()) {

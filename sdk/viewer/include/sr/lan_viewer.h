@@ -11,7 +11,8 @@ typedef struct sr_client sr_client;
 enum sr_event {
     SR_WAITING = 1, SR_VIEWING, SR_LATENCY, SR_INPUT_BLOCKED, SR_AUDIO_STOPPED, SR_ENDED,
     SR_ROUTE_READY = 7,
-    SR_DESKTOP_LOCK = 9 // 1: protected desktop, 0: original desktop resumed. No change of grant.
+    SR_DESKTOP_LOCK = 9, // 1: protected desktop, 0: original desktop resumed. No change of grant.
+    SR_CURSOR_SHAPE = 10 // value is the SR/2 cursor shape ID, never a position or input event
 };
 enum sr_capability {
     SR_CONTROL = 1, SR_AUDIO = 2, SR_DISPLAY = 4, SR_TEXT = 8
@@ -44,6 +45,8 @@ void sr_set_audio_sink(sr_client *, sr_audio_sink);
 // Optional before connecting. Only a registered sink offers HEVC to the host.
 // Receives Annex B without the wire tag. JPEG/AVC still use callbacks.frame.
 void sr_set_hevc_sink(sr_client *, sr_frame_sink);
+// Optional before connecting. Older hosts retain the default arrow.
+void sr_enable_cursor_shape(sr_client *);
 uint64_t sr_connect_lan(sr_client *, const char *ip, uint32_t ip_len, const char *code, uint32_t code_len);
 // A routed attempt copies a 32-byte binary PSK and optionally a 32-byte relay
 // room. SR_ROUTE_READY means TLS is up, not that this session has permission.

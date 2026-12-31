@@ -546,17 +546,45 @@ private slots:
     void idleTrayReleasesGraphics()
     {
         Session session({{QHostAddress::LocalHost, 8}}, 0);
+        QQmlEngine engine;
+        QQmlComponent glyph(&engine, QUrl("qrc:/qml/Glyph.qml"));
+        QVERIFY2(glyph.isReady(), qPrintable(glyph.errorString()));
         QQuickWindow window;
+        window.resize(96, 48);
+        window.setColor(Qt::white);
+        for (int i = 0; i < 2; ++i) {
+            auto *icon = qobject_cast<QQuickItem *>(glyph.createWithInitialProperties({
+                {"name", i == 0 ? "person" : "phone"}, {"ink", QColor(Qt::black)},
+                {"x", 48 * i}, {"width", 48}
+            }));
+            QVERIFY2(icon, qPrintable(glyph.errorString()));
+            icon->setParent(window.contentItem());
+            icon->setParentItem(window.contentItem());
+        }
+        // A surviving QML item can have an empty Shape after scene graph teardown.
+        // Check both the account and device glyphs in the actual rendered frame.
+        const auto hasIcons = [&] {
+            const QImage frame = window.grabWindow();
+            int ink[2]{};
+            for (int y = 0; y < frame.height(); ++y)
+                for (int x = 0; x < frame.width(); ++x)
+                    if (qGray(frame.pixel(x, y)) < 128) ++ink[x >= frame.width() / 2];
+            return ink[0] > 30 && ink[1] > 30;
+        };
         DesktopView view(window.contentItem());
         Bridge bridge(session, view, window, [](QString &, bool, bool) { return QImage(); },
                       [](const Input &) { return false; });
         window.show();
         QTRY_VERIFY(window.isExposed());
+        waitForLayout(&window);
+        QVERIFY(hasIcons());
         window.hide();
         QVERIFY(window.isPersistentGraphics() && window.isPersistentSceneGraph());
         QTRY_VERIFY(!window.isPersistentGraphics() && !window.isPersistentSceneGraph());
         window.show();
         QTRY_VERIFY(window.isExposed() && window.isPersistentGraphics() && window.isPersistentSceneGraph());
+        waitForLayout(&window);
+        QVERIFY(hasIcons());
     }
 
     void pointerPolicy()
@@ -2059,11 +2087,24 @@ private slots:
         auto *view = window->findChild<DesktopView *>("desktopView");
         QVERIFY(view);
         QList<Input> sent;
+        bool deliverClicks = true;
         Bridge bridge(host, *view, *window, [](QString &, bool, bool) {
             QImage image(320, 180, QImage::Format_RGB32);
             image.fill(Qt::cyan);
             return image;
-        }, [&](const Input &in) { sent.append(in); return true; });
+        }, [&](const Input &in) {
+            sent.append(in);
+            // Exercise the full input guard, then deliver clicks to the
+            // offscreen QML window after network dispatch, like SendInput.
+            if (deliverClicks && (in.action == Input::Down || in.action == Input::Up)) {
+                QMetaObject::invokeMethod(window, [window, in] {
+                    const QPoint p(in.x, in.y);
+                    if (in.action == Input::Down) QTest::mousePress(window, Qt::LeftButton, {}, p);
+                    else QTest::mouseRelease(window, Qt::LeftButton, {}, p);
+                }, Qt::QueuedConnection);
+            }
+            return true;
+        });
         auto login = [&](Session &s, const QString &name, bool create) {
             s.account()->login("127.0.0.1:" + QString::number(directory.serverPort()), identity.pin(),
                                "group", "local-test-only", name, create);
@@ -2082,6 +2123,36 @@ private slots:
         host.approve(true);
         QTRY_VERIFY(framesA.size() >= 2);
         QTRY_VERIFY(first.clipboardActive());
+
+        waitForLayout(window);
+        auto *manage = window->findChild<QQuickItem *>("manageControllers");
+        QVERIFY(manage && manage->isVisible());
+        const auto remoteClick = [&](QQuickItem *item) {
+            const auto p = item->mapToScene(item->boundingRect().center()).toPoint();
+            first.sendInput({Input::Down, 1, quint16(p.x()), quint16(p.y())});
+            first.sendInput({Input::Up, 1, quint16(p.x()), quint16(p.y())});
+        };
+        remoteClick(manage);
+        QTRY_VERIFY(popupOpen(window, "controllerPanel"));
+        QTRY_VERIFY(!first.clipboardActive());
+        waitForLayout(window);
+        sent.clear();
+        first.sendInput({Input::Move, 0, 20, 30});
+        QTRY_COMPARE(sent.size(), 1);
+        QCOMPARE(sent.last(), (Input{Input::Move, 0, 20, 30}));
+        auto *disconnectButton = deviceAction(window->contentItem(),
+            "disconnectController_" + host.controllers().first().toMap()["id"].toString());
+        QVERIFY(disconnectButton);
+        remoteClick(disconnectButton);
+        QTRY_VERIFY(!popupOpen(window, "controllerPanel"));
+        QTRY_VERIFY(first.clipboardActive());
+        first.sendInput({Input::Move, 0, 40, 50});
+        QTRY_COMPARE(sent.size(), 2);
+        QCOMPARE(sent.last(), (Input{Input::Move, 0, 40, 50}));
+        QCOMPARE(first.state(), Session::Viewing);
+        deliverClicks = false;
+        sent.clear();
+
         first.sendInput({Input::KeyDown, 17});
         QTRY_COMPARE(sent.size(), 1);
         second.account()->call(host.account()->id());
@@ -2089,10 +2160,19 @@ private slots:
         QTRY_VERIFY(!first.clipboardActive());
         QCOMPARE(sent.size(), 2);
         QCOMPARE(sent.last().action, Input::KeyUp);
+        QSignalSpy released(&host, &Session::releaseRequested);
         first.sendInput({Input::KeyDown, VK_RETURN});
         first.sendInput({Input::KeyUp, VK_RETURN});
+        first.sendInput({Input::Move, 0, 20, 30});
+        first.sendInput({Input::Down, 1, 20, 30});
+        first.sendInput({Input::Up, 1, 20, 30});
+        first.sendInput({Input::KeyDown, VK_ESCAPE});
+        first.sendInput({Input::KeyUp, VK_ESCAPE});
+        first.releaseInput();
+        QTRY_VERIFY(!released.isEmpty());
         waitForLayout(window);
         QCOMPARE(sent.size(), 2);
+        QVERIFY(popupOpen(window, "controllerPanel") && host.pendingController());
         QVERIFY(framesB.isEmpty());
         preview(window, "multi-control.png");
         const auto rows = host.controllers();
@@ -2116,6 +2196,18 @@ private slots:
         click(window, "manageControllers");
         QTRY_VERIFY(popupOpen(window, "controllerPanel"));
         QCOMPARE(sent.last().action, Input::Up);
+        const auto beforeEscape = sent.size();
+        second.sendInput({Input::Up, 1, 50, 60});
+        second.sendInput({Input::Move, 0, 33, 44});
+        second.sendInput({Input::KeyDown, VK_ESCAPE});
+        second.sendInput({Input::KeyUp, VK_ESCAPE});
+        QTRY_VERIFY(!popupOpen(window, "controllerPanel"));
+        second.sendInput({Input::Move, 0, 55, 66});
+        QTRY_COMPARE(sent.size(), beforeEscape + 2);
+        QCOMPARE(sent.at(beforeEscape), (Input{Input::Move, 0, 33, 44}));
+        QCOMPARE(sent.last(), (Input{Input::Move, 0, 55, 66}));
+        click(window, "manageControllers");
+        QTRY_VERIFY(popupOpen(window, "controllerPanel"));
         waitForLayout(window);
         clickRow("disconnectController", 0);
         QTRY_COMPARE(first.state(), Session::Idle);

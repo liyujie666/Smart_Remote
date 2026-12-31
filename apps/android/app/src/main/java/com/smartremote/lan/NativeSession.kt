@@ -19,6 +19,7 @@ internal class NativeSession(
         const val ROUTE_READY = 7
         const val AUDIO_FAILED = 8 // local device, independent of video
         const val DESKTOP_LOCK = 9
+        const val CURSOR_SHAPE = 10
         const val PUNCH_LOST = 12 // sr_end
     }
 

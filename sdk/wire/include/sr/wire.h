@@ -37,7 +37,14 @@ enum class Type : std::uint8_t {
     ControlKey = 23, ControlFallback = 24,
     VideoKey = 25, VideoIndex = 26, VideoRepair = 27, VideoBackup = 28,
     VideoFallback = 29, // Negotiated viewer-to-host request to retire HEVC.
-    ClipboardState = 30, ClipboardChunk = 31 // negotiated desktop control only
+    ClipboardState = 30, ClipboardChunk = 31, // negotiated desktop control only
+    CursorShape = 32 // negotiated mobile control, host to viewer
+};
+
+// Standard shapes only. The viewer owns the low-latency pointer position.
+enum class Cursor : std::uint8_t {
+    Arrow = 0, Text = 1, Hand = 2, Cross = 3, Move = 4,
+    Horizontal = 5, Vertical = 6, NWSE = 7, NESW = 8, Forbidden = 9, Wait = 10
 };
 
 enum class Result { NeedMore, Ready, Invalid };

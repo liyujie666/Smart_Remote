@@ -136,7 +136,7 @@ private fun ManualConnection(address: String, change: (String) -> Unit, error: S
     }
 }
 
-internal enum class Menu { Settings, More, Quality, Info, Guide, Disconnect, Toolbar, CommonKeys }
+internal enum class Menu { Settings, More, Quality, Info, Guide, Disconnect, Toolbar, CommonKeys, PointerLayout }
 
 private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
@@ -291,10 +291,13 @@ private fun SessionScreen(model: LanModel, state: LanState) {
                     if (keyboard) {
                         // The moving image never changes the hit area of the trackpad.
                         Box(Modifier.matchParentSize().gestures(input, Mode.Pointer))
+                    } else if (ui.menu == Menu.PointerLayout && state.canOperate) {
+                        MouseKeys(input, ui, windowWidth)
                     } else if (!state.desktopLocked && ui.menu == null && state.width > 0 && state.height > 0) {
                         DesktopGestures(ui, state, input, windowWidth)
                     }
-                    if (state.canOperate) DesktopCursor(surface, keyboard || !ui.direct || ui.wide && ui.floating, visibleHeight)
+                    if (state.canOperate) DesktopCursor(surface, keyboard || !ui.direct || ui.wide && ui.floating,
+                        visibleHeight, state.cursorShape)
                 }
                 if (state.width <= 0 || state.height <= 0) Text("正在等待首帧…", color = Silver)
                 if (state.blocked) Text("电脑暂未接受输入，请稍后重试", color = Color.White,
@@ -317,7 +320,7 @@ private fun SessionScreen(model: LanModel, state: LanState) {
             }
         } else if (keyboard) key(input) {
             KeyboardBar(input, ui, keyboardCap) { keyboardHeight = it }
-        } else if (wide) key(input) {
+        } else if (wide && ui.menu != Menu.PointerLayout) key(input) {
             LandscapeTools(ui, state, input)
         }
         if (state.canOperate && ui.menu == null) {

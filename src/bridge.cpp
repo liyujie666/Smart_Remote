@@ -7,6 +7,7 @@
 #include "video.h"
 #include "desktopview.h"
 #include "displayqueue.h"
+#include "lan.h"
 #include "session.h"
 #include <QCoreApplication>
 #include <QLoggingCategory>
@@ -35,6 +36,36 @@ constexpr int StopId = 0x5352;
 
 using sr::console::normalDesktop;
 using sr::console::DesktopAgent;
+
+quintptr desktopCursor()
+{
+    CURSORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetCursorInfo(&info) || !(info.flags & CURSOR_SHOWING)) return 0;
+    return quintptr(info.hCursor);
+}
+
+sr::wire::Cursor cursorShape(quintptr handle)
+{
+    using sr::wire::Cursor;
+    if (!handle) return Cursor::Arrow;
+    // Shared system handles only. Never copy application-owned cursor images.
+    static const struct { HCURSOR handle; Cursor shape; } shapes[] = {
+        {LoadCursorW(nullptr, IDC_IBEAM), Cursor::Text},
+        {LoadCursorW(nullptr, IDC_HAND), Cursor::Hand},
+        {LoadCursorW(nullptr, IDC_CROSS), Cursor::Cross},
+        {LoadCursorW(nullptr, IDC_SIZEALL), Cursor::Move},
+        {LoadCursorW(nullptr, IDC_SIZEWE), Cursor::Horizontal},
+        {LoadCursorW(nullptr, IDC_SIZENS), Cursor::Vertical},
+        {LoadCursorW(nullptr, IDC_SIZENWSE), Cursor::NWSE},
+        {LoadCursorW(nullptr, IDC_SIZENESW), Cursor::NESW},
+        {LoadCursorW(nullptr, IDC_NO), Cursor::Forbidden},
+        {LoadCursorW(nullptr, IDC_WAIT), Cursor::Wait},
+    };
+    for (const auto &entry : shapes)
+        if (handle == quintptr(entry.handle)) return entry.shape;
+    return Cursor::Arrow;
+}
 
 // A self-contained JPEG works with existing viewers. Never use a cached
 // screenshot of the desktop, even as a background for the lock message.
@@ -129,11 +160,11 @@ public:
 };
 
 Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window)
-    : Bridge(session, view, window, {}, {}, std::make_unique<DisplayMode>())
+    : Bridge(session, view, window, {}, {}, std::make_unique<DisplayMode>(), desktopCursor)
 {}
 
 Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
-               Grab grab, NativeInput::Send send, std::unique_ptr<DisplayMode> display)
+               Grab grab, NativeInput::Send send, std::unique_ptr<DisplayMode> display, CursorHandle cursor)
     : m_session(session), m_view(view), m_window(window), m_input(send),
       m_display(std::move(display)), m_worker(new MediaWorker)
 {
@@ -153,6 +184,16 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     m_schedule.setSingleShot(true);
     m_schedule.setTimerType(Qt::PreciseTimer);
     connect(&m_schedule, &QTimer::timeout, this, &Bridge::capture);
+    // DXGI can report an unchanged desktop throughout a pointer movement.
+    // Shape hints travel separately, without queueing behind a congested link.
+    connect(&m_cursorTimer, &QTimer::timeout, this, [this, cursor] {
+        if (m_session.m_state != Session::Sharing || !m_session.controlAllowed() ||
+            !inputReady() || m_session.queuedBytes() > 256 * 1024) return;
+        const auto shape = cursorShape(cursor ? cursor() : 0);
+        if (shape == m_lastCursor) return;
+        m_lastCursor = shape;
+        m_session.send(wire::Type::CursorShape, QByteArray(1, char(shape)));
+    });
     const auto timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                                TIMER_MODIFY_STATE | SYNCHRONIZE);
     if (timer) {
@@ -191,19 +232,38 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     // Additional approved viewers need their own decoder feedback and
     // encoder history. The primary owns the OS hooks and console observer.
     connect(&session, &Session::releaseRequested, this, [this] { m_input.release(); });
-    if (session.m_primary) {
-        connect(&session, &Session::inputReceived, this, [this](const wire::Input &event) {
-            ++m_worker->inputEpoch;
-            if (inputReady() && !m_input.apply(event)) m_session.inputBlocked();
-        });
-        connect(&session, &Session::textReceived, this, [this](const QString &text) {
-            ++m_worker->inputEpoch;
-            if (inputReady() && !m_input.applyText(text)) m_session.inputBlocked();
-        });
-        return;
-    }
-    connect(&session, &Session::controllerAdded, this, [this, send](Session *stream) {
-        auto *extra = new Bridge(*stream, m_view, m_window, m_worker->grab, send);
+    const auto forwardInput = [this](const wire::Input &event) {
+        if (inputReady() && !m_input.apply(event)) m_session.inputBlocked();
+    };
+    const auto deferRefinement = [this] {
+        ++m_worker->inputEpoch; // Also cancel a refinement waiting for grab/IPC.
+        if (m_clock.isValid()) m_refineAfter = m_clock.elapsed() + 300;
+    };
+    connect(&session, &Session::inputReceived, this, forwardInput);
+    connect(&session, &Session::inputReceived, this, deferRefinement);
+    connect(&session, &Session::textReceived, this, deferRefinement);
+    connect(&session, &Session::textReceived, this, [this](const QString &text) {
+        if (inputReady() && !m_input.applyText(text)) m_session.inputBlocked();
+    });
+    // Allow controllers to work outside our window. Inside, consume the
+    // dismissal click before it can activate a file or roster action.
+    const auto panelInput = [this, forwardInput, deferRefinement](const wire::Input &event) {
+        deferRefinement();
+        if (!inputReady()) return;
+        switch (m_input.panelAction(event)) {
+        case NativeInput::PanelAction::Forward: forwardInput(event); break;
+        case NativeInput::PanelAction::Dismiss:
+            if (auto *root = m_session.group(); root->m_managing) emit root->dismissControllerPanel();
+            else emit m_session.transfer()->dismissRequested();
+            break;
+        case NativeInput::PanelAction::Ignore: break;
+        }
+    };
+    connect(&session, &Session::controllerPanelInput, this, panelInput);
+    if (session.m_primary) return;
+    connect(&session, &Session::filePanelInput, this, panelInput);
+    connect(&session, &Session::controllerAdded, this, [this, send, cursor](Session *stream) {
+        auto *extra = new Bridge(*stream, m_view, m_window, m_worker->grab, send, {}, cursor);
         extra->setParent(this);
         extra->m_sessionId = m_sessionId;
         extra->m_binding = m_binding;
@@ -239,28 +299,6 @@ Bridge::Bridge(Session &session, DesktopView &view, QQuickWindow &window,
     });
     connect(&view, &DesktopView::userInput, &session, &Session::sendInput);
     connect(&view, &DesktopView::releaseRequested, &session, &Session::releaseInput);
-    const auto forwardInput = [this](const wire::Input &event) {
-        if (inputReady() && !m_input.apply(event)) m_session.inputBlocked();
-    };
-    connect(&session, &Session::inputReceived, this, forwardInput);
-    const auto deferRefinement = [this] {
-        ++m_worker->inputEpoch; // Also cancel a refinement waiting for grab/IPC.
-        if (m_clock.isValid()) m_refineAfter = m_clock.elapsed() + 300;
-    };
-    connect(&session, &Session::inputReceived, this, deferRefinement);
-    connect(&session, &Session::filePanelInput, this, deferRefinement);
-    connect(&session, &Session::textReceived, this, deferRefinement);
-    connect(&session, &Session::textReceived, this, [this](const QString &text) {
-        if (inputReady() && !m_input.applyText(text)) m_session.inputBlocked();
-    });
-    connect(&session, &Session::filePanelInput, this, [this, forwardInput](const wire::Input &event) {
-        if (!inputReady()) return;
-        switch (m_input.panelAction(event)) {
-        case NativeInput::PanelAction::Forward: forwardInput(event); break;
-        case NativeInput::PanelAction::Dismiss: emit m_session.transfer()->dismissRequested(); break;
-        case NativeInput::PanelAction::Ignore: break;
-        }
-    });
     connect(&window, &QWindow::activeChanged, this, [this] {
         if (!m_window.isActive()) m_view.resetInput();
     });
@@ -454,6 +492,8 @@ void Bridge::changed()
     m_captureGraceUntil = 0;
     m_waitingForSlot = m_busy = false;
     m_schedule.stop();
+    m_cursorTimer.stop();
+    m_lastCursor.reset();
     if (auto timer = m_precision.handle()) {
         m_precision.setEnabled(false);
         CancelWaitableTimer(timer);
@@ -504,6 +544,9 @@ void Bridge::changed()
         if (!m_session.m_primary && !m_worker->grab && !m_session.desktopLocked())
             m_hotkey = RegisterHotKey(hwnd, StopId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
         if (m_session.m_state == Session::Sharing) {
+            if (!m_session.desktopLocked() && m_session.controlAllowed() && m_session.m_socket &&
+                lan::supportsCursorShape(*m_session.m_socket))
+                m_cursorTimer.start(33);
             m_clock.start();
             m_deadline = 0;
             m_schedule.start(0);

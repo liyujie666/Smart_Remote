@@ -56,7 +56,9 @@ Item {
             strokeWidth: root.weight
             joinStyle: ShapePath.RoundJoin
             capStyle: ShapePath.RoundCap
-            PathSvg { path: root.paths[root.name] || "" }
+            // The idle tray releases the scene graph. Reapply the path when the
+            // window returns so the curve renderer rebuilds its geometry.
+            PathSvg { path: root.Window.visibility === Window.Hidden ? "" : root.paths[root.name] || "" }
         }
     }
 }

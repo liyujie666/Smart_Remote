@@ -22,6 +22,7 @@ bool supportsVideoChannel(const QSslSocket &socket);
 bool supportsControlChannel(const QSslSocket &socket);
 bool supportsDisplayLimit(const QSslSocket &socket);
 bool supportsText(const QSslSocket &socket);
+bool supportsCursorShape(const QSslSocket &socket);
 bool supportsDesktopLock(const QSslSocket &socket);
 bool supportsDesktopMode(const QSslSocket &socket);
 bool supportsPeerUpdate(const QSslSocket &socket);

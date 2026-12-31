@@ -224,6 +224,7 @@ struct sr_client {
             break;
         }
         case Action::Pong: event(SR_LATENCY, viewer.latency()); break;
+        case Action::CursorShape: event(SR_CURSOR_SHAPE, bytes[0]); break;
         case Action::DesktopLock: {
             const bool locked = viewer.desktopLocked();
             {
@@ -292,7 +293,8 @@ struct sr_client {
         if (cancelled || !viewer.connected(now(), {.displayLimit = stream.displayLimit(),
                                                    .text = stream.textInput(),
                                                    .desktopLock = stream.desktopLock(),
-                                                   .hevc = stream.hevc()})) return SR_CLOSED;
+                                                   .hevc = stream.hevc(),
+                                                   .cursorShape = stream.cursorShape()})) return SR_CLOSED;
         event(SR_WAITING);
         std::vector<uint8_t> buffer;
         std::array<uint8_t, 32768> block;
@@ -374,6 +376,11 @@ void sr_set_audio_sink(sr_client *c, sr_audio_sink audio)
 void sr_set_hevc_sink(sr_client *c, sr_frame_sink sink)
 {
     if (c && !c->worker.joinable()) c->hevc = sink;
+}
+
+void sr_enable_cursor_shape(sr_client *c)
+{
+    if (c && !c->worker.joinable()) c->stream.offerCursorShape(true);
 }
 
 sr_client *sr_create(const sr_callbacks *cb)

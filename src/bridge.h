@@ -10,6 +10,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QWinEventNotifier>
+#include <optional>
 
 class Session;
 class DesktopView;
@@ -20,9 +21,10 @@ class Bridge final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
 public:
     using Grab = std::function<QImage(QString &, bool includePointer, bool refresh)>;
+    using CursorHandle = std::function<quintptr()>;
     Bridge(Session &session, DesktopView &view, QQuickWindow &window);
     Bridge(Session &session, DesktopView &view, QQuickWindow &window, Grab grab, NativeInput::Send send,
-           std::unique_ptr<DisplayMode> display = {});
+           std::unique_ptr<DisplayMode> display = {}, CursorHandle cursor = {});
     ~Bridge() override;
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
 private:
@@ -53,6 +55,8 @@ private:
     std::unique_ptr<DisplayMode> m_display;
     AudioEngine m_audio;
     QTimer m_schedule;
+    QTimer m_cursorTimer;
+    std::optional<sr::wire::Cursor> m_lastCursor;
     QWinEventNotifier m_precision;
     QElapsedTimer m_clock;
     qint64 m_deadline = 0;

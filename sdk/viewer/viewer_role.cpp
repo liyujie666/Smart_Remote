@@ -14,7 +14,7 @@ bool Viewer::connected(std::int64_t now, Options options)
     // A peer that only supports a stream size hint cannot change the desktop.
     options.desktopMode = options.displayLimit && options.desktopMode;
     if (!Base::connected(now, {options.desktopMode, options.peerUpdate, options.requireControl,
-                               options.desktopLock}))
+                               options.desktopLock, options.cursorShape}))
         return false;
     m_options = options;
     return true;
@@ -52,6 +52,7 @@ Viewer::Event Viewer::receive(wire::Message message, std::int64_t now)
         return {.action = Action::Frame, .hevc = true};
     case Type::Pong: return {Action::Pong};
     case Type::InputBlocked: return {Action::InputBlocked};
+    case Type::CursorShape: return {Action::CursorShape};
     case Type::DesktopLock:
         // The host restores its physical mode on lock. A fresh request for
         // the same size must still be possible once the desktop returns.

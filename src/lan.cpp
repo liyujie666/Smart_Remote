@@ -22,6 +22,8 @@ const QByteArray VideoProtocol("smartremote-video/1");
 // Offer the matching legacy protocol immediately after each new one.
 // HEVC must not grant desktop-only capabilities to a mobile controller.
 const QByteArray MobileHevc("smartremote-text/3");
+const QByteArray MobileCursor("smartremote-text/4");
+const QByteArray MobileCursorHevc("smartremote-text/5");
 const QByteArray DesktopHevc("smartremote-update/3");
 const QByteArray ControlHevc("smartremote-control/2");
 const QByteArray VideoHevc("smartremote-video/2");
@@ -141,6 +143,8 @@ bool configure(QSslSocket *socket, const QByteArray &key, bool server, bool cont
         protocols.prepend(TextProtocol);
         protocols.prepend(MobileLockProtocol);
         if (hevc) protocols.prepend(MobileHevc);
+        protocols.prepend(MobileCursor);
+        if (hevc) protocols.prepend(MobileCursorHevc);
     }
     config.setAllowedNextProtocols(protocols);
     config.setSslOption(QSsl::SslOptionDisableSessionTickets, true);
@@ -178,7 +182,8 @@ bool supportsClipboard(const QSslSocket &socket)
 bool supportsHevc(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == MobileHevc || protocol == DesktopHevc || protocol == ControlHevc || protocol == VideoHevc
+    return protocol == MobileHevc || protocol == MobileCursorHevc
+        || protocol == DesktopHevc || protocol == ControlHevc || protocol == VideoHevc
         || protocol == DesktopClipboardHevc || protocol == ControlClipboardHevc || protocol == VideoClipboardHevc;
 }
 
@@ -204,13 +209,21 @@ bool supportsDisplayLimit(const QSslSocket &socket)
 bool supportsText(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == TextProtocol || protocol == MobileLockProtocol || protocol == MobileHevc;
+    return protocol == TextProtocol || protocol == MobileLockProtocol || protocol == MobileHevc
+        || supportsCursorShape(socket);
+}
+
+bool supportsCursorShape(const QSslSocket &socket)
+{
+    const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
+    return protocol == MobileCursor || protocol == MobileCursorHevc;
 }
 
 bool supportsDesktopLock(const QSslSocket &socket)
 {
     const auto protocol = socket.sslConfiguration().nextNegotiatedProtocol();
-    return protocol == MobileLockProtocol || protocol == MobileHevc || protocol == DesktopLockProtocol
+    return protocol == MobileLockProtocol || protocol == MobileHevc || supportsCursorShape(socket)
+        || protocol == DesktopLockProtocol
         || protocol == DesktopHevc || supportsClipboard(socket) || supportsControlChannel(socket);
 }
 

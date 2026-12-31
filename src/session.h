@@ -215,6 +215,8 @@ signals:
     void inputReceived(const wire::Input &input);
     void textReceived(const QString &text);
     void filePanelInput(const wire::Input &input);
+    void controllerPanelInput(const wire::Input &input);
+    void dismissControllerPanel();
     void releaseRequested();
 
 private:

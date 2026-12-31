@@ -148,6 +148,8 @@ try {
     extension(Type::ClipboardState, "5352021e00000004", 4);
     extension(Type::ClipboardChunk, "5352021f0000000e", 14);
     extension(Type::ClipboardChunk, "5352021f00004000", MaxClipboardChunk);
+    extension(Type::CursorShape, "5352022000000001", 1);
+    CHECK(!encodeHeader(Type::CursorShape, 0) && !encodeHeader(Type::CursorShape, 2));
     CHECK(!encodeHeader(Type::ClipboardState, 3) && !encodeHeader(Type::ClipboardState, 5));
     CHECK(!encodeHeader(Type::ClipboardChunk, ClipboardHeader));
     CHECK(!encodeHeader(Type::ClipboardChunk, MaxClipboardChunk + 1));

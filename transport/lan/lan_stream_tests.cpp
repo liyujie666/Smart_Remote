@@ -71,23 +71,37 @@ unsigned int serverKey(SSL *, const char *identity, unsigned char *data, unsigne
     return sizeof(Key) - 1;
 }
 
-enum class Offer { Hevc, Lock, Text, Display, OldHost };
+enum class Offer { CursorHevc, Cursor, LegacyHevc, Hevc, Lock, Text, Display, OldHost };
 
 int negotiate(SSL *, const unsigned char **selected, unsigned char *length,
               const unsigned char *offers, unsigned int n, void *option)
 {
     const auto choice = *static_cast<const Offer *>(option);
-    constexpr char hevc[] = "\x12smartremote-text/3";
-    if (choice == Offer::Hevc || choice == Offer::OldHost) {
-        CHECK(n > sizeof(hevc) - 1 && std::memcmp(offers, hevc, sizeof(hevc) - 1) == 0);
+    const auto cursor = choice == Offer::CursorHevc || choice == Offer::Cursor;
+    if (cursor || choice == Offer::LegacyHevc) {
+        constexpr char extra[] = "\x12smartremote-text/5\x12smartremote-text/4";
+        const auto skip = choice == Offer::Cursor ? 1 + extra[0] : 0;
+        const auto size = sizeof(extra) - 1 - skip;
+        CHECK(n > size && !std::memcmp(offers, extra + skip, size));
         *selected = offers + 1;
         *length = offers[0];
+        offers += size;
+        n -= size;
+    }
+    constexpr char hevc[] = "\x12smartremote-text/3";
+    if (choice == Offer::Hevc || choice == Offer::OldHost || choice == Offer::CursorHevc ||
+        choice == Offer::LegacyHevc) {
+        CHECK(n > sizeof(hevc) - 1 && std::memcmp(offers, hevc, sizeof(hevc) - 1) == 0);
+        if (!cursor) {
+            *selected = offers + 1;
+            *length = offers[0];
+        }
         offers += sizeof(hevc) - 1;
         n -= sizeof(hevc) - 1;
     }
     constexpr char proto[] = "\x12smartremote-text/2\x12smartremote-text/1\x15smartremote-display/1";
     CHECK(n == sizeof(proto) - 1 && std::memcmp(offers, proto, n) == 0);
-    if (choice == Offer::Hevc) return SSL_TLSEXT_ERR_OK;
+    if (cursor || choice == Offer::LegacyHevc || choice == Offer::Hevc) return SSL_TLSEXT_ERR_OK;
     if (choice == Offer::Text || choice == Offer::Display) offers += 1 + offers[0];
     if (choice == Offer::Display) offers += 1 + offers[0];
     *selected = offers + 1;
@@ -124,13 +138,17 @@ void exchange(Stream &stream, const char *hint, bool display, std::string_view c
         closesocket(fd);
     });
     std::atomic_bool cancelled = false;
-    stream.offerHevc(choice == Offer::Hevc || choice == Offer::OldHost);
+    const bool hevc = choice == Offer::Hevc || choice == Offer::CursorHevc || choice == Offer::LegacyHevc;
+    const bool cursor = choice == Offer::Cursor || choice == Offer::CursorHevc;
+    stream.offerHevc(hevc || choice == Offer::OldHost);
+    stream.offerCursorShape(cursor || choice == Offer::LegacyHevc);
     CHECK(stream.connect(listener.address, code, cancelled) == expected);
     CHECK(stream.displayLimit() == (display && expected == Error::None));
     CHECK(stream.textInput() == (display && expected == Error::None && choice != Offer::Display));
     CHECK(stream.desktopLock() == (display && expected == Error::None
                                    && choice != Offer::Text && choice != Offer::Display));
-    CHECK(stream.hevc() == (display && expected == Error::None && choice == Offer::Hevc));
+    CHECK(stream.hevc() == (display && expected == Error::None && hevc));
+    CHECK(stream.cursorShape() == (display && expected == Error::None && cursor));
     if (expected == Error::None) {
         std::array<std::uint8_t, 1> byte{};
         CHECK(stream.read(byte) == 0); // Peer is waiting for our request.
@@ -148,7 +166,8 @@ void exchange(Stream &stream, const char *hint, bool display, std::string_view c
     server.join();
     stream.close();
     stream.close();
-    CHECK(!stream.displayLimit() && !stream.textInput() && !stream.desktopLock() && !stream.hevc());
+    CHECK(!stream.displayLimit() && !stream.textInput() && !stream.desktopLock() && !stream.hevc()
+          && !stream.cursorShape());
 }
 
 // The Android JNI bridge uses these same two sinks and reports decoder
@@ -224,7 +243,7 @@ constexpr std::array<std::uint8_t, 32> Secret{0xff, 0, 0x80, 37, 19};
 constexpr std::array<std::uint8_t, 32> Room{0, 14, 0xfb, 21};
 
 struct Events {
-    std::atomic_int phase{0}, ended{-1};
+    std::atomic_int phase{0}, ended{-1}, cursor{-1};
     static void event(void *p, uint64_t, int32_t kind, int32_t value)
     {
         auto &e = *static_cast<Events *>(p);
@@ -239,6 +258,10 @@ struct Events {
         case SR_DESKTOP_LOCK:
             CHECK(e.phase++ == (value == 1 ? 4 : 5));
             CHECK(value == 1 || value == 0);
+            break;
+        case SR_CURSOR_SHAPE:
+            CHECK(e.phase == 4 && value == 1);
+            e.cursor = value;
             break;
         case SR_ENDED: e.ended = value; break;
         default: CHECK(false);
@@ -266,6 +289,7 @@ void route(bool relay, bool commit, bool rejectRoom = false)
     const sr_callbacks cb{sizeof(sr_callbacks), SR_LAN_ABI, &events, Events::event, Events::frame};
     auto *c = sr_create(&cb);
     CHECK(c);
+    if (relay) sr_enable_cursor_shape(c);
     CHECK(!sr_connect_route(c, "127.0.0.1", 9, 0, Secret.data(), 32, nullptr, 0));
     CHECK(!sr_connect_route(c, "127.0.0.1", 9, listener.port, Secret.data(), 24, nullptr, 0));
     CHECK(!sr_connect_route(c, "127.0.0.1", 9, listener.port, Secret.data(), 32, Room.data(), 31));
@@ -310,7 +334,7 @@ void route(bool relay, bool commit, bool rejectRoom = false)
         std::memcpy(key, Secret.data(), Secret.size());
         return 32U;
     });
-    Offer choice = Offer::Lock;
+    Offer choice = relay ? Offer::Cursor : Offer::Lock;
     SSL_CTX_set_alpn_select_cb(ctx, negotiate, &choice);
     auto ssl = SSL_new(ctx);
     CHECK(ssl && SSL_set_fd(ssl, static_cast<int>(peer)) && SSL_accept(ssl) == 1);
@@ -335,10 +359,16 @@ void route(bool relay, bool commit, bool rejectRoom = false)
         CHECK(SSL_read(ssl, frame, sizeof(frame)) == 8 + int(sizeof(line)));
         CHECK(!std::memcmp(frame, "SR\x02\x15\0\0\0\x08", 8));
         CHECK(!std::memcmp(frame + 8, line, sizeof(line)));
+        if (relay) {
+            // No video frame or ACK is needed to change a stationary desktop's cursor.
+            constexpr unsigned char shape[] = {'S','R',2,32,0,0,0,1,1};
+            CHECK(SSL_write(ssl, shape, sizeof(shape)) == int(sizeof(shape)));
+        }
         // Keep one TLS session open across lock and unlock on direct and relay routes.
         unsigned char state[] = {'S','R',2,22,0,0,0,1,1};
         CHECK(SSL_write(ssl, state, sizeof(state)) == int(sizeof(state)));
         events.expect(5);
+        CHECK(events.cursor == (relay ? 1 : -1));
         CHECK(!sr_send_key(c, id, 1, 65, 0));
         CHECK(!sr_send_text(c, id, line, sizeof(line)));
         state[8] = 0;
@@ -415,6 +445,9 @@ int main()
     for (auto code : {"", "short", "ABCDEFGHIJKLMNOPQRSTUVWX", "ABCDEFGHJKLMNPQRSTUVWXY0",
                       "ABCDEFGHJKLMNPQRSTUVWXYZ2"})
         CHECK(stream.connect("127.0.0.1", code, cancelled) == Error::Invalid);
+    exchange(stream, Identity, true, Code, Error::None, Offer::CursorHevc);
+    exchange(stream, Identity, true, Code, Error::None, Offer::Cursor);
+    exchange(stream, Identity, true, Code, Error::None, Offer::LegacyHevc);
     exchange(stream, Identity, true, Code, Error::None, Offer::Hevc);
     exchange(stream, Identity, true, Code, Error::None, Offer::OldHost);
     exchange(stream, Identity, true, Code, Error::None, Offer::Lock);

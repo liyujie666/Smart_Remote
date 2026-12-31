@@ -157,7 +157,9 @@ bool Session::acceptInput(const wire::Input *input)
     if (up && m_suppressed.remove(key)) return false;
     // A refused Ctrl or mouse down must never turn into a partial chord or
     // an unpaired drag after a handoff. Drop its repeats until the real up.
-    const bool blocked = root->m_managing || root->pendingController() ||
+    // Consent always freezes every controller. A manually opened roster
+    // routes pointer/key events through the guarded panel path instead.
+    const bool blocked = root->pendingController() || (root->m_managing && !input) ||
         (m_primary && (root->m_exitRemaining || root->m_transfer.inputBlocked()));
     const auto *owner = root->m_owner;
     if (blocked || !m_suppressed.isEmpty() ||

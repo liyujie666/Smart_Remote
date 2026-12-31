@@ -91,6 +91,7 @@ jlong begin(JNIEnv *env, jobject self, Connect connect)
     const sr_callbacks cb{sizeof(sr_callbacks), SR_LAN_ABI, bridge.get(), Bridge::event, Bridge::frame};
     bridge->client = sr_create(&cb);
     sr_set_audio_sink(bridge->client, Bridge::audio);
+    sr_enable_cursor_shape(bridge->client);
     bridge->session = connect(bridge->client);
     if (!bridge->session) {
         bridge->destroy(env);

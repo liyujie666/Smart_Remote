@@ -93,6 +93,9 @@ Item {
                 controllerPanel.open()
             }
         }
+        function onDismissControllerPanel() {
+            if (!session.pendingController) controllerPanel.close()
+        }
         function onDesktopChanged() {
             if (session.desktopLocked) controllerPanel.close()
         }
@@ -900,7 +903,7 @@ Item {
                 text: session.pendingController ?
                       "已暂停远程输入。请核对新设备的名称和身份尾号。" +
                       (session.elevated ? "本次允许将授予管理员控制。" : "本次允许将授予键鼠控制。") :
-                      "暂停远程输入，30 秒后自动关闭。撤销授权后，该设备下次连接需要确认。"
+                      "仅本机可管理设备。远程单击本窗口可收起，30 秒后自动关闭。"
             }
             Repeater {
                 model: session.controllers

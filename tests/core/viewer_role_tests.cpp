@@ -156,6 +156,34 @@ void desktopLock()
     CHECK(!v.desktopLocked() && v.input(click, false));
 }
 
+void cursorShape()
+{
+    Viewer v;
+    constexpr Viewer::Options mobile{.desktopLock = true, .cursorShape = true};
+    constexpr std::uint8_t textCursor[]{1}, arrow[]{0}, invalid[]{11}, extra[]{0, 1};
+    waiting(v, mobile);
+    CHECK(v.receive({Type::CursorShape, textCursor}, 25).action == Action::Invalid);
+    waiting(v, all);
+    CHECK(grant(v, 1) == Action::Grant);
+    CHECK(v.receive({Type::CursorShape, textCursor}, 31).action == Action::Invalid);
+    waiting(v, mobile);
+    CHECK(grant(v, 0) == Action::Grant);
+    CHECK(v.receive({Type::CursorShape, textCursor}, 31).action == Action::Invalid);
+    for (const auto bad : {sr::wire::Bytes{}, sr::wire::Bytes(invalid), sr::wire::Bytes(extra)}) {
+        waiting(v, mobile);
+        CHECK(grant(v, 1) == Action::Grant);
+        CHECK(v.receive({Type::CursorShape, bad}, 31).action == Action::Invalid);
+    }
+    waiting(v, mobile);
+    CHECK(grant(v, 1) == Action::Grant);
+    CHECK(v.receive({Type::CursorShape, textCursor}, 31).action == Action::CursorShape);
+    CHECK(v.receive({Type::CursorShape, arrow}, 32).action == Action::CursorShape);
+    CHECK(v.input(click, false) && !v.oldestFrame());
+    constexpr std::uint8_t locked[]{1};
+    CHECK(v.receive({Type::DesktopLock, locked}, 33).action == Action::DesktopLock);
+    CHECK(v.receive({Type::CursorShape, textCursor}, 34).action == Action::Invalid);
+}
+
 void hevcFrames()
 {
     Viewer v;
@@ -216,6 +244,7 @@ try {
     permissions();
     desktop();
     desktopLock();
+    cursorShape();
     hevcFrames();
     channels();
     return 0;

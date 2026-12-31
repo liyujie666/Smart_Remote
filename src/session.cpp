@@ -909,7 +909,9 @@ bool Session::handleHost(const wire::Message &msg, qint64 now)
     }
     case Action::Input: {
         const wire::Input input(event.input);
-        if (acceptInput(&input)) emit inputReceived(input);
+        if (!acceptInput(&input)) return true;
+        if (group()->m_managing) emit controllerPanelInput(input);
+        else emit inputReceived(input);
         return true;
     }
     case Action::FilePanelInput:
@@ -924,6 +926,7 @@ bool Session::handleViewer(const wire::Message &msg, qint64 now)
     using Action = Viewer::Action;
     const auto event = m_viewer.receive({msg.type, wire::bytes(msg.payload)}, now);
     switch (event.action) {
+    case Action::CursorShape: // Only the mobile viewer offers this extension.
     case Action::Invalid: return false;
     case Action::Deny:
         finish(tr("对方拒绝了请求或未及时确认。"));

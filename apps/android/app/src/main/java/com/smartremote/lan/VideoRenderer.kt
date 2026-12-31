@@ -30,7 +30,7 @@ internal class VideoRenderer(private val target: () -> VideoTarget?) {
     private var context = EGL.EGL_NO_CONTEXT
     private var buffer = EGL.EGL_NO_SURFACE
     private var window = EGL.EGL_NO_SURFACE
-    private var bound: SurfaceTexture? = null
+    private var bound: VideoTarget? = null
     private var decoderTexture: SurfaceTexture? = null
     private var output: Surface? = null
     private val frameAvailable = Semaphore(0)
@@ -98,13 +98,16 @@ internal class VideoRenderer(private val target: () -> VideoTarget?) {
 
     fun draw() {
         val next = target()
-        if (bound !== next?.texture) dropWindow()
+        // TextureView may resize in place on rotation. Reusing the old EGL
+        // back buffer clips the first draw to the previous size. A stationary
+        // desktop may have no subsequent frame to correct that mismatch.
+        if (bound !== next) dropWindow()
         if (next == null || active == 0) return
         try {
             if (bound == null) {
                 window = EGL.eglCreateWindowSurface(display, config, next.texture, intArrayOf(EGL.EGL_NONE), 0)
                 check(window != EGL.EGL_NO_SURFACE)
-                bound = next.texture
+                bound = next
                 check(EGL.eglMakeCurrent(display, window, window, context))
                 EGL.eglSwapInterval(display, 0)
             }

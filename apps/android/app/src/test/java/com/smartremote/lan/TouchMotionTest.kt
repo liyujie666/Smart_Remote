@@ -69,6 +69,70 @@ class TouchMotionTest {
         assertEquals(0, hold.directClick(750))
     }
 
+    @Test fun briefPointerHoldSurvivesJitterAndStartsAtTheExistingCursor() {
+        val pointer = StrokeGate.desktop(Mode.Pointer, 10f, 900)
+        pointer.update(Offset(5f, 1f), 85)
+        pointer.update(Offset(4f, -2f), 150)
+        assertTrue(pointer.tap(152))
+        assertFalse(pointer.moving)
+        pointer.update(Offset(7f, -1f), 175)
+        val origin = Point(.1f, .3f)
+        assertTrue(pointer.beginDrag(input, Mode.Pointer, origin))
+        assertEquals(Point(), surface.cursor)
+        input.relative(.2f, 0f)
+        input.up(1)
+        assertFalse(pointer.tap(180))
+        assertEquals(listOf(2 to 1, 1 to 0, 3 to 1), events)
+    }
+
+    @Test fun pointerSwipeDoesNotGrabLaterAndOtherModesKeepTheirOriginalThresholds() {
+        for (mode in listOf(Mode.Direct, Mode.Pad, Mode.Pan, Mode.Pointer)) {
+            val gate = StrokeGate.desktop(mode, 10f, 500)
+            gate.update(Offset(12f, 0f), if (mode == Mode.Pointer) 70 else 300)
+            gate.update(Offset(24f, 0f), 600)
+            assertTrue(gate.moving)
+            assertFalse(gate.beginDrag(input, mode, Point()))
+        }
+        assertEquals(2, StrokeGate.desktop(Mode.Direct, 10f, 500).directClick(510))
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun lightTapThenGlideContinuesOnePressAndOtherActionsFinishIt() {
+        val start = Offset(200f, 300f)
+        input.tapPointer(start, 200)
+        assertEquals(90L, input.pointerTap!!.remaining(260))
+        assertTrue(input.continueTap(start + Offset(14f, 1f), 310, 32f))
+        assertTrue(input.claimSurface())
+        input.relative(.12f, 0f)
+        input.up(1)
+        input.leaveSurface()
+        assertEquals(listOf(2 to 1, 1 to 0, 3 to 1), events)
+
+        events.clear()
+        input.tapPointer(start, 800)
+        assertFalse(input.continueTap(start, 1_100, 32f))
+        input.tapPointer(start, 1_200)
+        assertFalse(input.continueTap(start + Offset(80f, 0f), 1_270, 32f))
+        input.tapPointer(start, 1_500)
+        input.finishTap()
+        input.finishTap()
+        input.tapPointer(start, 1_900)
+        input.click(2)
+        assertEquals(0, input.held)
+        assertNull(input.pointerTap)
+        assertEquals(List(4) { listOf(2 to 1, 3 to 1) }.flatten() + listOf(2 to 2, 3 to 2), events)
+    }
+
+    @Test fun modifierAndToolChangesDoNotStrandTapOrStealButtonUp() {
+        input.keyTap(Ctrl)
+        input.tapPointer(Offset.Zero, 10)
+        assertNull(input.pointerTap)
+        input.tapPointer(Offset.Zero, 500)
+        input.endTool()
+        input.finishTap()
+        assertEquals(listOf(5 to Ctrl, 2 to 1, 3 to 1, 6 to Ctrl, 2 to 1, 3 to 1), events)
+    }
+
     @Test fun twoFingersSeparateTapJitterPinchAndScroll() {
         val a = Offset(80f, 100f)
         val b = Offset(170f, 100f)

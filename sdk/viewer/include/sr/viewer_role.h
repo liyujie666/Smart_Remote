@@ -33,10 +33,11 @@ public:
         bool text = false;
         bool desktopLock = false;
         bool hevc = false;
+        bool cursorShape = false;
     };
     enum class Action {
         Invalid, Deny, Grant, Frame, Pong, InputBlocked, Audio, AudioStopped,
-        DesktopResult, File, PeerUpdate, DesktopLock
+        DesktopResult, File, PeerUpdate, DesktopLock, CursorShape
     };
     struct Event {
         Action action = Action::Invalid;

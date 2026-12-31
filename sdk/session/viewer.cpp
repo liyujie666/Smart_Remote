@@ -107,6 +107,9 @@ bool Viewer::handle(wire::Message message, std::int64_t now)
         m_desktopLocked = payload[0] == 1;
         return true;
     case Type::InputBlocked: return control();
+    case Type::CursorShape:
+        return m_options.cursorShape && canSendInput(false)
+            && payload[0] <= std::uint8_t(wire::Cursor::Wait);
     case Type::DesktopResult: return control() && m_options.desktopMode;
     case Type::HostVersion:
     case Type::UpdateStatus:

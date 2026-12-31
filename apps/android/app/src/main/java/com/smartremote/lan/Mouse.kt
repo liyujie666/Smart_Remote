@@ -53,9 +53,9 @@ private fun Wheel(modifier: Modifier) {
 }
 
 @Composable
-internal fun BoxScope.DesktopCursor(surface: DesktopSurface, persistent: Boolean, visibleHeight: Float) {
-    // SR/2 carries absolute input positions but no separate cursor image. The tip
-    // is the exact local target, drawn above the video and mouse controls.
+internal fun BoxScope.DesktopCursor(surface: DesktopSurface, persistent: Boolean, visibleHeight: Float,
+                                    shape: RemoteCursor) {
+    // The host only reports shape. Keep the hot spot tied to immediate local motion.
     var recent by remember(surface, persistent) { mutableStateOf(false) }
     LaunchedEffect(surface, persistent) {
         if (!persistent) snapshotFlow { surface.motion }.drop(1).collectLatest {
@@ -65,19 +65,21 @@ internal fun BoxScope.DesktopCursor(surface: DesktopSurface, persistent: Boolean
         }
     }
     if (!persistent && !recent) return
-    val arrow = remember {
-        PathParser().parsePathString("M0 0L24 16L14 18L19 28L14 31L8 20L0 27Z").toPath()
-    }
+    val path = remember(shape) { PathParser().parsePathString(shape.path).toPath() }
     Canvas(Modifier.matchParentSize()) {
         val tip = surface.view.aboveKeyboard(surface.cursor, visibleHeight).screen(surface.cursor)
         val tx = tip.x.coerceIn(0f, 1f) * (size.width - 1)
         val ty = tip.y.coerceIn(0f, 1f) * (size.height - 1)
         translate(tx, ty) {
             val factor = 21.dp.toPx() / 28f
-            scale(if (tx + 26 * factor > size.width) -factor else factor,
-                if (ty + 33 * factor > size.height * visibleHeight) -factor else factor, Offset.Zero) {
-                drawPath(arrow, Color.White)
-                drawPath(arrow, Color.Black, style = Stroke(2f, join = StrokeJoin.Round))
+            // Only flip asymmetric cursors near the edges. A reflected diagonal
+            // resize handle would indicate the wrong direction.
+            scale(if (shape.filled && tx + 26 * factor > size.width) -factor else factor,
+                if (shape.filled && ty + 33 * factor > size.height * visibleHeight) -factor else factor,
+                Offset.Zero) {
+                drawPath(path, Color.White, style = if (shape.filled) Fill
+                    else Stroke(4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(path, Color.Black, style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }
@@ -163,7 +165,7 @@ internal fun MouseKeys(input: RemoteInput, ui: SessionUi, windowWidth: Dp) {
             mutableStateMapOf<PointerControl, Offset>().apply { putAll(layout.restore(saved)) }
         }
         for (key in PointerControl.entries) {
-            PointerPad(key, input, layout, centers) { point ->
+            PointerPad(key, input, layout, centers, ui.menu == Menu.PointerLayout) { point ->
                 prefs.edit().putFloat(key.name + ".x", point.x).putFloat(key.name + ".y", point.y).apply()
             }
         }
@@ -172,7 +174,7 @@ internal fun MouseKeys(input: RemoteInput, ui: SessionUi, windowWidth: Dp) {
 
 @Composable
 private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerLayout,
-                       centers: MutableMap<PointerControl, Offset>, save: (Offset) -> Unit) {
+                       centers: MutableMap<PointerControl, Offset>, editing: Boolean, save: (Offset) -> Unit) {
     val haptic = LocalHapticFeedback.current
     val diameter = with(LocalDensity.current) { layout.diameter.toDp() }
     val travel = ((layout.wheel.height - layout.diameter) * .5f).coerceAtLeast(1f)
@@ -189,17 +191,20 @@ private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerL
         IntOffset((center.x - layout.diameter / 2).roundToInt(), (center.y - layout.diameter / 2).roundToInt())
     }.size(diameter)
         .semantics {
-            contentDescription = if (wheel) "滚轮，拖得越远越快，松手停止，长按移位"
+            contentDescription = if (editing) "拖动调整${key.label}位置"
+                else if (key == PointerControl.Left) "鼠标左键，按住拖选，也可用另一根手指移动光标"
+                else if (wheel) "滚轮，拖得越远越快，松手停止，长按移位"
                 else "鼠标${key.label}，轻点点击，滑动拖拽，长按移位"
-            if (!wheel) onClick { input.click(key.button); input.enabled }
-        }.pointerInput(input, layout, key) {
+            if (!editing && !wheel) onClick { input.click(key.button); input.enabled }
+        }.pointerInput(input, layout, key, editing) {
             awaitEachGesture {
                 val first = awaitFirstDown()
                 first.consume()
-                if (!input.enabled || !input.claimSurface()) return@awaitEachGesture
+                if ((!editing && !input.enabled) || !input.claimSurface()) return@awaitEachGesture
                 val origin = centers.getValue(key)
-                val slop = if (wheel) 3.dp.toPx() else viewConfiguration.touchSlop
-                val press = PointerPress(key, slop)
+                val slop = if (key == PointerControl.Right) viewConfiguration.touchSlop else 3.dp.toPx()
+                val press = PointerPress(key, slop, editing)
+                val left = if (press.mode == PointerPress.Mode.Drag) PointerDrag(input, layout.image, slop) else null
                 val zoom = wheel && input.active(Ctrl)
                 val slider = PointerSlider(travel, slop, zoom)
                 var distance = Offset.Zero
@@ -207,7 +212,8 @@ private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerL
                 var placed = false
                 try {
                     pressed = true
-                    while (input.enabled && !input.interrupted) {
+                    if (left != null && !left.start()) return@awaitEachGesture
+                    while ((editing || input.enabled) && !input.interrupted) {
                         // Read a quiet hold inside the pointer scope. Cancellation or
                         // lifting a finger stops repeats without waiting for a timer.
                         val wait = when (press.mode) {
@@ -217,7 +223,7 @@ private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerL
                         }
                         val event = if (wait == null) awaitPointerEvent()
                             else withTimeoutOrNull(wait) { awaitPointerEvent() }
-                        if (input.interrupted || !input.enabled) break
+                        if (input.interrupted || (!editing && !input.enabled)) break
                         val change = event?.changes?.singleOrNull()
                         if (event != null && (change == null || change.id != first.id || change.isConsumed)) break
                         val delta = change?.positionChange() ?: Offset.Zero
@@ -225,6 +231,11 @@ private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerL
                         change?.consume()
                         val now = change?.uptimeMillis ?: SystemClock.uptimeMillis()
                         val elapsed = now - first.uptimeMillis
+                        if (left != null) {
+                            left.move(distance, delta, button = true)
+                            if (change?.pressed != true) break
+                            continue
+                        }
                         if (change != null && !change.pressed) {
                             if (press.mode == PointerPress.Mode.Reposition) {
                                 val center = centers.getValue(key)
@@ -240,7 +251,7 @@ private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerL
                             PointerPress.Mode.Waiting -> Unit
                             PointerPress.Mode.Cancel -> break
                             PointerPress.Mode.Reposition -> {
-                                if (!relocating) {
+                                if (!relocating && !editing) {
                                     relocating = true
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
@@ -264,8 +275,9 @@ private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerL
                         }
                     }
                 } finally {
+                    left?.finish()
                     if (ownsButton) input.up(key.button)
-                    if (relocating && !placed) centers[key] = origin
+                    if ((editing || relocating) && !placed) centers[key] = origin
                     relocating = false
                     pressed = false
                     fraction = 0f
@@ -274,13 +286,13 @@ private fun PointerPad(key: PointerControl, input: RemoteInput, layout: PointerL
             }
         }) {
         val shift = if (wheel) travel * (if (pressed) fraction else returning) else 0f
-        if (wheel && !relocating) wheelGuide(shift, travel)
+        if (wheel && !editing && !relocating) wheelGuide(shift, travel)
         translate(top = shift) {
             val r = size.width * .5f
             drawCircle(PointerDisc, r)
             if (pressed) drawCircle(Color.Black.copy(alpha = .12f), r)
-            val rim = if (relocating) 2.dp.toPx() else .7.dp.toPx()
-            drawCircle(if (relocating) PointerAccent else Color.White.copy(alpha = .16f),
+            val rim = if (editing || relocating) 2.dp.toPx() else .7.dp.toPx()
+            drawCircle(if (editing || relocating || pressed) PointerAccent else Color.White.copy(alpha = .16f),
                 r - rim / 2, style = Stroke(rim))
             mouseFace(key)
         }

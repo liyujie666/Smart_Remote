@@ -4,9 +4,19 @@ import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
 
 internal const val TapMs = 280L
+internal const val PointerHoldMs = 160L
+
+// A light tap followed immediately by a nearby stroke should extend the
+// first press, not send a second down (Windows would select a word/open a file).
+internal class PointerTap(private val at: Offset, private val time: Long) {
+    fun remaining(now: Long) = (time + 150L - now).coerceIn(0L, 150L)
+    fun matches(point: Offset, now: Long, radius: Float) =
+        now - time in 0L..150L && (point - at).getDistance() <= radius
+}
 
 /** Once motion wins, neither stopping nor returning to the origin can produce a tap. */
-internal class StrokeGate(private val radius: Float, private val holdMs: Long = Long.MAX_VALUE) {
+internal class StrokeGate(private val radius: Float, private val holdMs: Long = Long.MAX_VALUE,
+                          private val pointer: Boolean = false) {
     var moving = false
         private set
     var heldBeforeMove = false
@@ -16,7 +26,9 @@ internal class StrokeGate(private val radius: Float, private val holdMs: Long = 
     fun update(distance: Offset, elapsed: Long) {
         if (moving) return
         val length = distance.getDistance()
-        if (elapsed < holdMs && length > radius * .6f) steady = false
+        // Small thumb jitter inside the dead zone must not permanently
+        // disqualify a pointer drag. Direct touch keeps its right-click guard.
+        if (!pointer && elapsed < holdMs && length > radius * .6f) steady = false
         if (length > radius) {
             moving = true
             heldBeforeMove = steady && elapsed >= holdMs
@@ -36,6 +48,12 @@ internal class StrokeGate(private val radius: Float, private val holdMs: Long = 
         tap(elapsed) -> 1
         !moving && steady && elapsed >= holdMs -> 2
         else -> 0
+    }
+
+    companion object {
+        fun desktop(mode: Mode, slop: Float, longPress: Long): StrokeGate =
+            if (mode == Mode.Pointer) StrokeGate(slop * .6f, PointerHoldMs, pointer = true)
+            else StrokeGate(slop * .6f, maxOf(460L, longPress))
     }
 }
 

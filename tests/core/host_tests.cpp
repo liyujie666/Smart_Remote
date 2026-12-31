@@ -143,6 +143,8 @@ void extensions()
     sharing(h);
     constexpr std::uint8_t locked[]{1};
     invalid(h, Type::DesktopLock, locked); // status is host-to-viewer only
+    sharing(h);
+    invalid(h, Type::CursorShape, locked);
 }
 
 void hevcFallback()

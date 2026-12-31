@@ -26,6 +26,73 @@ class LockScreenTests : public QObject {
     }
 
 private slots:
+    void mobileCursor_data() {
+        QTest::addColumn<QByteArray>("protocol");
+        QTest::addColumn<bool>("control");
+        QTest::newRow("mobile") << QByteArray("smartremote-text/4") << true;
+        QTest::newRow("view-only") << QByteArray("smartremote-text/4") << false;
+        QTest::newRow("legacy") << QByteArray("smartremote-text/2") << true;
+    }
+
+    void mobileCursor() {
+        QFETCH(QByteArray, protocol);
+        QFETCH(bool, control);
+        Session host({{QHostAddress::LocalHost, 8}}, 0);
+        host.host("127.0.0.1");
+        QQuickWindow window;
+        DesktopView local;
+        int samples = 0;
+        auto handle = LoadCursorW(nullptr, IDC_IBEAM);
+        QVERIFY(handle);
+        Bridge bridge(host, local, window, [](QString &, bool, bool) { return QImage(); },
+            [](const Input &) { return false; }, {}, [&] { ++samples; return quintptr(handle); });
+        QList<int> shapes;
+        QByteArray buffer;
+        bool granted = false, locked = false;
+        QSslSocket viewer;
+        QVERIFY(lan::configure(&viewer, lan::normalizeCode(host.code()), false));
+        auto tls = viewer.sslConfiguration();
+        tls.setAllowedNextProtocols({protocol});
+        viewer.setSslConfiguration(tls);
+        connect(&viewer, &QSslSocket::readyRead, this, [&] {
+            buffer += viewer.readAll();
+            wire::Message msg;
+            while (wire::take(buffer, msg) == wire::Result::Ready) {
+                if (msg.type == wire::Type::Grant) granted = true;
+                if (msg.type == wire::Type::DesktopLock) locked = msg.payload[0] == 1;
+                if (msg.type == wire::Type::CursorShape) {
+                    QVERIFY(granted && !locked);
+                    shapes.append(int(msg.payload[0]));
+                }
+            }
+        });
+        viewer.connectToHostEncrypted("127.0.0.1", host.listeningPort());
+        QTRY_COMPARE(host.state(), Session::Authorizing);
+        host.approve(control);
+        QTRY_VERIFY(granted);
+        QCOMPARE(viewer.sslConfiguration().nextNegotiatedProtocol(), protocol);
+        if (!control || protocol == "smartremote-text/2") {
+            QTest::qWait(140);
+            QCOMPARE(samples, 0);
+            QVERIFY(shapes.isEmpty());
+            return;
+        }
+        // No video frames or input events. Repeated samples send just one shape.
+        QTRY_VERIFY(samples >= 4);
+        QTRY_COMPARE(shapes, QList<int>{1});
+        handle = LoadCursorW(nullptr, IDC_HAND);
+        QTRY_COMPARE(shapes, QList<int>({1, 2}));
+        handle = LoadCursorW(nullptr, IDC_ARROW);
+        QTRY_COMPARE(shapes, QList<int>({1, 2, 0}));
+        event(bridge, WTS_SESSION_LOCK);
+        const int before = samples;
+        handle = LoadCursorW(nullptr, IDC_IBEAM);
+        QTRY_VERIFY(locked);
+        QTest::qWait(140);
+        QCOMPARE(before, samples);
+        QCOMPARE(shapes, QList<int>({1, 2, 0}));
+    }
+
     void dropFramesAfterConsoleSwitch() {
         using sr::console::Binding;
         const Binding origin{101, 5, 3};

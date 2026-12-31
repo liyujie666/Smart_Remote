@@ -103,11 +103,11 @@ internal fun Profile(account: AccountState, model: LanModel, logout: () -> Unit)
         }
         ProfilePanel.Guide -> HomeSheet("手势指南", close) {
             GuideLine("屏幕触控", "轻点目标左击，长按松手右击。拖动虚拟鼠标可微调光标。")
-            GuideLine("触控板与鼠标指针", "滑动移动光标，轻点左击，双指轻点右击。单指长按后滑动即可拖动，抬手松开左键。")
+            GuideLine("触控板与鼠标指针", "滑动移动光标，轻点左击，双指轻点右击。触控板上长按后滑动可拖拽。鼠标指针下，稍按再滑动，或轻点后立即在原处滑动，即可拖选。")
             GuideLine("滚动与缩放", "在触控板或鼠标指针模式下，双指上下滑动可滚动页面。也可以直接滑动滚轮。在画面上双指捏合可缩放桌面。")
             GuideLine("输入文字", "先点电脑输入框。用手机键盘点候选词或按空格，文字就会出现在电脑上。回车触发电脑回车，换行发送 Shift + 回车。也可以切换到电脑键盘。")
             GuideLine("常用键", "在远控设置中自定义工具栏和常用键。单击 Ctrl 用一次，双击锁定后可连续点选多个文件，点顶部蓝色标记解除。")
-            GuideLine("横屏鼠标指针", "拖动滚轮滑块立即滚动，离中心越远越快，松手即停。按住滑块或左右键不动，稍等片刻再拖动可调整位置。")
+            GuideLine("横屏鼠标指针", "按住左键直接拖动，或按住左键用另一根手指滑动画面。松开左键结束拖选。滚轮拖得越远越快，松手即停。在「设置 → 调整按键位置」中可移动三个按键。")
         }
         ProfilePanel.Feedback -> FeedbackSheet(feedback, account.server, model::submitFeedback, close) {
             panel = ProfilePanel.Records

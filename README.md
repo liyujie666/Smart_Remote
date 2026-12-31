@@ -3,10 +3,10 @@
 <p align="center">Windows 10 / 11 x64 远程协助 · Android 主控 · C++20 · Qt 6 / QML · Kotlin / Compose</p>
 
 <p align="center">
-  <a href="https://47.93.200.196/smartremote/releases/download/v1.3.0/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.3.0 正式版（x64）</strong></a> ·
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.3.0/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
-  <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk"><strong>下载 Android APK（预发布版）</strong></a> ·
-  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk">GitHub 备用下载</a>
+  <a href="https://47.93.200.196/smartremote/releases/download/v1.3.1/SmartRemote-Setup-x64.exe"><strong>下载 Windows v1.3.1 正式版（x64）</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/v1.3.1/SmartRemote-Setup-x64.exe">GitHub 备用下载</a> ·
+  <a href="https://47.93.200.196/smartremote/releases/download/android-v0.3.10-m5/SmartRemote-Android-0.3.10-m5.apk"><strong>下载 Android APK（预发布版）</strong></a> ·
+  <a href="https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.10-m5/SmartRemote-Android-0.3.10-m5.apk">GitHub 备用下载</a>
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
   <a href="#公网中继">自建中继</a>
 </p>
 
-**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.3.0 支持共享主屏、全屏快捷键、双向剪贴板和多设备控制，也能传输系统声音和文件。安卓客户端 0.3.9-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
+**Smart Remote** 让你用另一台电脑或安卓手机远程控制 Windows 电脑。Windows 客户端 v1.3.1 支持共享主屏、全屏快捷键、双向剪贴板和多设备控制，也能传输系统声音和文件。安卓客户端 0.3.10-m5 可以查看和操作电脑桌面、输入文字、收听经授权的系统声音，暂不支持被控和文件传输。
 
 **升级前请核对「设置 → 安全设置」中的同账号免确认开关。** 全新安装默认开启。开启后，同账号设备首次连接即可控制普通模式的电脑。自 v0.12.5 起，同账号 Android 主控设备首次连接也能直接控制已运行在管理员模式的电脑。设备平台由客户端自行上报，请勿共享账号。验证码协助仍需逐次确认。
 
@@ -59,27 +59,26 @@
 
 | 平台 | 下载安装包 | 版本说明与校验 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [阿里云 v1.3.0](https://47.93.200.196/smartremote/releases/download/v1.3.0/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.3.0/SmartRemote-Setup-x64.exe) | [v1.3.0 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.3.0) |
-| Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.9-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SmartRemote-Android-0.3.9-m5.apk) | [0.3.9-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.9-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt) |
+| Windows 10 / 11 x64 | [阿里云 v1.3.1](https://47.93.200.196/smartremote/releases/download/v1.3.1/SmartRemote-Setup-x64.exe) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/v1.3.1/SmartRemote-Setup-x64.exe) | [v1.3.1 正式版说明及校验](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.3.1) |
+| Android 8.0 及以上，arm64-v8a / x86_64 | [阿里云 0.3.10-m5](https://47.93.200.196/smartremote/releases/download/android-v0.3.10-m5/SmartRemote-Android-0.3.10-m5.apk) · [GitHub 备用](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.10-m5/SmartRemote-Android-0.3.10-m5.apk) | [0.3.10-m5 预发布版](https://github.com/liyujie666/Smart_Remote/releases/tag/android-v0.3.10-m5) · [SHA-256](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.10-m5/SHA256SUMS.txt) |
 
 **从 Windows v0.12.6 和 Android 0.3.6-m5 开始支持双源更新。** Windows v0.12.5 及更早版本的内置更新只访问 GitHub，Android 0.3.5-m5 及更早版本需手动下载 APK。
 
 支持双源的客户端优先从阿里云检查版本并下载，遇到网络错误、超时或文件缺失时改用 GitHub。下载始终锁定已选择的版本。清单签名、文件大小或 SHA-256 校验失败会停止更新。完全离线的设备仍可手工传递完整安装包。
 
-**Windows v1.3.0 正式版**
+**Windows v1.3.1 正式版**
 
-- 全屏时将 Alt+Tab、Ctrl+Shift+A 等快捷键发给被控端。按 Ctrl+Alt+Home 回到窗口模式。
-- Windows 单人控制支持双向同步新复制或剪切的纯文本和图片，可在常规设置关闭。
-- 同账号最多 4 台设备同时控制，被控端可核对设备、逐台断开或撤销授权。详见[多人控制](#多人控制)。
-- 建议先更新被控端，再更新主控端。通过「设置 → 检查更新」升级时，客户端按运行库版本选择补丁或完整安装包。手动安装请先退出所有客户端及托盘实例，再运行 SmartRemote-Setup-x64.exe。
+- 修复被控端打开「管理设备」后远程鼠标无法操作的问题。主控端可以继续操作其他窗口。[设备管理](#多人控制)仍仅限本机操作。
+- 修复从系统托盘恢复后账号和设备图标消失的问题。
+- 建议先在被控电脑的「设置 → 检查更新」中升级。手动升级请先退出所有客户端及托盘实例，再运行 SmartRemote-Setup-x64.exe。
 
-**Android 0.3.9-m5 预发布版**
+**Android 0.3.10-m5 预发布版**
 
-横屏指针模式采用三个半透明圆键，拖动滚轮时显示轨道。持续滚动速度比 0.3.8-m5 体验版提高 50%，短划仍滚动一格。新增手机键盘选词直输、电脑键盘、自定义工具栏和常用键。
+- 横屏指针模式下，按住左键即可拖选文本和文件。也可在画面上短按后滑动，或轻点后立即在原处按下并滑动。
+- 持续滚动速度提高一倍，短划仍滚动一格。修复旋转屏幕后静止画面被裁切的问题。
+- 连接 Windows v1.3.1 时，手机指针可随电脑切换为文本光标、链接手形或调整大小的箭头。
 
-0.3.9-m5 已同步至阿里云和 GitHub。使用原发行签名的 0.3.6-m5 及以上版本可在登录页底部或「我的 → 检查更新」中点「下载更新」，验证完成后点「安装更新」。如果系统提示允许 Smart Remote 安装应用，允许后返回，再点一次「安装更新」。
-
-安装包的 SHA-256 见 [Windows v1.3.0 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.3.0)和 [Android 0.3.9-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.9-m5/SHA256SUMS.txt)。
+安装包的 SHA-256 见 [Windows v1.3.1 正式版说明](https://github.com/liyujie666/Smart_Remote/releases/tag/v1.3.1)和 [Android 0.3.10-m5 校验文件](https://github.com/liyujie666/Smart_Remote/releases/download/android-v0.3.10-m5/SHA256SUMS.txt)。
 
 ### 安卓安装与使用
 
@@ -97,10 +96,11 @@
 验证码协助和手动直连都需要电脑端逐次确认。需要听到电脑声音时，请使用这两种方式之一，并在电脑端确认时勾选共享系统声音。
 
 - **屏幕触控**模式下，轻点目标左击，长按松手右击，双指捏合或张开可缩放桌面。
-- **触控板和鼠标指针**模式下，单指滑动移动光标，轻点左击，双指轻点右击。长按后滑动可拖拽，双指上下滑动可滚动页面。
+- **触控板和鼠标指针**模式下，单指滑动移动光标，轻点左击，双指轻点右击。触控板长按后滑动可拖拽，双指上下滑动可滚动页面。
 - **输入中文**时，先选中电脑上的输入框，再打开「手机键盘」。点候选词或用空格确认，文字直接进入电脑输入框，无需另点发送。按「回车」触发电脑回车，「换行」发送 Shift + 回车。需要方向键或 F1–F12 时可切换到「电脑键盘」。
 - **常用键和工具栏**可在远控设置中自定义。单击 Ctrl 用一次，双击 Ctrl 锁定后可连续点选多个文件。点顶部蓝色标记解除锁定。
-- **横屏鼠标指针**模式下，上下拖动滚轮滑块立即滚动，离中心越远越快，松手即停。按住滑块或左右键不动约半秒，再拖动可分别调整位置。
+- **横屏鼠标指针**。先把光标移到起点，在画面上按住约 0.16 秒再滑动，或轻点后立即在原处滑动，可以拖选文本和文件。也可以按住左键直接拖动，或按住左键用另一根手指滑动画面，松开左键结束。新版 Windows 被控端会同步标准文本、链接、缩放等光标形状，旧版仍显示箭头。
+- **滚轮与按键位置**。滚轮短划一格，拉到最远处保持时每秒约 5 格，回中或松手停止。进入「设置 → 调整按键位置」可移动三个按键。右键和滚轮还可长按约半秒后移位。
 - **结束会话**时，竖屏点「更多」，横屏点「设置」，再点「断开远控 → 断开连接」。切到后台可能仍会保持连接。
 
 更多说明见[连接与声音](docs/m4-android-p2p.md#连接与声音)、[手势与重连](docs/android-m4-fix3.md)、[后台在线](docs/m5-online.md)和[锁屏等待](docs/m5-console.md)。
@@ -291,7 +291,7 @@ Windows 向账号服务提交按服务器和账号区分的系统标识摘要。
 
 使用 v1.3.0 及以上的账号服务器和 Windows 被控端。第一台设备获得控制后，其他同账号设备可从设备列表依次点「连接」，合计最多 4 台。每台设备都按原有的免确认、单独授权及管理员模式规则核验。仅查看、临时协助码、手动直连和手动中继仍为单连接。请勿为多人操作而分享账号密码。
 
-被控端点击 **管理设备**，核对名称和身份尾号。「断开」只结束该连接，「撤销并断开」还要求该设备下次重新确认。处理新请求和打开管理面板时暂停远程输入。点「结束全部共享」或按已注册的 Ctrl+Alt+F8 可以一次断开所有设备。
+被控端点击 **管理设备**，核对名称和身份尾号。「断开」只结束该连接，「撤销并断开」还要求该设备下次重新确认。面板中的操作仅限本机，主控端仍可移动鼠标、操作其他窗口，远程单击客户端窗口内或在客户端有焦点时按 Esc 可收起面板。等待本机确认新请求时暂停所有远程输入。点「结束全部共享」或按已注册的 Ctrl+Alt+F8 可以一次断开所有设备。
 
 多台主控能同时观看。先操作的一台暂时使用键鼠，按键或拖拽未释放时其他设备无法接管。松开后停顿约 0.7 秒，其他设备即可操作。纯鼠标移动的交接等待约 0.2 秒。冲突输入会被丢弃，不会事后重放。
 
@@ -368,7 +368,7 @@ Windows 会限制普通程序向更高权限的窗口发送输入。若任务管
 | --- | --- |
 | 画质与高刷新率 | 默认 1080p、60 fps、12 Mbps，优先硬件编解码并开启弱网自适应。只采集主屏，可设 720p、1080p、1440p（2560 × 1440）上限。按比例缩小，竖屏交换长短边，小屏不放大。 |
 | 文字清晰度 | Windows 发送和显示原尺寸画面时保留逐像素亮度。查看小字时，建议两端都更新，并在与视频尺寸一致的屏幕上全屏查看。工具栏显示接收的视频尺寸，窗口缩小时仍会缩放。见[同帧文字与流畅度实测](tests/video/Clarity.md)。 |
-| 视频编码 | 默认自动选择。新版 Windows 被控端与支持硬解的新版主控端优先尝试 H.265（HEVC Main 8 位）。旧版、硬件不支持或硬解失败时使用 H.264。Windows 可以在「画面设置 → 本机编解码」中禁用 H.265。已发布的 Android 0.3.9-m5 沿用 H.264。见[同帧画质、带宽与延迟对比](tests/video/HEVC.md)。 |
+| 视频编码 | 默认自动选择。新版 Windows 被控端与支持硬解的新版主控端优先尝试 H.265（HEVC Main 8 位）。旧版、硬件不支持或硬解失败时使用 H.264。Windows 可以在「画面设置 → 本机编解码」中禁用 H.265。已发布的 Android 0.3.10-m5 沿用 H.264。见[同帧画质、带宽与延迟对比](tests/video/HEVC.md)。 |
 | 帧率与码率 | 目标帧率可选 15、30、60、90、120、144、165、180、240 fps，目标码率为 1–100 Mbps。共享方设定发送目标，双方各自选择本机编解码方式，设置在本次运行期间有效。实际帧率取决于硬件、画面变化和网络状况。 |
 | 系统声音 | 每次授权默认关闭。共享默认播放设备的系统混音，包含其他应用提示音，不采集麦克风。控制端可静音，被控端可停止声音共享。重新开启需建立新会话。 |
 | 地址簿 | 在「高级连接」的「地址簿」添加、编辑、删除或选用手动连接的常用地址。本机应用数据目录的 `devices.json` 最多保存 64 条别名、地址和连接方式。不会保存连接码或接入密钥，每次手动邀请仍需确认。 |
@@ -543,13 +543,15 @@ Remove-Item Env:SR_STREAM_BENCHMARK, Env:SR_VIDEO_BENCHMARK, Env:SR_RELAY_BENCHM
 
 `stream_tests` 在模拟时钟上回放延迟波动、限速、恢复和低帧率场景。`feature_tests::relayWithDelayedFeedback` 用本机 TCP 中继、TLS 和真实 CPU 编解码传输合成画面与音频包，在解码后人为延迟 105–215 ms 再返回帧确认。它只模拟确认延迟，不模拟公网丢包或声卡播放。`video_tests::cpuDesktop` 对比同一画面的 JPEG 与软件自动选择结果，设置 `SR_REQUIRE_CPU_H264=1` 可要求软件 H.264 全程可用。
 
-在 Windows 下额外验证原生标题栏和本机鼠标检测时，使用 Qt 运行环境，在同一 PowerShell 中运行以下命令。测试在独立的非交互桌面上检查标题栏操作和鼠标监听的注册与移除，不切换用户桌面或注入系统键鼠。
+在 Windows 下使用 Qt 运行环境，在同一 PowerShell 中运行以下命令。测试在独立的非交互桌面上检查标题栏操作、本机鼠标监听的注册与移除，以及托盘空闲释放图形资源后，账户和设备图标能否在 D3D11 下重新绘制。测试不切换用户桌面或注入系统键鼠。
 
 ```powershell
 $env:QT_QPA_PLATFORM = 'windows'
+$env:QT_QUICK_BACKEND = $null
+$env:QSG_RHI_BACKEND = 'd3d11'
 $env:SR_TEST_WINDOW_DESKTOP = '1'
-.\build\ui_tests.exe windowsClientCaption visibleWindowsCaption windowsMouseRegistration
-Remove-Item Env:SR_TEST_WINDOW_DESKTOP
+.\build\ui_tests.exe windowsClientCaption visibleWindowsCaption windowsMouseRegistration idleTrayReleasesGraphics
+Remove-Item Env:SR_TEST_WINDOW_DESKTOP, Env:QSG_RHI_BACKEND
 ```
 
 另可设置环境变量 `SR_TEST_SHELL_TRAY=1` 后运行 `ui_tests.exe windowsTrayRegistration`，在当前 Windows 桌面短暂注册并移除一个测试图标。常规自动化测试使用模拟通知区域，不会向系统托盘添加图标。

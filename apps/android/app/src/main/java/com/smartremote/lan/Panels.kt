@@ -20,6 +20,13 @@ import androidx.compose.ui.unit.*
 @Composable
 internal fun BoxWithConstraintsScope.SessionPanel(ui: SessionUi, state: LanState) {
     val page = ui.menu ?: return
+    if (page == Menu.PointerLayout) {
+        Button(onClick = { ui.show(null) }, Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
+            colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White)) {
+            Text("拖动按键调整位置 · 完成")
+        }
+        return
+    }
     if (page == Menu.Toolbar || page == Menu.CommonKeys) {
         ToolEditor(ui, page)
         return
@@ -103,8 +110,9 @@ internal fun BoxWithConstraintsScope.SessionPanel(ui: SessionUi, state: LanState
                                 if (state.control) {
                                     Text("屏幕触控时轻点左击，长按松手右击。滑动移动光标，放大后滑动平移画面。要拖拽选中，先按住目标不动再滑动。", color = Silver)
                                     Text("拖动虚拟鼠标只移动光标，轻点左右键才点击。", color = Silver)
-                                    Text("使用触控板或鼠标指针时，滑动移动光标，轻点左击，双指轻点右击，双指上下滑动滚动页面。单指长按画面后滑动可拖拽。", color = Silver)
-                                    Text("横屏鼠标指针模式下，直接拖动左右键可拖拽电脑上的对象。上下拖动滚轮立即滚动，离中心越远越快，回中或松手即停。静止长按左右键或滚轮后可调整按钮位置。", color = Silver)
+                                    Text("使用触控板或鼠标指针时，滑动移动光标，轻点左击，双指轻点右击，双指上下滑动滚动页面。触控板上长按后滑动可拖拽。", color = Silver)
+                                    Text("横屏鼠标指针下，先对准起点，在画面上稍按再滑动，或轻点后立即在原处滑动，即可拖选。也可以按住左键直接拖动，或按住左键用另一根手指滑动画面。松开左键结束拖选。", color = Silver)
+                                    Text("滚轮拖得越远越快，回中或松手即停。在「设置 → 调整按键位置」中可移动三个按键。右键和滚轮也能长按后移位。", color = Silver)
                                     Text("手机键盘点候选词或用空格选词后，文字会直接输入到电脑。回车单独触发，换行使用 Shift + 回车。切换电脑键盘可使用功能键、方向键和组合键。", color = Silver)
                                     Text("常用键中单击 Ctrl、Alt、Shift 或 Win 可作用一次，双击锁定。锁定 Ctrl 后连续点击文件可多选，点击蓝色锁定标识可解锁。设置中可更换按键或调整两侧工具栏。", color = Silver)
                                     Text("打开键盘后滑动画面移动鼠标，轻点左击。横屏画面会跟随光标上下移动。", color = Silver)
@@ -161,6 +169,9 @@ private fun Settings(ui: SessionUi, state: LanState) {
             SettingSwitch(Symbol.Mouse, if (ui.direct) "虚拟鼠标" else "鼠标按键",
                 checked = if (ui.direct) ui.floating else ui.buttons) {
                 if (ui.direct) ui.floating = it else ui.buttons = it
+            }
+            if (!ui.direct && ui.buttons) {
+                Line(Symbol.Swap, "调整按键位置") { ui.show(Menu.PointerLayout) }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

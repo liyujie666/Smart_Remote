@@ -15,6 +15,7 @@ public:
         bool peerUpdate;
         bool requireControl; // reconnect after a host update
         bool desktopLock = false;
+        bool cursorShape = false;
     };
 
     static constexpr int HandshakeMs = 8000;

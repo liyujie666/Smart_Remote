@@ -1,5 +1,6 @@
 package com.smartremote.lan
 
+import android.os.SystemClock
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -48,6 +49,31 @@ internal class RemoteInput(
         private set
     var held = 0
         private set
+    var pointerDrag: PointerDrag? = null
+    var pointerTap: PointerTap? = null
+        private set
+
+    fun tapPointer(at: Offset, time: Long) {
+        // Send the press immediately. Modified clicks must also release their
+        // keys immediately, so only a plain tap can continue as a drag.
+        if (pending.isNotEmpty() || locks.isNotEmpty()) click(1)
+        else if (down(1)) pointerTap = PointerTap(at, time)
+    }
+
+    fun finishTap() {
+        if (pointerTap == null) return
+        pointerTap = null
+        up(1)
+    }
+
+    fun continueTap(at: Offset, time: Long, radius: Float): Boolean {
+        if (pointerTap?.matches(at, time, radius) != true) {
+            finishTap()
+            return false
+        }
+        pointerTap = null
+        return true
+    }
     private var tracking = false
     var interrupted = false
         private set
@@ -55,6 +81,7 @@ internal class RemoteInput(
     // Compose dispatches pointers on different sibling controls independently.
     // A second finger landing on the mouse during a pinch must not click there.
     fun claimSurface(): Boolean {
+        finishTap()
         interrupted = tracking
         if (tracking) return false
         tracking = true
@@ -79,6 +106,8 @@ internal class RemoteInput(
     fun retire() {
         // On an epoch change the model has already fenced the native queue.
         enabled = false
+        pointerDrag = null
+        pointerTap = null
         beforeKey = null
         dismissKeys = null
     }
@@ -120,6 +149,7 @@ internal class RemoteInput(
 
     internal fun tapAt(vk: Int, nowMs: Long) {
         if (!enabled || vk !in 8..254) return
+        finishTap()
         if (vk != Shift && vk != Ctrl && vk != Alt && vk != Win) {
             chord(listOf(vk))
             return
@@ -166,6 +196,7 @@ internal class RemoteInput(
     }
 
     fun down(button: Int): Boolean {
+        finishTap()
         if (!enabled || held != 0) return false
         dragModifiers = pending
         dragModifiers.forEach { key(5, it) }
@@ -199,6 +230,7 @@ internal class RemoteInput(
 
     fun chord(keys: List<Int>) {
         if (!enabled || keys.isEmpty() || keys.any { it !in 8..254 }) return
+        finishTap()
         if (beforeKey?.invoke(keys.last()) == false) return
         // Do not lift a locked Ctrl at the end of e.g. the Save shortcut.
         val stroke = (pending + keys).filterNot { it in locks || it in dragModifiers }
@@ -287,21 +319,49 @@ internal fun Modifier.gestures(input: RemoteInput, mode: Mode): Modifier = point
     val surface = input.surface
     val relative = mode.relative
     awaitEachGesture {
-        val start = awaitFirstDown()
+        val tap = input.pointerTap
+        val start = if (tap == null) awaitFirstDown() else {
+            var next: PointerInputChange? = null
+            try {
+                next = withTimeoutOrNull(tap.remaining(SystemClock.uptimeMillis())) { awaitFirstDown() }
+            } finally {
+                if (next == null) input.finishTap()
+            }
+            next ?: return@awaitEachGesture
+        }
         val w = (size.width - 1).coerceAtLeast(1).toFloat()
         val h = (size.height - 1).coerceAtLeast(1).toFloat()
         fun at(p: Offset) = surface.view.desktop(p.x.coerceIn(0f, w) / w, p.y.coerceIn(0f, h) / h)!!
         fun outside(p: Offset) = p.x < 0f || p.y < 0f || p.x >= size.width || p.y >= size.height
-        if (outside(start.position)) return@awaitEachGesture
+        if (outside(start.position)) {
+            input.finishTap()
+            return@awaitEachGesture
+        }
+        // The left button owns both down and up. This finger may only move
+        // the cursor, never synthesize a click, a pinch or another press.
+        val drag = input.pointerDrag
+        if (mode == Mode.Pointer && drag != null) {
+            start.consume()
+            drag.trackOnDesktop()
+            while (input.pointerDrag === drag && !input.interrupted) {
+                val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                if (change.id != start.id || change.isConsumed) break
+                drag.move(change.position - start.position, change.positionChange(), button = false)
+                change.consume()
+                if (!change.pressed) break
+            }
+            return@awaitEachGesture
+        }
         val slop = viewConfiguration.touchSlop
-        val stroke = StrokeGate(slop * .6f, maxOf(460L, viewConfiguration.longPressTimeoutMillis))
+        val stroke = StrokeGate.desktop(mode, slop, viewConfiguration.longPressTimeoutMillis)
         val wheel = Scroll(input, 20.dp.toPx())
         var pair: FingerPair? = null
         var other: PointerId? = null
         var a = start.position
         var b = Offset.Zero
+        val joined = mode == Mode.Pointer && input.continueTap(start.position, start.uptimeMillis, 32.dp.toPx())
         var allowTap = input.held == 0
-        var dragging = false
+        var dragging = joined
         var panning = false
         start.consume()
         if (!input.claimSurface()) return@awaitEachGesture
@@ -349,21 +409,31 @@ internal fun Modifier.gestures(input: RemoteInput, mode: Mode): Modifier = point
                 if (first == null) break
                 if (!stroke.moving) {
                     if (!done) continue
-                    if (allowTap) {
+                    if (joined && stroke.tap(elapsed) && !outside(a)) {
+                        // Two stationary contacts remain a normal double click.
+                        input.up(1)
+                        input.click(1)
+                    } else if (allowTap) {
                         if (mode == Mode.Direct) {
                             val button = stroke.directClick(elapsed)
                             if (button != 0) {
                                 input.move(at(start.position))
                                 input.click(button)
                             }
-                        } else if (relative && stroke.tap(elapsed)) input.click(1)
+                        } else if (relative && stroke.tap(elapsed)) {
+                            if (mode == Mode.Pointer) input.tapPointer(a, first.uptimeMillis)
+                            else input.click(1)
+                        }
                     }
                     break
                 }
                 if (!moving) {
                     // A stationary hold must precede the first movement. The
                     // finally block releases only a button owned by this stroke.
-                    dragging = !done && allowTap && stroke.beginDrag(input, mode, at(start.position))
+                    // A short selection can arrive as DOWN followed by UP
+                    // with a final displacement, without an intermediate MOVE.
+                    dragging = joined || ((!done || mode == Mode.Pointer) && allowTap &&
+                        stroke.beginDrag(input, mode, at(start.position)))
                     panning = mode == Mode.Pan ||
                         (mode == Mode.Direct && !dragging && surface.view.scale > 1f)
                 }
